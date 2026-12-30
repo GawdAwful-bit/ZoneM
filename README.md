@@ -1,5 +1,7 @@
 # ZoneM
 
+[Core roadmap and current milestones](ROADMAP.md) · [Automated game tests](docs/game.md)
+
 An experimental headless multiplayer server and mod framework for S.T.A.L.K.E.R. Anomaly. The server runs without a renderer, game files, or a player hosting a world. An Anomaly Lua addon and local Node process exchange actor positions with it.
 
 **Early prototype.** The server models player presence, nearby positions, and optional persistent gameplay commands. Each game still simulates its own world. Remote actors, combat, AI, inventory, shared quests, collision and PDA screens are future work. The server trusts the initial position and level on join. Use a private test group.
