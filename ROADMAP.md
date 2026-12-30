@@ -28,7 +28,8 @@ Internal automation may continue with the development harness. Do not ask the ow
 - [ ] Add tick, visibility and access policy settings, map and backup management and straightforward remote player provisioning. Test a clean remote TLS deployment.
 - [ ] Support opt-in public listings, direct addresses, compatibility, map and required content checks. Enter the correct world directly from **Join server**. The development build still requires choosing a save or new game.
 - [ ] Validate a published update and interrupted install recovery, including version mismatches. Keep game archives, credentials, settings and saves out of distribution.
-- [ ] Verify two clean PCs joining a separately installed server through the launcher without editing files or using developer tools. The [package harness](docs/pair-setup.md) tests game instances and bridges separately from the interactive join flow.
+- [x] Run two independent archive imports with the packaged bridges and server core on one PC. Both fresh DX11 clients passed all 19 [paired checks](docs/pair-setup.md#verified-package-run).
+- [ ] Verify two clean PCs joining a separately installed server through the launcher without editing files or using developer tools.
 
 ## 2. Authoritative sessions and movement · planned
 

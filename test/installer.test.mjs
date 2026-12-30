@@ -100,3 +100,30 @@ test('failed extraction cleans only its staging directory', async (t) => {
   assert.equal(await readFile(path.join(root, 'keep'), 'utf8'), 'safe');
   assert.ok(!(await readdir(root)).some((x) => x.startsWith('.zonem-install-')));
 });
+
+test('insufficient space and interrupted automatic download leave no partial game', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'zonem-installer-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const scripts = path.join(root, 'payload/client/gamedata/scripts');
+  await mkdir(scripts, { recursive: true });
+  for (const name of ['zonem.script', 'zonem_render.script']) await writeFile(path.join(scripts, name), name);
+  await assert.rejects(
+    install({ root }, { statfs: async () => ({ bavail: 34, bsize: 1024 ** 3 }) }),
+    /35 GiB/,
+  );
+  await assert.rejects(
+    install(
+      { root },
+      {
+        statfs: async () => ({ bavail: 36, bsize: 1024 ** 3 }),
+        find7z: async () => '7z',
+        stockDownload: async (file) => {
+          await writeFile(file, 'partial');
+          throw Error('connection lost');
+        },
+      },
+    ),
+    /connection lost/,
+  );
+  assert.deepEqual(await readdir(root), ['payload']);
+});

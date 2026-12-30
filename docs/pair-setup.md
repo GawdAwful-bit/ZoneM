@@ -25,3 +25,7 @@ npm run pair -- --fresh --alpha E:/Test/A --bravo E:/Test/B --server-package E:/
 ```
 
 This mode uses the server core from the extracted server package, each launcher's own bridge and the two installed games. It requires both installed scripts to match the checkout. It supplies temporary accounts, a random port, an in-memory database and test startup settings. The launcher UI, account provisioning and normal menu path are separate checks.
+
+### Verified package run
+
+Two independent archive imports of Anomaly 1.5.3 with Monolith MT 2026.12.26 started fresh DX11 games in Rookie Village on one Windows machine. The test passed 19 checks, including two screenshots, two-way motion, facing and removal on departure. The server processed 165 moves with zero rejections and both clients exited with code 0. The separate save-based run passed the same 19 checks. The two screenshots showed the standing character model at approximately two metres in a dark room. This exercise does not measure multiplayer capacity or test an internet connection.
