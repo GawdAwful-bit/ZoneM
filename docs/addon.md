@@ -2,7 +2,9 @@
 
 ## Monolith rendering
 
-Install both files from `client/gamedata/scripts`. The tested build is [Monolith MT 2026.12.26](https://github.com/themrdemonized/xray-monolith/releases/tag/2026.12.26). Each visible ID gets a world-space attachment with a locally selected neutral character as its animated child. The small bolt root keeps Monolith's automatic level physics shell away from the skeleton. Contact response, obstacle and camera collision are disabled. No NPC or ALife save object is requested. The idle model interpolates position and camera heading over 100 ms and snaps for changes greater than five metres. It has no synchronized equipment, locomotion or combat yet.
+Install both files from `client/gamedata/scripts`. The tested build is [Monolith MT 2026.12.26](https://github.com/themrdemonized/xray-monolith/releases/tag/2026.12.26). Each visible ID gets a world-space attachment with a locally selected neutral character as its animated child. The small bolt root keeps Monolith's automatic level physics shell away from the skeleton. Contact response, obstacle and camera collision are disabled. No NPC or ALife save object is requested.
+
+The renderer interpolates position and camera heading over 100 ms and snaps changes greater than five metres. Observed horizontal speed selects the neutral model's forward walk (`norm_walk_fwd_0`) and run (`norm_run_fwd_0`) cycles. Monolith blends transitions between cycles. The model starts in idle (`idle_0_idle_1`) on entry, returns to idle on a snap or after 260 ms without meaningful horizontal movement, and falls back to idle for that attachment if an animation switch raises a Lua error. Equipment and combat animations are outside this renderer.
 
 On this build the mailbox uses `ZM2`. The actor line appends horizontal camera heading in radians. The world header appends the actor sequence as a freshness marker, and peer rows append yaw. The renderer drops peers missing from a snapshot, clears stale models after 2.5 seconds without a new marker, and resets at actor teardown. A test flag also enables fixed staging and turn commands and `rendered.txt` readback of engine coordinates, yaw and head-to-foot height. These commands cannot supply models, coordinates or console strings from the network.
 
@@ -34,3 +36,5 @@ The addon acknowledges `idle` and `probe` after accepting the complete snapshot 
 Other scripts can read `zonem.peers`, an array of `{ id, x, y, z }` tables, and `zonem.last_command_id`. Coordinates are those supplied by the sidecar. The sidecar is responsible for sending only peers on the local level. Where the build exposes the standard HUD custom-static bindings and `cs_debug` static, the addon displays the nearest peer and distance, refreshed at most once per second. The HUD indicator is best effort and may be unavailable on builds with different bindings or UI configuration. It shares the `cs_debug` custom static with the game and other mods.
 
 Run the standalone stubs from the repository root with `lua test/addon.lua` using Lua 5.1. The stubs cover the file protocol and command gating. They do not verify engine-specific HUD bindings or screenshot behavior in a running game.
+
+Run `node --test test/renderer.test.mjs test/pair.test.mjs` for renderer Lua mocks and paired harness readback checks. Verify the visual blend and gait timing in a running two-client session.

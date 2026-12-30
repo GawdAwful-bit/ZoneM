@@ -45,33 +45,55 @@
    </DockPanel>
   </Border>
   <Grid Grid.Row="1" Margin="30,23,30,16">
-   <Grid.RowDefinitions><RowDefinition Height="55"/><RowDefinition Height="35"/><RowDefinition/><RowDefinition Height="58"/></Grid.RowDefinitions>
+   <Grid.RowDefinitions><RowDefinition Height="63"/><RowDefinition Height="27"/><RowDefinition/><RowDefinition Height="76"/></Grid.RowDefinitions>
    <DockPanel LastChildFill="False">
-    <TextBlock FontSize="24" FontWeight="SemiBold" VerticalAlignment="Center">Server browser</TextBlock>
-    <Button x:Name="ImportButton" DockPanel.Dock="Right" VerticalAlignment="Center" Click="ChooseInvite">Add server</Button>
+    <StackPanel VerticalAlignment="Center">
+     <TextBlock FontSize="24" FontWeight="SemiBold">Private servers</TextBlock>
+     <TextBlock Foreground="#ABB8AF" FontSize="13" Margin="0,3,0,0">Drop the .json player invite from your host anywhere in this window.</TextBlock>
+    </StackPanel>
+    <Button x:Name="ImportButton" DockPanel.Dock="Right" VerticalAlignment="Center" Click="ChooseInvite">Add invite</Button>
     <Button x:Name="RefreshButton" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="0,0,10,0" Click="RefreshList">Refresh</Button>
    </DockPanel>
-   <Grid Grid.Row="1" Margin="18,11,18,0" TextElement.Foreground="#98A59D" TextElement.FontSize="11" TextElement.FontWeight="SemiBold">
-    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="146"/><ColumnDefinition Width="105"/><ColumnDefinition Width="80"/></Grid.ColumnDefinitions>
-    <TextBlock>SERVER</TextBlock><TextBlock Grid.Column="1">PROFILE</TextBlock><TextBlock Grid.Column="2">PLAYERS</TextBlock><TextBlock Grid.Column="3">PING</TextBlock>
+   <Grid Grid.Row="1" Margin="18,7,18,0" TextElement.Foreground="#98A59D" TextElement.FontSize="11" TextElement.FontWeight="SemiBold">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="2*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="76"/><ColumnDefinition Width="62"/></Grid.ColumnDefinitions>
+    <TextBlock>SERVER</TextBlock><TextBlock Grid.Column="1">PROFILE</TextBlock><TextBlock Grid.Column="2">MAP</TextBlock><TextBlock Grid.Column="3">PLAYERS</TextBlock><TextBlock Grid.Column="4">PING</TextBlock>
    </Grid>
-   <ListBox Grid.Row="2" x:Name="Servers" Background="#1B201E" BorderThickness="0" Foreground="#F1F3EE" SelectionChanged="Selection" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-    <ListBox.ItemTemplate><DataTemplate><Grid>
-     <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="146"/><ColumnDefinition Width="105"/><ColumnDefinition Width="80"/></Grid.ColumnDefinitions>
-     <StackPanel><TextBlock Text="{Binding name}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/><TextBlock Text="{Binding address}" Foreground="#B1BAB4" FontSize="12"/></StackPanel>
-     <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="{Binding player}" TextTrimming="CharacterEllipsis"/>
-     <TextBlock Grid.Column="2" VerticalAlignment="Center" Text="{Binding players}"/>
-     <TextBlock Grid.Column="3" VerticalAlignment="Center" Text="{Binding latency}" Foreground="#C7D7AC"/>
-    </Grid></DataTemplate></ListBox.ItemTemplate>
+   <ListBox Grid.Row="2" x:Name="Servers" Background="#1B201E" BorderThickness="0" Foreground="#F1F3EE"
+    AutomationProperties.Name="Saved server profiles" SelectionChanged="Selection" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+    <ListBox.ItemTemplate><DataTemplate>
+     <StackPanel>
+      <Grid>
+       <Grid.ColumnDefinitions><ColumnDefinition Width="2*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="76"/><ColumnDefinition Width="62"/></Grid.ColumnDefinitions>
+       <StackPanel Margin="0,0,12,0">
+        <TextBlock Text="{Binding name}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
+        <TextBlock Text="{Binding address}" TextTrimming="CharacterEllipsis" ToolTip="{Binding address}" Foreground="#B1BAB4" FontSize="12"/>
+       </StackPanel>
+       <TextBlock Grid.Column="1" Margin="0,0,12,0" VerticalAlignment="Center" Text="{Binding player}" ToolTip="{Binding player}" TextTrimming="CharacterEllipsis"/>
+       <TextBlock Grid.Column="2" Margin="0,0,12,0" VerticalAlignment="Center" Text="{Binding DisplayMap}" ToolTip="{Binding DisplayMap}" TextTrimming="CharacterEllipsis"/>
+       <TextBlock Grid.Column="3" VerticalAlignment="Center" Text="{Binding players}"/>
+       <TextBlock Grid.Column="4" VerticalAlignment="Center" Text="{Binding latency}" Foreground="#C7D7AC"/>
+      </Grid>
+      <TextBlock Text="{Binding DisplayReason}" TextWrapping="Wrap" Foreground="#E9B562" FontSize="13" Margin="0,5,0,0">
+       <TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers>
+        <DataTrigger Binding="{Binding DisplayReason}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+       </Style.Triggers></Style></TextBlock.Style>
+      </TextBlock>
+     </StackPanel>
+    </DataTemplate></ListBox.ItemTemplate>
    </ListBox>
    <StackPanel Grid.Row="2" x:Name="Empty" VerticalAlignment="Center" HorizontalAlignment="Center" IsHitTestVisible="False">
-    <TextBlock FontWeight="SemiBold" FontSize="18" HorizontalAlignment="Center">Add your first server</TextBlock>
-    <TextBlock Foreground="#ABB8AF" Margin="0,9,0,0">Drop a player invite here or choose Add server to open it.</TextBlock>
+    <TextBlock x:Name="EmptyTitle" FontWeight="SemiBold" FontSize="18" HorizontalAlignment="Center">No saved profiles</TextBlock>
+    <TextBlock x:Name="EmptyHint" Foreground="#ABB8AF" Margin="0,9,0,0">Add a ZoneM player invite to see its server here.</TextBlock>
    </StackPanel>
-   <DockPanel Grid.Row="3">
-    <Button x:Name="JoinButton" DockPanel.Dock="Right" Width="138" Background="#E9B562" Foreground="#181D19" FontWeight="SemiBold" VerticalAlignment="Center" Click="Connect">Join server</Button>
-    <TextBlock x:Name="Status" VerticalAlignment="Center" Foreground="#B5C1B8" TextWrapping="Wrap" Margin="0,0,16,0"/>
-   </DockPanel>
+   <Grid Grid.Row="3">
+    <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <DockPanel>
+     <Button x:Name="JoinButton" DockPanel.Dock="Right" Width="138" Background="#E9B562" Foreground="#181D19" FontWeight="SemiBold" VerticalAlignment="Center" Click="Connect">Join server</Button>
+     <Button x:Name="RemoveButton" DockPanel.Dock="Right" Margin="0,0,10,0" VerticalAlignment="Center" Click="RemoveProfile">Remove profile</Button>
+     <TextBlock x:Name="Status" VerticalAlignment="Center" Foreground="#B5C1B8" TextWrapping="Wrap" Margin="0,0,16,0" AutomationProperties.LiveSetting="Polite"/>
+    </DockPanel>
+    <TextBlock Grid.Row="1" Foreground="#B5C1B8" FontSize="13" TextWrapping="Wrap">The playtest starts a fresh character in Cordon. Saves aren’t shared.</TextBlock>
+   </Grid>
   </Grid>
   <Border Grid.Row="2" Padding="30,15" Background="#202522" BorderBrush="#363D38" BorderThickness="0,1,0,0">
    <DockPanel LastChildFill="True">
@@ -79,7 +101,7 @@
     <StackPanel VerticalAlignment="Center" Margin="0,0,15,0">
      <TextBlock x:Name="GameTitle" FontSize="16" FontWeight="SemiBold"/>
      <TextBlock x:Name="GameHint" Foreground="#AEB9B1" FontSize="13" TextWrapping="Wrap" Margin="0,5,0,0"/>
-     <TextBlock x:Name="Manual" Margin="0,4,0,0" FontSize="13"><Hyperlink Foreground="#E9B562" Click="OfficialPage">Open official ModDB download</Hyperlink><Run Text="   /   "/><Hyperlink Foreground="#E9B562" Click="ChooseArchive">Choose archive</Hyperlink></TextBlock>
+     <TextBlock x:Name="Manual" Margin="0,4,0,0" FontSize="13"><Hyperlink Foreground="#E9B562" Click="OfficialPage">Open official ModDB download</Hyperlink><Run Text="   /   "/><Hyperlink Foreground="#E9B562" Click="ChooseArchive">Choose .7z archive</Hyperlink></TextBlock>
     </StackPanel>
    </DockPanel>
   </Border>

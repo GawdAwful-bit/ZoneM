@@ -1,5 +1,10 @@
 -- World-space Monolith attachments. No ALife objects or network-supplied asset paths.
 local model = "actors\\stalker_neutral\\stalker_neutral_1"
+-- Stock cycles referenced by stalker_neutral_1.ogf.
+local motions = {idle="idle_0_idle_1", walk="norm_walk_fwd_0", run="norm_run_fwd_0"}
+local interpolation_ms = 100
+local stop_ms = 260
+local snap_distance_squared = 25
 local tracks = {}
 local function key(id) return "zonem_player_" .. id end
 local function no_contact() return false end
@@ -24,8 +29,58 @@ local function create(p)
     object:set_position(p.x, p.y, p.z)
     object:set_rotation(math.deg(p.yaw), 0, 0)
     local body = object:add_attachment("body", model)
-    body:play_motion("idle_0_idle_1", false, 1)
-    return object
+    body:play_motion(motions.idle, false, 1)
+end
+
+local function set_gait(object, t, gait)
+    if gait == t.gait or t.idle_only then return end
+    local body = object:get_attachment("body")
+    if not body then return end
+    -- Successful looping cycles can return zero. Only a Lua error triggers fallback.
+    if pcall(function() body:play_motion(motions[gait], true, 1) end) then
+        t.gait = gait
+    else
+        t.idle_only, t.gait = true, "idle"
+        pcall(function() body:play_motion(motions.idle, false, 1) end)
+    end
+end
+
+local function stop(object, t)
+    t.moved_at, t.speed = nil, nil
+    set_gait(object, t, "idle")
+end
+
+local function update_target(object, t, p, now)
+    local previous = t.target
+    local dx, dy, dz = p.x-previous.x, p.y-previous.y, p.z-previous.z
+    local horizontal_squared = dx*dx + dz*dz
+    local dt = now - t.sample_at
+    if dt < 0 or dx ~= 0 or dy ~= 0 or dz ~= 0 or p.yaw ~= previous.yaw then
+        t.start, t.from = now, t.current
+        t.snap = dt < 0 or horizontal_squared + dy*dy > snap_distance_squared
+            or (p.x-t.current.x)^2 + (p.y-t.current.y)^2 + (p.z-t.current.z)^2 > snap_distance_squared
+    end
+    t.target, t.sample_at = p, now
+
+    if t.snap or (t.moved_at and now - t.moved_at >= stop_ms) then
+        stop(object, t)
+    end
+    if not t.snap and not t.idle_only and dt > 0 and horizontal_squared > 0.0004 then
+        -- Repeated poses can occur between updates. Measure from the last
+        -- movement sample while moving, and from the latest snapshot on startup.
+        local elapsed = t.moved_at and now - t.moved_at or dt
+        local speed = math.sqrt(horizontal_squared) * 1000 / math.max(interpolation_ms, elapsed)
+        if t.speed then speed = (t.speed + speed) * 0.5 end
+        t.speed = speed
+        -- Hysteresis keeps the cycles from switching around the run threshold.
+        if speed >= (t.gait == "run" and 2.0 or 2.6) then
+            set_gait(object, t, "run")
+        elseif speed >= 0.35 then
+            set_gait(object, t, "walk")
+        end
+        if t.gait ~= "idle" and speed >= 0.25 then t.moved_at = now end
+        if not t.moved_at then t.speed = nil end
+    end
 end
 
 -- Resolve by name on every frame. Engine userdata can expire during a level load.
@@ -34,12 +89,14 @@ function accept(peers, now)
     for _, p in ipairs(peers) do
         keep[p.id] = true
         local t = tracks[p.id]
-        if not t or not level.get_attachment(key(p.id)) then
+        local object = level.get_attachment(key(p.id))
+        if not t or not object or not object:get_attachment("body") then
             drop(p.id)
             create(p)
-            tracks[p.id] = {current=p, target=p}
-        elseif t.target.x ~= p.x or t.target.y ~= p.y or t.target.z ~= p.z or t.target.yaw ~= p.yaw then
-            t.start, t.from, t.target = now, t.current, p
+            tracks[p.id] = {current=p, target=p, sample_at=now, gait="idle"}
+        -- The caller reuses peer rows until it accepts a fresh snapshot.
+        elseif t.target ~= p or now < t.sample_at then
+            update_target(object, t, p, now)
         end
     end
     for id in pairs(tracks) do
@@ -49,15 +106,21 @@ end
 
 function frame(now)
     for id, t in pairs(tracks) do
-        if t.start then
+        if t.start or t.moved_at then
             local object = level.get_attachment(key(id))
-            if object then
+            if object and t.moved_at and (now < t.moved_at or now - t.moved_at >= stop_ms) then
+                stop(object, t)
+            end
+            if object and t.start then
                 local a, b = t.from, t.target
-                local f = math.max(0, math.min(1, (now - t.start) / 100))
-                if (a.x-b.x)^2 + (a.y-b.y)^2 + (a.z-b.z)^2 > 25 then f = 1 end
+                local f = math.max(0, math.min(1, (now - t.start) / interpolation_ms))
+                if t.snap or now < t.start then f = 1 end
                 local yaw = (b.yaw-a.yaw+math.pi) % (2*math.pi) - math.pi
                 local p = { x=a.x+(b.x-a.x)*f, y=a.y+(b.y-a.y)*f, z=a.z+(b.z-a.z)*f, yaw=a.yaw+yaw*f }
-                if f == 1 then t.start = nil; p = b end
+                if f == 1 then
+                    t.start, t.snap = nil, nil
+                    p = b
+                end
                 object:set_position(p.x, p.y, p.z)
                 object:set_rotation(math.deg(p.yaw), 0, 0)
                 t.current = p
@@ -76,7 +139,7 @@ function inspect()
             body:force_update_xform(false)
             local pos = body:get_transform().c
             local height = body:bone_position("bip01_head").y - body:bone_position("bip01_l_foot").y
-            rows[#rows+1] = string.format("%s %.6f %.6f %.6f %.6f %.6f", id, pos.x, pos.y, pos.z, math.rad(object:get_rotation().x), height)
+            rows[#rows+1] = string.format("%s %.6f %.6f %.6f %.6f %.6f %s", id, pos.x, pos.y, pos.z, math.rad(object:get_rotation().x), height, tracks[id].gait)
         end
     end
     return rows

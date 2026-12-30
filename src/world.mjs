@@ -1,3 +1,18 @@
+// Change this identifier whenever the game content or mailbox contract changes.
+export const PLAYTEST = 'cordon-153-mt20261226-1';
+
+// Two floor positions checked in the live Rookie Village scenario.
+export function cordonSpawn(slot) {
+  const right = slot % 2 === 0;
+  return {
+    level: 'l01_escape',
+    x: right ? -220.23256 : -222.43257,
+    y: -19.9432,
+    z: -168.18204,
+    yaw: right ? Math.PI / 2 : -Math.PI / 2,
+  };
+}
+
 // Rebuild the level/cell index once per tick. Multiple moves can coalesce.
 const RADIUS = 150;
 const cell = (n) => Math.floor(n / RADIUS);

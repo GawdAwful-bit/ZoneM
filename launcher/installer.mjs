@@ -59,7 +59,19 @@ async function download(url, dest, referer) {
     signal: AbortSignal.timeout(30 * 60 * 1000),
   });
   if (!response.ok || !response.body) throw new Error(`Download failed (HTTP ${response.status}): ${url}`);
-  await pipeline(Readable.fromWeb(response.body), createWriteStream(dest, { flags: 'wx' }));
+  const total = Number(response.headers.get('content-length'));
+  const input = Readable.fromWeb(response.body);
+  let bytes = 0,
+    next = 0;
+  input.on('data', (chunk) => {
+    bytes += chunk.length;
+    if (Date.now() >= next) {
+      next = Date.now() + 1500;
+      const progress = total ? Math.floor((100 * bytes) / total) + '%' : Math.round(bytes / 1048576) + ' MiB';
+      console.log('Downloading ' + path.basename(dest) + '   ' + progress);
+    }
+  });
+  await pipeline(input, createWriteStream(dest, { flags: 'wx' }));
 }
 async function stockDownload(dest) {
   try {

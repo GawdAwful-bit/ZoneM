@@ -6,7 +6,13 @@ The server accepts newline-delimited JSON over TCP, with TLS required outside lo
 
 Send `{"type":"status","v":1}` as the first line on a separate connection. The server replies once with `type`, `v`, display `name`, `online`, `maxPlayers` and `enabled` module names, then closes. This operation does not join a session or send an invite token. Use a public display name and keep private data out of it.
 
-## Joining and movement
+## Dedicated Cordon playtest
+
+The portable server advertises `build` and `map` in status. The launcher sends a separate authenticated `check` using the join credentials and matching build. A `ready` reply allows startup without holding a slot. The real join checks capacity and credentials again, requires `l01_escape`, and includes a per-launch random `run` value. The server assigns one of two tested floor positions in its `welcome.spawn` field, regardless of the supplied coordinates. Additional players would reuse those positions.
+
+If the same authenticated account reconnects with the same run value within two minutes, the server restores its last accepted pose from memory. After restart it assigns a fresh spawn. Over-budget movement produces a `correction` with the last accepted pose. The bridge waits for Lua to acknowledge placement before sending further movement. The client still owns local collision, AI, inventory and combat. The build identifier checks compatibility and is not proof of the client's integrity.
+
+## Development server joining and movement
 
 ```json
 {"type":"join","v":1,"id":"stalker","token":"<64 lowercase hex characters>","level":"l01_escape","x":0,"y":0,"z":0,"delta":true}

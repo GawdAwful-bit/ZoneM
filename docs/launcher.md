@@ -1,20 +1,20 @@
 # ZoneM launcher for Windows x64
 
-This is a development build. The [playtest checklist](../ROADMAP.md) is still open. There is no public client release yet.
+See the [private playtest](playtest.md) for downloads, setup and the two-player checklist.
 
 ## Installation
 
 1. Extract the whole launcher ZIP into a writable folder and run `ZoneM.exe`. Keep its supporting folders beside it.
-2. **Install** tries the official Anomaly 1.5.3 download from ModDB. Allow 35 GiB of free space. Some requests receive HTTP 403. If that happens, use **Open official ModDB download** and drag the full `.7z` onto the launcher or use **Choose archive**. Leave it compressed. An imported archive requires 25 GiB of additional space.
+2. **Install** tries the official Anomaly 1.5.3 download from ModDB. Allow 35 GiB of free space. Some requests receive HTTP 403. If that happens, use **Open official ModDB download** and drag the full `.7z` onto the launcher or use **Choose .7z archive**. Leave it compressed. An imported archive requires 25 GiB of additional space.
 3. The [installer](installer.md) checks the archive, downloads and verifies [Monolith MT 2026.12.26](https://github.com/themrdemonized/xray-monolith/releases/tag/2026.12.26), and installs both ZoneM scripts. The game lives in `Game/` beside the launcher. An existing game folder is never replaced. If a folder is incomplete, back it up and move it aside before retrying.
 
 ## Joining a saved server
 
-Drop a private player invite JSON onto the launcher or use **Add server**. The [dedicated server](dedicated.md) creates a starter invite for local use. **Refresh** shows the server name, address, player profile, population and elapsed query time. Queries do not send credentials. The browser currently lists saved invites only.
+Drop a private player invite JSON onto the launcher or use **Add invite**. The [dedicated server](dedicated.md) creates a starter invite for local use. **Refresh** shows the server name, address, player profile, population and elapsed query time. Queries do not send credentials. The browser currently lists saved invites only.
 
-**Join server** starts the local bridge and Anomaly DX11. Load a save or start a new game from the menu. The bridge connects once it sees a live actor. Characters must share a level and be nearby to see each other. The worlds still run independently.
+**Join server** checks the invite and server build before opening Anomaly DX11. A fresh character starts automatically in Rookie Village. The bridge connects once it sees a live actor. The launcher uses `Game/appdata/zonem-user.ltx` and redirects saves to `Game/appdata/zonem_saves`. It temporarily stages quick-start settings in `gamedata/configs/axr_options.ltx` and restores the original on exit. If interrupted with an existing settings file, restore the adjacent `.zonem-backup` before retrying. Stay in Cordon. The worlds still run independently.
 
-Invites are stored in `Servers/` and contain access tokens. Keep them private. A remote server needs a publicly or locally trusted TLS certificate. Remove an invite by deleting its JSON file while the launcher is closed.
+Invites are stored in `Servers/` and contain access tokens. Keep them private. The private setup embeds the server certificate in each invite. This trust applies to that server connection only. Use **Remove profile** to forget a saved profile.
 
 ## Updates
 

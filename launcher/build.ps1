@@ -21,5 +21,5 @@ foreach ($pack in $assets.project.frameworks['net8.0-windows7.0'].downloadDepend
     }
 }
 # Allowlist the package to exclude any local Game, Servers, backups or test files.
-$include = 'ZoneM.exe','node.exe','controller.mjs','installer.mjs','tools','payload','licenses'
+$include = 'ZoneM.exe','PLAYTEST.txt','node.exe','controller.mjs','installer.mjs','tools','payload','licenses'
 Compress-Archive -LiteralPath ($include | ForEach-Object { Join-Path $out $_ }) -DestinationPath (Join-Path $root 'artifacts/ZoneM-launcher-win-x64.zip') -Force

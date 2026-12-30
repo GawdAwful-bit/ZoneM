@@ -9,7 +9,7 @@ import {
   copyFileSync,
 } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomUUID, X509Certificate } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import net from 'node:net';
 import tls from 'node:tls';
@@ -39,7 +39,7 @@ export function profile(text) {
   } catch {
     throw Error('Invalid player invite JSON.');
   }
-  const { host, port, id, token, secure = false } = data ?? {};
+  const { host, port, id, token, secure = false, caPem } = data ?? {};
   if (
     typeof host !== 'string' ||
     !/^[a-zA-Z0-9.:-]{1,253}$/.test(host) ||
@@ -54,24 +54,48 @@ export function profile(text) {
   )
     throw Error('Select a ZoneM player invite JSON file.');
   if (!secure && !['127.0.0.1', '::1'].includes(host)) throw Error('Remote servers must use TLS.');
-  return { host, port, id, token, secure };
+  if (caPem !== undefined) {
+    if (
+      !secure ||
+      typeof caPem !== 'string' ||
+      !/^-----BEGIN CERTIFICATE-----[a-zA-Z0-9+/=\r\n]+-----END CERTIFICATE-----\s*$/.test(caPem)
+    )
+      throw Error('Invalid invite certificate');
+    const cert = new X509Certificate(caPem);
+    if (!(net.isIP(host) ? cert.checkIP(host) : cert.checkHost(host)))
+      throw Error('Invite address does not match its certificate');
+  }
+  return { host, port, id, token, secure, ...(caPem ? { caPem } : {}) };
 }
 
-export async function query({ host, port, secure }) {
+export async function query({ host, port, secure, caPem, id, token }, build, verify = false) {
   const start = performance.now();
   const socket = secure
-    ? tls.connect({ host, port, servername: net.isIP(host) ? undefined : host })
+    ? tls.connect({ host, port, ca: caPem, servername: net.isIP(host) ? undefined : host })
     : net.connect({ host, port });
   const timer = setTimeout(() => socket.destroy(Error('Server timeout')), 3000);
   try {
     await once(socket, secure ? 'secureConnect' : 'connect');
-    socket.write('{"type":"status","v":1}\n');
+    socket.setEncoding('utf8');
+    socket.write(
+      JSON.stringify(verify ? { type: 'check', v: 1, id, token, build } : { type: 'status', v: 1 }) + '\n',
+    );
     let line = '';
     for await (const chunk of socket) {
       line += chunk;
       if (line.length > 4096) break;
       if (!line.includes('\n')) continue;
       const msg = JSON.parse(line.split('\n')[0]);
+      if (verify) {
+        if (msg.type === 'ready' && msg.v === 1 && msg.build === build) return;
+        throw Error(
+          {
+            AUTH: 'Invite rejected. Ask the host for a new player invite.',
+            ALREADY_ONLINE: 'This player is already connected. Use a different invite or wait 20 seconds.',
+            FULL: 'Server full.',
+          }[msg.code] ?? 'Client and server are incompatible.',
+        );
+      }
       if (
         msg.type !== 'status' ||
         msg.v !== 1 ||
@@ -81,7 +105,14 @@ export async function query({ host, port, secure }) {
         !Number.isInteger(msg.maxPlayers)
       )
         break;
+      const reason =
+        msg.build !== build
+          ? 'Install the same ZoneM playtest version as the server.'
+          : msg.online >= msg.maxPlayers
+            ? 'Server full.'
+            : '';
       return {
+        ...(build ? { map: msg.map === 'Cordon' ? 'Cordon' : 'Unknown', reason, joinable: !reason } : {}),
         name: msg.name,
         players: msg.online + ' / ' + msg.maxPlayers,
         latency: Math.round(performance.now() - start) + ' ms',
@@ -106,14 +137,40 @@ function readInvite(name) {
 }
 
 async function browse() {
+  const { PLAYTEST } = await import('./payload/src/world.mjs');
   return Promise.all(
     listInvites().map(async (file) => {
-      const p = readInvite(file);
+      let p;
+      try {
+        p = readInvite(file);
+      } catch {
+        return {
+          file,
+          name: 'Invalid invite',
+          address: '',
+          player: '',
+          players: '—',
+          latency: '—',
+          map: '—',
+          online: false,
+          joinable: false,
+          reason: 'Remove and import a valid invite.',
+        };
+      }
       const item = { file, address: p.host + ':' + p.port, player: p.id };
       try {
-        return { ...item, ...(await query(p)) };
+        return { ...item, ...(await query(p, PLAYTEST)) };
       } catch {
-        return { ...item, name: 'Offline', players: '—', latency: '—', online: false };
+        return {
+          ...item,
+          name: 'Offline',
+          players: '—',
+          latency: '—',
+          online: false,
+          joinable: false,
+          map: '—',
+          reason: 'Check the address, certificate and TCP port with the host.',
+        };
       }
     }),
   );
@@ -195,37 +252,130 @@ async function update() {
   console.log('Installed ' + version);
 }
 
-async function play(file) {
-  const config = readInvite(file);
-  await query(config);
+// The playtest has its own engine settings and save directory. Never overwrite
+// the default fsgame file or a single-player autosave.
+export function prepareGame(root) {
+  const app = join(root, 'appdata');
+  mkdirSync(join(app, 'zonem_saves'), { recursive: true });
+  mkdirSync(join(app, 'screenshots'), { recursive: true });
+  const layout = readFileSync(join(root, 'fsgame.ltx'), 'latin1');
+  const redirected = layout.replace(
+    /^(\$game_saves\$[^\r\n]*?\|\s*)savedgames\\/m,
+    (_, prefix) => prefix + 'zonem_saves\\',
+  );
+  if (redirected === layout) throw Error('Unsupported Anomaly save layout. Check the installation.');
+  writeFileSync(join(root, 'zonem-fs.ltx'), redirected, 'latin1');
+  const video = join(app, 'zonem-user.ltx');
+  if (!existsSync(video))
+    writeFileSync(
+      video,
+      'rs_screenmode windowed\nvid_mode 1280x720\ng_always_active on\nkeypress_on_start off\n',
+      { flag: 'wx' },
+    );
+  const settings = join(root, 'gamedata', 'configs', 'axr_options.ltx');
+  mkdirSync(dirname(settings), { recursive: true });
+  const backup = settings + '.zonem-backup';
+  if (existsSync(backup))
+    throw Error(
+      'A previous session left axr_options.ltx.zonem-backup in gamedata/configs. Restore it before joining.',
+    );
+  if (existsSync(settings)) renameSync(settings, backup);
+  const restore = () => {
+    if (existsSync(settings)) unlinkSync(settings);
+    if (existsSync(backup)) renameSync(backup, settings);
+  };
+  try {
+    writeFileSync(
+      settings,
+      [
+        '[temp]',
+        'rspec_default = true',
+        '[character_creation]',
+        'new_game_test = true',
+        'new_game_difficulty = 1',
+        'new_game_economy = 1',
+        'new_game_faction = stalker',
+        'new_game_map = rookie_village',
+        'new_game_loadout = device_pda_1',
+        '',
+      ].join('\r\n'),
+      { flag: 'wx' },
+    );
+  } catch (e) {
+    if (existsSync(backup)) renameSync(backup, settings);
+    throw e;
+  }
+  return {
+    restore,
+    args: [
+      '-nointro',
+      '-nosplash',
+      '-noprefetch',
+      '-fsltx',
+      'zonem-fs.ltx',
+      '-ltx',
+      'zonem-user.ltx',
+      '-start',
+      'server(all/single/alife/new)',
+      'client(localhost)',
+    ],
+  };
+}
+
+export async function play(file, { onStart, onEvent, signal } = {}) {
+  const { PLAYTEST } = await import('./payload/src/world.mjs');
+  const { startBridge } = await import('./payload/client/bridge.mjs');
+  const config = { ...readInvite(file), build: PLAYTEST, run: randomUUID() };
+  const status = await query(config, PLAYTEST);
+  if (!status.joinable) throw Error(status.reason);
+  await query(config, PLAYTEST, true);
+  for (const script of scripts) {
+    if (!readFileSync(join(payload, script)).equals(readFileSync(join(game, script.slice(7)))))
+      throw Error('Installed ZoneM scripts do not match this build. Restore them from the launcher payload.');
+  }
   const dir = join(game, 'appdata', 'zonem');
   mkdirSync(dir, { recursive: true });
   if (existsSync(join(dir, 'test.flag'))) throw Error('Game is in test mode.');
-  for (const name of ['actor.txt', 'world.txt', 'world.txt.tmp']) {
+  for (const name of ['actor.txt', 'world.txt', 'world.txt.tmp', 'link.txt']) {
     const old = join(dir, name);
     if (existsSync(old)) unlinkSync(old);
   }
-  const { startBridge } = await import('./payload/client/bridge.mjs');
-  const bridge = startBridge(dir, config, {
-    onEvent(msg) {
-      if (msg.type === 'welcome') console.log('Connected as ' + msg.id);
-    },
-    onError(error) {
-      console.error('Disconnected: ' + error.message);
-      process.exitCode = 1;
-    },
-  });
+  signal?.throwIfAborted();
+  const boot = prepareGame(game);
+  let bridge, child, failure;
+  const cancel = () => {
+    if (child && child.exitCode === null) child.kill();
+  };
   try {
-    const child = spawn(executable, ['-nointro', '-nosplash'], {
-      cwd: game,
-      windowsHide: true,
-      stdio: 'ignore',
+    bridge = startBridge(dir, config, {
+      onEvent(msg) {
+        if (msg.type === 'welcome') console.log('Connected as ' + msg.id + ' in Cordon.');
+        if (msg.type === 'outside') console.log('This test is limited to Cordon. Return there to reconnect.');
+        if (msg.type === 'retry')
+          console.log('Connection lost. Reconnecting in ' + Math.ceil(msg.delay / 1000) + ' s…');
+        onEvent?.(msg);
+      },
+      onError(error) {
+        failure = error;
+        console.log('Disconnected. Close Anomaly and rejoin.');
+      },
     });
-    console.log('Load a save or start a new game to join.');
-    const [code] = await once(child, 'exit');
-    if (code !== 0) throw Error('Anomaly closed with exit code ' + code);
+    child = spawn(executable, boot.args, { cwd: game, windowsHide: true, stdio: 'ignore' });
+    signal?.addEventListener('abort', cancel, { once: true });
+    const exited = once(child, 'exit');
+    console.log('Starting a fresh character in Rookie Village…');
+    onStart?.({ bridge, child, dir });
+    const [code] = await exited;
+    if (failure) throw failure;
+    if (code !== 0) throw Error('Anomaly closed with exit code ' + code + '. Check Game/appdata/logs.');
   } finally {
-    bridge.stop();
+    signal?.removeEventListener('abort', cancel);
+    cancel();
+    try {
+      bridge?.stop();
+    } finally {
+      boot.restore();
+    }
   }
 }
 
@@ -241,6 +391,9 @@ if (import.meta.main) {
         .slice(0, 24);
       writeFileSync(join(invites, key + '.json'), JSON.stringify(invite), { mode: 0o600 });
       console.log('Added ' + invite.host);
+    } else if (cmd === 'remove') {
+      if (!listInvites().includes(arg)) throw Error('Unknown invite');
+      unlinkSync(join(invites, arg));
     } else if (cmd === 'list') console.log(JSON.stringify(await browse()));
     else if (cmd === 'check') console.log((await available())?.version ?? '');
     else if (cmd === 'update') await update();

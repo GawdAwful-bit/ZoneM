@@ -1,0 +1,20 @@
+ZoneM 0.2 private Cordon playtest for Windows x64
+
+1. Extract the whole ZIP to a new writable folder with 35 GiB free.
+2. Start ZoneM.exe. Use Install. If ModDB blocks the request, click Open official
+   ModDB download. Drop the complete Anomaly 1.5.3 .7z onto ZoneM. Leave it
+   compressed. Installation may take several minutes. Monolith downloads separately.
+3. Drop your private player JSON from the host onto ZoneM. Never post it publicly.
+4. Select the online server and choose Join server. You start a fresh character
+   in Rookie Village. This is a movement and connection test. Stay in Cordon.
+   Nearby players appear as stalkers. NPCs, combat and items are still local.
+5. Exit Anomaly before starting another session.
+
+Help and test checklist
+https://github.com/GawdAwful-bit/ZoneM/blob/main/docs/playtest.md
+
+Anomaly and Monolith are obtained separately from their publishers.
+This package includes unmodified 7-Zip command line components under the GNU
+LGPL and the additional terms in tools/License.txt. Source is available at
+https://www.7-zip.org/download.html and https://github.com/ip7z/7zip
+The runtime notices and licenses are in licenses/.

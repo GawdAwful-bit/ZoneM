@@ -18,7 +18,15 @@ writeFileSync(
     "'./src/server.mjs'",
   ),
 );
-for (const file of ['start.bat', 'server.cfg.example'])
+for (const file of [
+  'start.bat',
+  'setup.bat',
+  'provision.mjs',
+  'certificate.mjs',
+  'server.cfg.example',
+  'allow-port.bat',
+  'allow-port.ps1',
+])
   cpSync(resolve(root, 'dedicated', file), resolve(out, file));
 if (!existsSync(resolve(out, 'server.cfg')))
   cpSync(resolve(root, 'dedicated/server.cfg.example'), resolve(out, 'server.cfg'));
@@ -29,4 +37,4 @@ for (const name of ['index', 'housing', 'businesses', 'missions'])
   cpSync(resolve(root, 'modules', name + '.mjs'), resolve(out, 'modules', name + '.mjs'));
 cpSync(license, resolve(out, 'NODE-LICENSE.txt'));
 cpSync(process.execPath, resolve(out, 'node.exe'));
-console.log(`Packaged server at ${out}. Start with start.bat.`);
+console.log(`Packaged server at ${out}. For a private playtest, run setup.bat before start.bat.`);

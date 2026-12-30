@@ -99,6 +99,7 @@ export async function run(directory) {
     console.log(line);
   };
   const server = await startServer({
+    playtest: true,
     name: config.name,
     host: config.host,
     port: config.port,

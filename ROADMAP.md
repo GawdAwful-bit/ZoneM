@@ -16,25 +16,29 @@ Update this file in the same change as each milestone. Link the test or report t
 - [x] Create a world-space character per visible remote ID using [Monolith attachments](client/gamedata/scripts/zonem_render.script). Verified movement in both directions, facing, departure and both clients' screenshots in Cordon using a common model.
 - [x] Smooth position and heading updates, interpolate across the heading wrap and expire stale models. [Renderer tests](test/pair.test.mjs)
 - [ ] Exercise duplicates, re-entry, identity reuse, reconnects and map changes in real clients.
-- [ ] Bind model, animation, stance, equipment and weapon state. Confirm remote representations cannot independently fight, talk, loot, alter saves or block simulation. Test large crowds and define visual budgets.
+- [x] Add movement-driven walk, run and idle cycles with [renderer tests](test/renderer.test.mjs). Confirm visual quality during player testing.
+- [ ] Bind individual models, stance, equipment and weapon state. Confirm remote representations cannot independently fight, talk, loot, alter saves or block simulation. Test large crowds and define visual budgets.
 
-## 1B. Installation and server browser · required before inviting testers
+## 1B. Installation and server browser · private playtest
 
-Internal automation may continue with the development harness. Do not ask the owner or friends to install a development checkout or join a playtest until all of these work on clean machines.
+The [two-player Cordon playtest](docs/playtest.md) is limited to movement, visibility and connectivity. Its Windows package passed all 29 local checks, including walk, run and idle transitions and recovery from a server restart. The next check requires an external player. Public discovery and full gameplay remain later milestones.
 
 - [x] Build a [Windows dedicated server ZIP](docs/dedicated.md) with a bundled runtime, start script, validated `server.cfg`, account and TLS settings, module list, persistent database, logs and a generated private loopback invite. [Startup tests](test/dedicated.test.mjs)
 - [x] Build the [Windows launcher](docs/launcher.md) with install detection, a bottom **Install** button and official archive import by file selection or drag and drop. Stage Anomaly 1.5.3, verified Monolith MT and ZoneM inside its directory. The direct ModDB request returned HTTP 403 during verification. Use the official full archive fallback. [Installer tests](test/installer.test.mjs)
 - [x] List saved servers by invite with population and ping. Check GitHub for a newer stable payload, disable **Update** when none is available, verify digests and restore files after a write failure. [Browser and update tests](test/launcher.test.mjs)
-- [ ] Add tick, visibility and access policy settings, map and backup management and straightforward remote player provisioning. Test a clean remote TLS deployment.
-- [ ] Support opt-in public listings, direct addresses, compatibility, map and required content checks. Enter the correct world directly from **Join server**. The development build still requires choosing a save or new game.
+- [x] Generate TLS certificates and private invites for local and forwarded addresses, with a separate optional Windows Firewall helper. [Provisioning tests](test/provision.test.mjs)
+- [ ] Add tick, visibility and access policy settings, map and backup management.
+- [x] Show compatibility and map, preflight credentials and automatically start fresh Cordon sessions from **Join server**. Check loopback TLS, two independent launcher installations and server restart recovery. [Playtest harness](harness/playtest.mjs)
+- [ ] Add opt-in public listings, direct addresses and per-server content manifests.
 - [ ] Validate a published update and interrupted install recovery, including version mismatches. Keep game archives, credentials, settings and saves out of distribution.
 - [x] Run two independent archive imports with the packaged bridges and server core on one PC. Both fresh DX11 clients passed all 19 [paired checks](docs/pair-setup.md#verified-package-run).
 - [ ] Verify two clean PCs joining a separately installed server through the launcher without editing files or using developer tools.
 
-## 2. Authoritative sessions and movement · planned
+## 2. Authoritative sessions and movement · active
 
-- [ ] Negotiate protocol, engine and content versions. Reject incompatible clients before spawning. Provision, revoke and resume sessions with stable character IDs.
-- [ ] Move spawn choice, movement validation, collision, level portals and correction to the server. Handle predictions, teleports, death, respawn and reconnect without duplicate actors.
+- [x] Check a shared build identifier and map, assign starting positions, reject impossible movement and resume the same character after a short network interruption. [Session checks](test/playtest.test.mjs)
+- [ ] Validate actual engine and content versions, add revocation and persist stable character IDs between server restarts.
+- [ ] Expand server authority beyond Cordon spawn and speed checks to collision, level portals and movement prediction. Handle predictions, teleports, death, respawn and reconnect without duplicate actors.
 - [ ] Replay identical traces under latency, jitter, disconnects and slow receivers. Bound queued traffic and measure recovery and correction error.
 
 ## 3. Shared world simulation · planned

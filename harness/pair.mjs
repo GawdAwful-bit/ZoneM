@@ -20,10 +20,12 @@ export function readRender(text) {
   for (const line of lines) {
     if (!line) continue;
     const [id, ...values] = line.split(' ');
+    const gait = values.length === 6 ? values.pop() : undefined;
+    if (gait !== undefined && !['walk', 'run', 'idle'].includes(gait)) throw Error('Bad motion readback');
     const [x, y, z, yaw, height] = values.map(Number);
     if (!/^[\w-]+$/.test(id) || values.length !== 5 || ![x, y, z, yaw, height].every(Number.isFinite))
       throw Error('Bad transform readback');
-    objects.push({ id, x, y, z, yaw, height });
+    objects.push({ id, x, y, z, yaw, height, ...(gait ? { gait } : {}) });
   }
   return { seq: Number(seq[1]), objects };
 }

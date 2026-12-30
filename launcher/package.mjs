@@ -19,7 +19,8 @@ put(process.execPath, 'node.exe');
 put(license, 'licenses/node.txt');
 for (const name of ['7z.exe', '7z.dll', 'License.txt'])
   put(join(process.env.ProgramFiles, '7-Zip', name), 'tools/' + name);
-for (const name of ['controller.mjs', 'installer.mjs']) put(join(project, 'launcher', name), name);
+for (const name of ['controller.mjs', 'installer.mjs', 'PLAYTEST.txt'])
+  put(join(project, 'launcher', name), name);
 const files = {};
 for (const name of payloadFiles) {
   put(join(project, name), 'payload/' + name);

@@ -2,7 +2,7 @@ import net from 'node:net';
 import tls from 'node:tls';
 import { timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
-import { indexWorld, validPosition, validYaw, move } from './world.mjs';
+import { indexWorld, validPosition, validYaw, move, PLAYTEST, cordonSpawn } from './world.mjs';
 import { openStore } from './store.mjs';
 import { snapshot } from './replication.mjs';
 
@@ -19,6 +19,7 @@ export async function startServer({
   enabled = [],
   dbPath = ':memory:',
   transport,
+  playtest = false,
 } = {}) {
   if (typeof name !== 'string' || !name.trim() || name.length > 80 || /[\x00-\x1f]/.test(name))
     throw Error('Invalid server name');
@@ -36,6 +37,8 @@ export async function startServer({
   const store = openStore(dbPath, enabled);
   const players = new Map(),
     connections = new Set();
+  const resumes = new Map();
+  const content = playtest ? { build: PLAYTEST, map: 'Cordon' } : {};
   const metrics = {
     tick: 0,
     peakPlayers: 0,
@@ -76,11 +79,14 @@ export async function startServer({
       if (!player) {
         if (m.type === 'status' && m.v === 1) {
           ended = true;
-          socket.end(encode({ type: 'status', v: 1, name, online: players.size, maxPlayers, enabled }));
+          socket.end(
+            encode({ type: 'status', v: 1, name, online: players.size, maxPlayers, enabled, ...content }),
+          );
           socket.setTimeout(1000, () => socket.destroy());
           return;
         }
-        if (m.type !== 'join' || m.v !== 1) return reject('PROTOCOL', true);
+        if (!['join', 'check'].includes(m.type) || m.v !== 1) return reject('PROTOCOL', true);
+        if (playtest && m.build !== PLAYTEST) return reject('INCOMPATIBLE', true);
         if (
           !validId(m.id) ||
           !Object.hasOwn(accounts, m.id) ||
@@ -90,12 +96,33 @@ export async function startServer({
           return reject('AUTH', true);
         if (players.has(m.id)) return reject('ALREADY_ONLINE', true);
         if (players.size >= maxPlayers) return reject('FULL', true);
+        if (m.type === 'check') {
+          ended = true;
+          socket.end(encode({ type: 'ready', v: 1, ...content }));
+          socket.setTimeout(1000, () => socket.destroy());
+          return;
+        }
         if (typeof m.level !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(m.level) || !validPosition(m))
           return reject('INVALID_SPAWN', true);
         if (!validYaw(m)) return reject('INVALID_YAW', true);
         const { id, level, x, y, z } = m;
+        if (playtest && level !== 'l01_escape') return reject('CORDON_ONLY', true);
+        let spawn, slot;
+        if (playtest) {
+          const recent = resumes.get(id);
+          resumes.delete(id);
+          const occupied = new Set([...players.values()].map((p) => p.slot));
+          slot = 0;
+          while (occupied.has(slot)) slot++;
+          const resumed = recent && recent.until > now && m.run === recent.run && typeof m.run === 'string';
+          spawn = resumed ? recent.pose : cordonSpawn(slot);
+        }
         player = {
-          pose: { id, level, x, y, z, ...(Object.hasOwn(m, 'yaw') ? { yaw: m.yaw } : {}) },
+          pose: spawn
+            ? { ...spawn, id }
+            : { id, level, x, y, z, ...(Object.hasOwn(m, 'yaw') ? { yaw: m.yaw } : {}) },
+          slot,
+          run: typeof m.run === 'string' && m.run.length <= 64 ? m.run : undefined,
           socket,
           ack: 0,
           movedAt: now,
@@ -104,9 +131,14 @@ export async function startServer({
         };
         players.set(id, player);
         metrics.peakPlayers = Math.max(metrics.peakPlayers, players.size);
-        send({ type: 'welcome', v: 1, id, hz: 20, enabled, delta: player.delta });
+        send({ type: 'welcome', v: 1, id, hz: 20, enabled, delta: player.delta, ...content, spawn });
       } else if (m.type === 'move') {
         const code = move(player, m, now);
+        if (playtest && code === 'TOO_FAST') {
+          metrics.rejected++;
+          send({ type: 'correction', pose: player.pose });
+          return;
+        }
         if (code) return reject(code);
         metrics.moves++;
       } else if (m.type === 'command') {
@@ -122,7 +154,15 @@ export async function startServer({
     }, 1000);
     socket.on('close', () => {
       clearInterval(watchdog);
-      if (player) players.delete(player.pose.id);
+      if (player) {
+        if (playtest && player.run)
+          resumes.set(player.pose.id, {
+            run: player.run,
+            pose: player.pose,
+            until: performance.now() + 120000,
+          });
+        players.delete(player.pose.id);
+      }
     });
     socket.on('error', () => socket.destroy());
     socket.on('data', (chunk) => {

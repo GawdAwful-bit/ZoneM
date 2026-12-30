@@ -28,3 +28,6 @@ dedicated/server.cfg
 dedicated/invites/
 dedicated/data/
 dedicated/logs/
+dedicated/playtest-*/
+dedicated/.playtest-setup.lock
+dedicated/.playtest-*/

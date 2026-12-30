@@ -4,15 +4,20 @@ import { readFileSync } from 'node:fs';
 import { decoder } from '../src/replication.mjs';
 
 export function connect(
-  { host = '127.0.0.1', port, id, token, ca, secure = false },
+  { host = '127.0.0.1', port, id, token, ca, caPem, secure = false, build, run },
   pose,
   onMessage,
   onError,
 ) {
-  const encrypted = secure || Boolean(ca);
+  const encrypted = secure || Boolean(ca || caPem);
   if (!encrypted && !['127.0.0.1', '::1'].includes(host)) throw Error('Remote servers must use TLS');
   const socket = encrypted
-    ? tls.connect({ host, port, ca: ca && readFileSync(ca), servername: net.isIP(host) ? undefined : host })
+    ? tls.connect({
+        host,
+        port,
+        ca: caPem ?? (ca && readFileSync(ca)),
+        servername: net.isIP(host) ? undefined : host,
+      })
     : net.connect({ host, port });
   const decode = decoder(pose.level);
   let buffer = '',
@@ -34,7 +39,7 @@ export function connect(
   socket.once('close', () => fail(Error('Server disconnected')));
   socket.once(encrypted ? 'secureConnect' : 'connect', () => {
     const { level, x, y, z, yaw } = pose;
-    send({ type: 'join', v: 1, delta: true, id, token, level, x, y, z, yaw });
+    send({ type: 'join', v: 1, delta: true, id, token, level, x, y, z, yaw, build, run });
   });
   socket.on('data', (chunk) => {
     buffer += chunk;

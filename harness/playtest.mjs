@@ -1,0 +1,257 @@
+// Run against two disposable, fully installed launcher directories and a fresh
+// server package. Exercise the same controller and TLS path as the Join button.
+import { spawnSync } from 'node:child_process';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import {
+  existsSync,
+  readFileSync,
+  writeFileSync,
+  readdirSync,
+  realpathSync,
+  unlinkSync,
+  copyFileSync,
+  mkdirSync,
+  statSync,
+  cpSync,
+} from 'node:fs';
+import net from 'node:net';
+import { once } from 'node:events';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { matches, readRender } from './pair.mjs';
+import { parseArgs } from 'node:util';
+import { createHash } from 'node:crypto';
+
+const { values } = parseArgs({
+  options: { alpha: { type: 'string' }, bravo: { type: 'string' }, server: { type: 'string' } },
+});
+if (!values.alpha || !values.bravo || !values.server)
+  throw Error('Provide --alpha, --bravo and --server package directories.');
+const started = Date.now();
+const report = resolve('artifacts', 'playtest-' + started);
+const root = join(report, 'private-server');
+const clients = ['alpha', 'bravo'].map((id) => ({
+  id,
+  path: realpathSync(values[id]),
+  welcomes: 0,
+  gaits: new Set(),
+}));
+if (clients[0].path === clients[1].path) throw Error('Use separate test installations');
+const load = (file) => import(pathToFileURL(file).href);
+for (const c of clients) {
+  const game = join(c.path, 'Game');
+  c.dir = join(game, 'appdata/zonem');
+  if (existsSync(c.dir)) throw Error('Use disposable installations without an appdata/zonem directory');
+  c.shots = join(game, 'appdata/screenshots');
+  c.controller = await load(join(c.path, 'controller.mjs'));
+  c.cli = (...args) => {
+    const result = spawnSync(join(c.path, 'node.exe'), [join(c.path, 'controller.mjs'), ...args], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 20000,
+    });
+    if (result.status !== 0) throw Error('Controller failed on ' + args[0] + ' ' + result.stderr);
+    return result.stdout;
+  };
+}
+mkdirSync(root, { recursive: true });
+for (const path of ['server.mjs', 'server.cfg.example', 'src', 'modules', 'provision.mjs', 'certificate.mjs'])
+  cpSync(join(values.server, path), join(root, path), { recursive: true });
+copyFileSync(join(root, 'server.cfg.example'), join(root, 'server.cfg'));
+const { run } = await load(join(root, 'server.mjs'));
+const { provision } = await load(join(root, 'provision.mjs'));
+const probe = net.createServer().listen(0, '127.0.0.1');
+await once(probe, 'listening');
+const port = probe.address().port;
+await new Promise((resolve) => probe.close(resolve));
+const { local } = provision(root, {
+  name: 'ZoneM TLS test',
+  host: '127.0.0.1',
+  players: 'alpha,bravo',
+  port: String(port),
+  bind: '127.0.0.1',
+});
+const control = new AbortController();
+const { signal } = control;
+const cancel = () => control.abort(Error('Test interrupted'));
+process.on('SIGINT', cancel);
+process.on('SIGTERM', cancel);
+const deadline = setTimeout(() => control.abort(Error('Playtest timed out')), 190000);
+const checks = [];
+const sample = () =>
+  clients.map(({ id, pid, actor, render, welcomes, gaits }) => ({
+    id,
+    pid,
+    actor,
+    render,
+    welcomes,
+    gaits: [...gaits],
+  }));
+async function check(name, predicate, ms = 16000) {
+  const limit = Date.now() + ms;
+  for (;;) {
+    signal.throwIfAborted();
+    if (predicate()) break;
+    if (Date.now() > limit) throw Error('Timed out waiting for ' + name);
+    await sleep(40);
+  }
+  console.log('PASS', name);
+  checks.push({ name, ms: Date.now() - started, clients: sample() });
+}
+async function issue(c, cmd) {
+  const seq = c.bridge.issue(cmd);
+  await check(c.id + ' ' + cmd, () => c.actor.command === seq);
+}
+const [a, b] = clients;
+const both = () => matches(a, b) && matches(b, a);
+const result = { ok: false, checks, stats: [] };
+let host;
+async function stop() {
+  if (host) {
+    result.stats.push(host.server.stats());
+    await host.stop();
+    host = undefined;
+  }
+}
+try {
+  host = await run(root);
+  for (const c of clients) {
+    const invite = join(local, 'player-' + c.id + '.json');
+    const file =
+      createHash('sha256')
+        .update(JSON.stringify(['127.0.0.1', port, c.id]))
+        .digest('hex')
+        .slice(0, 24) + '.json';
+    if (existsSync(join(c.path, 'Servers', file))) throw Error('Unexpected existing test invite');
+    c.cli('import', invite);
+    c.file = file;
+    // query right here. A synchronous CLI list would block this in-process server.
+    const info = await c.controller.query(c.controller.profile(readFileSync(invite, 'utf8')));
+    if (!info.online) throw Error('Server offline');
+    mkdirSync(c.dir, { recursive: true });
+    c.owned = true;
+    c.task = c.controller
+      .play(file, {
+        signal,
+        onStart({ bridge, child, dir }) {
+          c.pid = child.pid;
+          c.bridge = bridge;
+          writeFileSync(join(dir, 'test.flag'), '', { flag: 'wx' });
+        },
+        onEvent(m) {
+          if (m.type === 'welcome') c.welcomes++;
+          if (m.type === 'state') c.state = m;
+          if (m.type === 'actor') {
+            c.actor = m;
+            try {
+              const frame = readRender(readFileSync(join(c.dir, 'rendered.txt'), 'utf8'));
+              if (frame) {
+                c.render = frame;
+                for (const o of frame.objects) c.gaits.add(o.gait);
+              }
+            } catch (e) {
+              if (e.code !== 'ENOENT' && e.code !== 'EBUSY') control.abort(e);
+            }
+          }
+        },
+      })
+      .then(() => {
+        c.exited = true;
+        if (!c.quitting) control.abort(Error('Unexpected game exit'));
+      })
+      .catch((err) => control.abort(err));
+  }
+  await check(
+    'automatic TLS join and separate Cordon spawns',
+    () =>
+      a.pid &&
+      b.pid &&
+      a.pid !== b.pid &&
+      both() &&
+      Math.abs(a.actor.x - b.actor.x) > 1.65 &&
+      Math.abs(a.actor.yaw - b.actor.yaw) > 2.5,
+    135000,
+  );
+  await sleep(2000);
+  await Promise.all(clients.map((c) => issue(c, 'screenshot')));
+  await check('both screenshots', () =>
+    clients.every(
+      (c) =>
+        (c.shot = readdirSync(c.shots).find(
+          (f) => /\.jpg$/i.test(f) && statSync(join(c.shots, f)).mtimeMs >= started,
+        )),
+    ),
+  );
+  for (const c of clients) {
+    const origin = c.actor.x;
+    const viewer = c === a ? b : a;
+    viewer.gaits.clear();
+    await issue(c, 'walk');
+    await check(c.id + ' walking animation requested', () => viewer.gaits.has('walk') && both());
+    await issue(c, 'restore');
+    await check(
+      c.id + ' idle restored',
+      () => both() && Math.abs(c.actor.x - origin) < 0.08 && viewer.render.objects[0].gait === 'idle',
+    );
+    viewer.gaits.clear();
+    await issue(c, 'step');
+    await check(
+      c.id + ' run animation and motion observed',
+      () => viewer.gaits.has('run') && both() && Math.abs(c.actor.x - origin) > 0.22,
+    );
+    await issue(c, 'restore');
+    await check(c.id + ' return observed', () => both() && Math.abs(c.actor.x - origin) < 0.2);
+  }
+  const yaw = a.actor.yaw;
+  await issue(a, 'turn');
+  await check('heading replicated', () => both() && Math.abs(a.actor.yaw - yaw) > 0.3);
+  await stop();
+  await check('offline peers removed', () =>
+    clients.every((c) => !c.actor.peers && c.render?.objects.length === 0),
+  );
+  await sleep(1100);
+  host = await run(root);
+  await check('both reconnected after server restart', () => clients.every((c) => c.welcomes >= 2) && both());
+  for (const c of [b, a]) {
+    c.quitting = true;
+    await issue(c, 'quit');
+    await check(c.id + ' clean exit', () => c.exited);
+    if (c === b)
+      await check(
+        'survivor clears departed model',
+        () => a.actor.peers === 0 && a.render.objects.length === 0,
+      );
+  }
+  result.ok = true;
+} catch (e) {
+  result.error = e.message;
+  result.last = sample();
+  console.error(e.message);
+  process.exitCode = 1;
+} finally {
+  clearTimeout(deadline);
+  control.abort();
+  await Promise.allSettled(clients.map((c) => c.task));
+  await stop();
+  for (const c of clients) {
+    if (c.file) c.cli('remove', c.file);
+    if (c.shot) copyFileSync(join(c.shots, c.shot), join(report, c.id + '.jpg'));
+    if (c.owned) {
+      for (const name of [
+        'actor.txt',
+        'world.txt',
+        'world.txt.tmp',
+        'link.txt',
+        'test.flag',
+        'rendered.txt',
+      ]) {
+        const file = join(c.dir, name);
+        if (existsSync(file)) unlinkSync(file);
+      }
+      const { rmdirSync } = await import('node:fs');
+      if (!readdirSync(c.dir).length) rmdirSync(c.dir);
+    }
+  }
+  writeFileSync(join(report, 'report.json'), JSON.stringify(result, null, 2));
+  console.log('Playtest report', report);
+}

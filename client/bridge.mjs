@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { connect } from './session.mjs';
-import { validPosition } from '../src/world.mjs';
+import { validPosition, validYaw, PLAYTEST } from '../src/world.mjs';
 
 export function parseActor(text) {
   if (text.length > 512 || !text.endsWith('\n')) return;
@@ -35,10 +35,32 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     ready = false,
     command = 0,
     verb = 'idle';
-  let lastUpdate = 0;
+  let lastUpdate = 0,
+    retryAt = 0,
+    failures = 0,
+    correction,
+    stopped = false;
+  const controlled = config.build === PLAYTEST;
+  let link;
   function publish(players) {
+    if (controlled) {
+      const nextLink = stopped
+        ? 'offline'
+        : ready
+          ? 'online'
+          : actor?.level !== 'l01_escape'
+            ? 'outside'
+            : failures
+              ? 'retry'
+              : 'connecting';
+      if (nextLink !== link) {
+        writeFileSync(join(directory, 'link.txt'), nextLink);
+        link = nextLink;
+      }
+    }
     const enhanced = actor?.yaw !== undefined;
     const lines = [enhanced ? ['ZM2', command, verb, actor.seq].join(' ') : 'ZM1 ' + command + ' ' + verb];
+    if (correction) lines[0] += ' ' + [correction.x, correction.y, correction.z, correction.yaw].join(' ');
     for (const p of players) {
       if (p.id === config.id) continue;
       if (!/^[a-zA-Z0-9_-]{1,40}$/.test(p.id) || !validPosition(p) || p.level !== actor.level)
@@ -59,12 +81,37 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     session?.close();
     session = state = undefined;
     ready = false;
+    correction = undefined;
+    verb = 'idle';
     publish([]);
   }
   function receive(msg) {
-    if (msg.type === 'welcome') ready = true;
+    if (msg.type === 'welcome' && controlled && msg.build !== PLAYTEST) throw Error('INCOMPATIBLE');
+    if (msg.type === 'correction' || (controlled && msg.type === 'welcome')) {
+      const p = msg.type === 'welcome' ? msg.spawn : msg.pose;
+      if (
+        !controlled ||
+        actor.yaw === undefined ||
+        !p ||
+        p.level !== 'l01_escape' ||
+        !validPosition(p) ||
+        !Number.isFinite(p.yaw) ||
+        !validYaw(p)
+      )
+        throw Error('Invalid server placement');
+      if (!correction) {
+        correction = p;
+        verb = 'place';
+        ++command;
+      }
+    }
+    if (msg.type === 'welcome') {
+      failures = 0;
+      retryAt = 0;
+      ready = true;
+    }
     if (msg.type === 'state') state = msg;
-    if (msg.type === 'error') throw Error(msg.code);
+    if (msg.type === 'error') throw Error(/^[A-Z_]{1,48}$/.test(msg.code) ? msg.code : 'SERVER_ERROR');
     onEvent(msg);
   }
   function poll() {
@@ -81,7 +128,18 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     command = Math.max(command, actor.command);
     onEvent({ type: 'actor', ...actor });
     if (!session) {
-      session = connect(config, actor, receive, fail);
+      if (controlled && actor.level !== 'l01_escape') {
+        if (!retryAt) onEvent({ type: 'outside' });
+        retryAt = performance.now();
+      } else if (performance.now() >= retryAt) {
+        session = connect(config, actor, receive, controlled ? reconnect : fail);
+      }
+    } else if (ready && correction) {
+      // The acknowledgement sample precedes the engine placement. Send the next sample.
+      if (actor.command === command) {
+        correction = undefined;
+        verb = 'idle';
+      }
     } else if (ready) {
       const { seq, x, y, z, yaw } = actor;
       session.send({ type: 'move', seq, x, y, z, yaw });
@@ -89,8 +147,27 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     publish(state?.players ?? []);
   }
   function stop() {
+    if (stopped) return;
+    stopped = true;
     clearInterval(timer);
     disconnect();
+  }
+  function reconnect(error) {
+    if (stopped) return;
+    if (
+      ['AUTH', 'INCOMPATIBLE', 'FULL', 'CORDON_ONLY', 'PROTOCOL', 'Invalid server placement'].includes(
+        error.message,
+      )
+    )
+      return fail(error);
+    try {
+      disconnect();
+    } catch (e) {
+      if (!['EPERM', 'EBUSY'].includes(e.code)) return fail(e);
+    }
+    const delay = Math.min(10000, 500 * 2 ** Math.min(failures++, 5));
+    retryAt = performance.now() + delay;
+    onEvent({ type: 'retry', delay });
   }
   function fail(error) {
     stop();
@@ -106,7 +183,9 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
   return {
     stop,
     issue(next) {
-      if (!['probe', 'screenshot', 'quit', 'step', 'restore', 'alpha', 'bravo', 'turn'].includes(next))
+      if (
+        !['probe', 'screenshot', 'quit', 'step', 'walk', 'restore', 'alpha', 'bravo', 'turn'].includes(next)
+      )
         throw Error('Invalid test verb');
       verb = next;
       return ++command;

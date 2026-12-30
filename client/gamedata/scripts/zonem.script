@@ -4,7 +4,7 @@ last_command_id = 0
 local sequence, last_tick, last_hud = 0, nil, nil
 local registered, hud_active = false, false
 local origin
-local verbs = {idle=true, probe=true, screenshot=true, quit=true, step=true, restore=true, alpha=true, bravo=true, turn=true}
+local verbs = {idle=true, probe=true, screenshot=true, quit=true, step=true, walk=true, restore=true, alpha=true, bravo=true, turn=true}
 local rendering, last_frame, refreshed, render_error
 local function reset()
     if rendering then pcall(zonem_render.clear) end
@@ -36,9 +36,19 @@ local function parse_world(data)
     for line in data:gmatch('([^\n]*)\n') do lines[#lines + 1] = line end
     if #lines < 2 or lines[#lines] ~= 'END' then return nil end
     local id, verb, frame = lines[1]:match('^ZM2 (%d+) (%a+) (%d+)$')
+    local target
+    if not id then
+        local cid, seq, sx, sy, sz, sh = lines[1]:match('^ZM2 (%d+) place (%d+) (%S+) (%S+) (%S+) (%S+)$')
+        if cid then
+            local x,y,z,h = number(sx),number(sy),number(sz),number(sh)
+            if not x or not y or not z or not h or math.abs(h)>math.pi+0.000001 then return nil end
+            target = {x=x,y=y,z=z,yaw=h}
+            id,verb,frame = cid,'place',seq
+        end
+    end
     if not id then id, verb = lines[1]:match('^ZM1 (%d+) (%a+)$') end
     id = number(id)
-    if not id or id % 1 ~= 0 or not verbs[verb] then return nil end
+    if not id or id % 1 ~= 0 or not (verbs[verb] or target) then return nil end
     local result, seen = {}, {}
     for i = 2, #lines - 1 do
         local peer, xs, ys, zs, heading
@@ -54,7 +64,7 @@ local function parse_world(data)
         seen[peer] = true
         result[#result + 1] = { id = peer, x = x, y = y, z = z, yaw = yaw }
     end
-    return { id = id, verb = verb, peers = result, frame = frame }
+    return { id = id, verb = verb, peers = result, frame = frame, target=target }
 end
 
 local function write_actor(lvl, pos, command_id, count)
@@ -80,7 +90,11 @@ local function show_nearest(pos, now)
     last_hud = now
     pcall(function()
         local ui = get_hud()
-        if #peers == 0 then
+        local status = read_file('link.txt',32)
+        local messages={online='Online  |  No nearby players', connecting='Connecting...', retry='Connection lost  |  Reconnecting...', outside='Return to Cordon to rejoin', offline='Disconnected'}
+        local message = messages[status]
+        if status=='online' and not refreshed then message='Waiting for the local bridge...' end
+        if #peers == 0 and not message then
             if hud_active then ui:RemoveCustomStatic('cs_debug'); hud_active = false end
             return
         end
@@ -94,7 +108,8 @@ local function show_nearest(pos, now)
         ui:AddCustomStatic('cs_debug', true)
         local static = ui:GetCustomStatic('cs_debug')
         if static then
-            static:wnd():TextControl():SetText(string.format('ZoneM: %s (%.0f m)', nearest.id, distance))
+            local text = nearest and string.format('ZoneM: %s (%.0f m)', nearest.id, distance) or ('ZoneM: '..message)
+            static:wnd():TextControl():SetText(text)
             hud_active = true
         end
     end)
@@ -119,7 +134,8 @@ local function update()
         last_frame, refreshed = world.frame, now
         peers = world.peers
         if world.id > last_command_id then
-            local permitted = world.verb == 'idle' or world.verb == 'probe' or read_file('test.flag', 1024) ~= nil
+            local permitted = world.verb == 'idle' or world.verb == 'probe' or
+                (world.target and rendering and lvl=='l01_escape') or read_file('test.flag', 1024) ~= nil
             if permitted then
                 ack = world.id
                 if world.verb ~= 'idle' and world.verb ~= 'probe' then command = world.verb end
@@ -147,7 +163,11 @@ local function update()
     if write_actor(lvl, pos, ack, #peers) then
         last_command_id = ack
         if command then pcall(function()
-            if command == 'alpha' then
+            if command == 'place' and lvl=='l01_escape' then
+                local p=world.target
+                db.actor:set_actor_position(vector():set(p.x,p.y,p.z), false, false)
+                db.actor:set_actor_direction(-p.yaw, 0.22)
+            elseif command == 'alpha' then
                 db.actor:set_actor_position(vector():set(pos.x + 0.85, pos.y, pos.z), false, false)
                 db.actor:set_actor_direction(-vector():set(-1,0,0):getH(), 0.22)
             elseif command == 'bravo' then
@@ -155,13 +175,17 @@ local function update()
                 db.actor:set_actor_direction(-vector():set(1,0,0):getH(), 0.22)
             elseif command == 'turn' then
                 db.actor:set_actor_direction(0.55, 0.22)
-            elseif command == 'step' and not origin then
+            elseif (command == 'step' or command == 'walk') and not origin then
                 origin = {level=lvl, x=pos.x, y=pos.y, z=pos.z}
-                local target = vector():set(pos.x + 0.5, pos.y, pos.z)
-                if rendering then db.actor:set_actor_position(target, false, false) else db.actor:set_actor_position(target) end
+                -- Move toward the middle of the test room, away from the beds and walls.
+                local sign = rendering and pos.x > -221.33 and pos.x < -220 and -1 or 1
+                local target = vector():set(pos.x + sign*(command=='walk' and 0.14 or 0.5), pos.y, pos.z)
+                -- For these measured test steps only, avoid the engine's automatic
+                -- relocation of a tiny displacement to a nearby free spot.
+                if rendering then db.actor:set_actor_position(target, true, false) else db.actor:set_actor_position(target) end
             elseif command == 'restore' and origin and origin.level == lvl then
                 local target = vector():set(origin.x, origin.y, origin.z)
-                if rendering then db.actor:set_actor_position(target, false, false) else db.actor:set_actor_position(target) end
+                if rendering then db.actor:set_actor_position(target, true, false) else db.actor:set_actor_position(target) end
                 origin = nil
             elseif command == 'screenshot' then
                 get_console():execute('screenshot 1')

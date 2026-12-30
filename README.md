@@ -4,9 +4,13 @@
 
 An experimental headless multiplayer server and mod framework for S.T.A.L.K.E.R. Anomaly. The server runs without a renderer, game files, or a player hosting a world. An Anomaly Lua addon and local Node process exchange actor positions with it.
 
-**Early prototype.** Two real Monolith clients can see each other move and turn through one headless server. The renderer uses one stock character model and idle animation for every peer. Each game still simulates its own world. Combat, AI, inventory, shared quests, authoritative collision and PDA screens are future work. The server trusts the initial position and level on join. Use an isolated development environment.
+**[Private Cordon playtest for Windows x64](docs/playtest.md)** · [Download the prerelease](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.2.0-playtest.1)
 
-## Run locally
+Two players can join with separate invites, see each other move, walk, run and turn, and reconnect after a server restart. The dedicated server chooses starting positions and checks movement. All peers share a stock stalker model. Each game still simulates its own world. Combat, AI, inventory, shared quests, collision and PDA screens are future work. Stay in Cordon and use disposable characters.
+
+## Development server and tests
+
+The commands below target the general development protocol, which accepts a client-supplied starting level. Use the [packaged dedicated server](docs/dedicated.md) for launcher sessions.
 
 Use Node.js 24. The server uses built-in modules. A development dependency runs Lua 5.1 callback tests without the game.
 
