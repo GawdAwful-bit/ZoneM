@@ -12,6 +12,7 @@ const encode = (msg) => JSON.stringify(msg) + '\n';
 
 export async function startServer({
   port = 25370,
+  name = 'ZoneM server',
   host = '127.0.0.1',
   accounts,
   maxPlayers = 256,
@@ -19,6 +20,8 @@ export async function startServer({
   dbPath = ':memory:',
   transport,
 } = {}) {
+  if (typeof name !== 'string' || !name.trim() || name.length > 80 || /[\x00-\x1f]/.test(name))
+    throw Error('Invalid server name');
   if (!Number.isInteger(maxPlayers) || maxPlayers < 1 || maxPlayers > 10000)
     throw Error('Invalid player limit');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw Error('Invalid port');
@@ -71,6 +74,12 @@ export async function startServer({
       if (tokens < 0 || socket.writableLength > 524288) return reject('OVERLOADED', true);
       if (!m || typeof m !== 'object' || Array.isArray(m)) return reject('BAD_FRAME', true);
       if (!player) {
+        if (m.type === 'status' && m.v === 1) {
+          ended = true;
+          socket.end(encode({ type: 'status', v: 1, name, online: players.size, maxPlayers, enabled }));
+          socket.setTimeout(1000, () => socket.destroy());
+          return;
+        }
         if (m.type !== 'join' || m.v !== 1) return reject('PROTOCOL', true);
         if (
           !validId(m.id) ||

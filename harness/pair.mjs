@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, realpathSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { startServer } from '../src/server.mjs';
@@ -45,15 +46,33 @@ export function matches(viewer, other) {
 async function pair(values) {
   const root = resolve(values.root);
   const ids = ['alpha', 'bravo'];
+  const packaged = Boolean(values.alpha || values.bravo || values['server-package']);
+  if (packaged && !(values.alpha && values.bravo && values['server-package']))
+    throw Error('Package tests need both launcher folders (--alpha and --bravo) and --server-package');
+  const gameRoot = (id) => (packaged ? resolve(values[id], 'Game') : join(root, id));
+  if (realpathSync(gameRoot('alpha')) === realpathSync(gameRoot('bravo')))
+    throw Error('Use separate game installations');
+  const serverFactory = packaged
+    ? (await import(pathToFileURL(resolve(values['server-package'], 'src/server.mjs')))).startServer
+    : startServer;
   if (
     !values.save &&
     !values.fresh &&
-    ids.every((id) => existsSync(join(root, id, 'appdata/savedgames/zonemfixture.scop')))
+    ids.every((id) => existsSync(join(gameRoot(id), 'appdata/savedgames/zonemfixture.scop')))
   ) {
     values.save = 'zonemfixture';
   }
   if (values.fresh && values.save) throw Error('Choose either --fresh or --save');
   const clients = ids.map((id) => ({ id, done: Promise.withResolvers() }));
+  for (const c of clients) {
+    c.startBridge = packaged
+      ? (await import(pathToFileURL(resolve(values[c.id], 'payload/client/bridge.mjs')))).startBridge
+      : startBridge;
+    if (packaged)
+      for (const file of ['zonem.script', 'zonem_render.script'])
+        if (!existsSync(join(gameRoot(c.id), 'gamedata/scripts', file)))
+          throw Error('Package missing ' + file);
+  }
   const [a, b] = clients;
   const output = resolve('artifacts/pair-' + Date.now());
   const checks = [];
@@ -62,7 +81,7 @@ async function pair(values) {
   const { signal } = control;
   const abort = (error) => control.abort(error);
   const accounts = Object.fromEntries(ids.map((id) => [id, randomBytes(32).toString('hex')]));
-  const server = await startServer({ port: 0, accounts, maxPlayers: 2 });
+  const server = await serverFactory({ port: 0, accounts, maxPlayers: 2 });
   const timeout = setTimeout(
     () => abort(Error('Paired scenario deadline exceeded')),
     Number(values.timeout) * 1000,
@@ -74,7 +93,7 @@ async function pair(values) {
       c.pid = opts.pid;
       const failure = () => abort(opts.signal.reason);
       opts.signal.addEventListener('abort', failure, { once: true });
-      c.bridge = startBridge(
+      c.bridge = c.startBridge(
         dir,
         { id: c.id, port: server.port, token: accounts[c.id] },
         {
@@ -101,7 +120,7 @@ async function pair(values) {
         c.bridge.stop();
       }
     };
-    return runGame({ ...values, root: join(root, c.id) }, task, join(output, c.id), signal).catch((error) => {
+    return runGame({ ...values, root: gameRoot(c.id) }, task, join(output, c.id), signal).catch((error) => {
       abort(error);
       return { ok: false, error: error.message };
     });
@@ -131,7 +150,7 @@ async function pair(values) {
 
   mkdirSync(output, { recursive: true });
   const tasks = clients.map(launch);
-  const report = { ok: false, checks };
+  const report = { ok: false, packaged, checks };
   try {
     if (!values.preflight) {
       await check(
@@ -206,6 +225,9 @@ if (import.meta.main) {
   const values = parseGameArgs({
     root: { type: 'string', default: '.local/pair' },
     fresh: { type: 'boolean', default: false },
+    alpha: { type: 'string' },
+    bravo: { type: 'string' },
+    'server-package': { type: 'string' },
   });
   await pair(values);
 }

@@ -15,3 +15,13 @@ Run `npm run pair -- --preflight` to check the two folders, then `npm run pair`.
 The runner starts one temporary headless server and two distinct game processes. It controls each game through its own mailbox and waits for both to report live actors. It verifies the network view and the Monolith model transforms on both sides, including an upright head-to-foot span, a change of heading, movement and return for each player, and removal after one client quits. The survivor must also exit cleanly. A deadline or client failure fails the pair. The default run requires a new screenshot from each instance. `--no-screenshot` skips that step.
 
 Inspect `artifacts/pair-*/report.json` for the per-check actor and model readbacks. The alpha and bravo directories contain logs, screenshots, process IDs, and individual results. Images still need visual review for occlusion, lighting or animation errors. These artifacts stay local.
+
+## Testing extracted packages
+
+Use two separate, disposable [launcher](launcher.md) folders after installation and one extracted [server](dedicated.md) package. Point the harness at the directories containing the launchers. Never use a personal play profile.
+
+```sh
+npm run pair -- --fresh --alpha E:/Test/A --bravo E:/Test/B --server-package E:/Test/Server
+```
+
+This mode uses the server core from the extracted server package, each launcher's own bridge and the two installed games. It requires both installed scripts to match the checkout. It supplies temporary accounts, a random port, an in-memory database and test startup settings. The launcher UI, account provisioning and normal menu path are separate checks.

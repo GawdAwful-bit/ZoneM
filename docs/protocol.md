@@ -2,6 +2,10 @@
 
 The server accepts newline-delimited JSON over TCP, with TLS required outside loopback. Use UTF-8, one object per line. Incoming lines are limited to 4,096 JavaScript string units. The join deadline is five seconds and a joined client should send a valid message every 15 seconds or sooner. A session can burst 80 units and recovers 40 units per second. Gameplay commands cost five and other messages cost one. The server skips state frames when a socket has outstanding backpressure.
 
+## Server browser
+
+Send `{"type":"status","v":1}` as the first line on a separate connection. The server replies once with `type`, `v`, display `name`, `online`, `maxPlayers` and `enabled` module names, then closes. This operation does not join a session or send an invite token. Use a public display name and keep private data out of it.
+
 ## Joining and movement
 
 ```json

@@ -1,0 +1,32 @@
+import { cpSync, mkdirSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const out = process.argv[3] ? resolve(process.argv[3]) : resolve(root, 'artifacts/server');
+if (process.argv[3] && existsSync(out)) throw Error('Use an empty, new package directory.');
+const license = process.argv[2] && resolve(process.argv[2]);
+if (process.platform !== 'win32' || Number(process.versions.node.split('.')[0]) !== 24)
+  throw Error('Package with an installed Windows Node.js 24 runtime.');
+if (!license || !existsSync(license))
+  throw Error('Supply the full Node.js 24 distribution LICENSE file as the first argument.');
+mkdirSync(resolve(out, 'src'), { recursive: true });
+writeFileSync(
+  resolve(out, 'server.mjs'),
+  readFileSync(resolve(root, 'dedicated/server.mjs'), 'utf8').replace(
+    "'../src/server.mjs'",
+    "'./src/server.mjs'",
+  ),
+);
+for (const file of ['start.bat', 'server.cfg.example'])
+  cpSync(resolve(root, 'dedicated', file), resolve(out, file));
+if (!existsSync(resolve(out, 'server.cfg')))
+  cpSync(resolve(root, 'dedicated/server.cfg.example'), resolve(out, 'server.cfg'));
+for (const file of ['server.mjs', 'world.mjs', 'replication.mjs', 'store.mjs'])
+  cpSync(resolve(root, 'src', file), resolve(out, 'src', file));
+mkdirSync(resolve(out, 'modules'), { recursive: true });
+for (const name of ['index', 'housing', 'businesses', 'missions'])
+  cpSync(resolve(root, 'modules', name + '.mjs'), resolve(out, 'modules', name + '.mjs'));
+cpSync(license, resolve(out, 'NODE-LICENSE.txt'));
+cpSync(process.execPath, resolve(out, 'node.exe'));
+console.log(`Packaged server at ${out}. Start with start.bat.`);

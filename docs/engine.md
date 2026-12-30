@@ -12,6 +12,6 @@ Reviewed [Monolith commit 937ea5b](https://github.com/themrdemonized/xray-monoli
 ## Next integration milestones
 
 1. Establish stable actor identity across map transitions with server-selected spawns. Map IDs and interpolation need two real clients and a deterministic replay test.
-2. Build a Monolith client adapter for remote entity creation, destruction, animation and interpolation. Test observation across cell boundaries and reconnects before combat.
+2. Extend the [Monolith renderer](../client/gamedata/scripts/zonem_render.script) beyond the shared idle model. Creation, movement, facing and removal are covered by the [paired scenario](pair-setup.md). Test observation across cell boundaries and reconnects before combat.
 3. Put damage, ownership and inventory on the server. Add server simulation for relevant AI and persistent offline entities. Test cases should include simultaneous pickup, death, migration, and recovery after a server crash.
 4. Profile crowded areas with realistic entities. Partitioning improves dense visibility queries, but each viewer still scans the local population. Compare cached neighborhoods and compact transport using the same traces.

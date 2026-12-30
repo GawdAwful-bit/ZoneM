@@ -17,3 +17,14 @@ artifacts/
 *.dll
 *.7z
 *.zip
+launcher/ui/bin/
+launcher/ui/obj/
+launcher/Servers/
+launcher/Game/
+launcher/Backups/
+launcher/.zonem-install-*/
+dedicated/accounts.json
+dedicated/server.cfg
+dedicated/invites/
+dedicated/data/
+dedicated/logs/

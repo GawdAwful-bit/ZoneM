@@ -1,0 +1,13 @@
+# ZoneM dedicated server configuration
+name=ZoneM server
+host=127.0.0.1
+port=25370
+maxPlayers=256
+enabledModules=
+# Paths are relative to this directory.
+accounts=accounts.json
+database=data/world.sqlite
+log=logs/server.log
+# Both TLS paths must be set for non-loopback hosts.
+tlsCert=
+tlsKey=
