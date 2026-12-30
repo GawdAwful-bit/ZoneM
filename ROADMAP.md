@@ -17,6 +17,16 @@ Update this file in the same change as each milestone. Link the test or report t
 - [ ] Smooth updates between server samples. Test stale data, duplicates, re-entry, identity reuse, disconnects and map changes.
 - [ ] Bind model, animation, stance, equipment and weapon state. Confirm remote representations cannot independently fight, talk, loot, alter saves or block simulation. Test large crowds and define visual budgets.
 
+## 1B. Installation and server browser · required before inviting testers
+
+Internal automation may continue with the development harness. Do not ask the owner or friends to install a development checkout or join a playtest until all of these work on clean machines.
+
+- [ ] Ship a portable dedicated-server directory with a start command, documented `server.cfg`, separate configuration, modules, maps, saves, logs and backups. Support bind address, advertised name, player limit, tick and visibility settings, access policy and module list. Validate on startup and keep secrets outside public listings.
+- [ ] Ship a client launcher with an integrated server browser. Discover compatible servers, show population, ping, map and required content, and support private servers by direct address. Join in one action with the matching client and mods.
+- [ ] Detect a valid installation under the launcher's own directory. When absent, show **Install** at the bottom. Obtain Anomaly from its official ModDB release when permitted. Support dragging the manually downloaded official archive onto the launcher if direct download is unavailable. Validate integrity and free space, extract safely inside the launcher directory, then provision the supported Monolith build and ZoneM files.
+- [ ] After installation, replace that button with **Update**. Keep it disabled unless a newer compatible ZoneM release exists on GitHub. Verify release artifacts, preserve saves and settings, handle interrupted installs and support rollback. Keep third-party game archives out of ZoneM releases.
+- [ ] Automate clean installation, manual archive import, no-update and update cases, failed downloads and version mismatch. Demonstrate two launcher-installed clients joining a separately installed server without editing files or running developer tools.
+
 ## 2. Authoritative sessions and movement · planned
 
 - [ ] Negotiate protocol, engine and content versions. Reject incompatible clients before spawning. Provision, revoke and resume sessions with stable character IDs.
