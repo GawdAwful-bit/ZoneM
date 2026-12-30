@@ -118,6 +118,18 @@ test('spatial query handles negative cells, boundaries, visibility and nearest 4
   assert.deepEqual(query(), ['self', ...Array.from({ length: 47 }, (_, i) => String(i + 1))]);
 });
 
+test('crowd partition matches a full distance sort, including ties', () => {
+  const self = { ...pose, id: 'self' };
+  for (const size of [66, 97, 128, 512, 2048]) {
+    for (const distribution of [(i) => i / size, (i) => 1 - i / size, () => 0, (i) => (i * 7919) % 113]) {
+      const peers = Array.from({ length: size }, (_, i) => ({ ...pose, id: String(i), x: distribution(i) }));
+      const actual = indexWorld(peers.map((pose) => ({ pose })))(self);
+      peers.sort((a, b) => a.x - b.x || (a.id < b.id ? -1 : 1));
+      assert.deepEqual(actual, [self, ...peers.slice(0, 47)]);
+    }
+  }
+});
+
 test('delta stream removes departed peers, recovers on keyframe and ignores skipped sends', () => {
   const session = { ack: 0, delta: true };
   const a = { ...pose, id: 'a' },
@@ -151,6 +163,11 @@ test('persistent, transactional request replay after restart', { timeout: 5000 }
     assert.equal((await b.command('q', 'balance')).data.balance, 960);
     assert.equal((await b.command('q', 'missions.list')).data.missions.length, 1);
     await restarted.close();
+    const bare = await serve(t, { ...options, enabled: [] });
+    const c = await open(t, bare, 'a');
+    await c.next('welcome');
+    assert.equal((await c.command('m1', 'missions.post', args)).code, 'MODULE_DISABLED');
+    await bare.close();
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

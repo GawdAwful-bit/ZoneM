@@ -3,6 +3,8 @@ peers = {}
 last_command_id = 0
 local sequence, last_tick, last_hud = 0, nil, nil
 local registered, hud_active = false, false
+local origin
+local verbs = {idle=true, probe=true, screenshot=true, quit=true, step=true, restore=true}
 
 local function path(name)
     return getFS():update_path('$app_data_root$', 'zonem/' .. name)
@@ -30,7 +32,7 @@ local function parse_world(data)
     if #lines < 2 or lines[#lines] ~= 'END' then return nil end
     local id, verb = lines[1]:match('^ZM1 (%d+) (%a+)$')
     id = number(id)
-    if not id or id % 1 ~= 0 or (verb ~= 'idle' and verb ~= 'probe' and verb ~= 'screenshot' and verb ~= 'quit') then return nil end
+    if not id or id % 1 ~= 0 or not verbs[verb] then return nil end
     local result, seen = {}, {}
     for i = 2, #lines - 1 do
         local peer, xs, ys, zs = lines[i]:match('^([%w_%-%.]+) (%S+) (%S+) (%S+)$')
@@ -59,9 +61,9 @@ local function show_nearest(pos, now)
     if last_hud and now >= last_hud and now - last_hud < 1000 then return end
     last_hud = now
     pcall(function()
-        local ui = get_hud():GetUI()
+        local ui = get_hud()
         if #peers == 0 then
-            if hud_active then ui:RemoveCustomStatic('game_saved'); hud_active = false end
+            if hud_active then ui:RemoveCustomStatic('cs_debug'); hud_active = false end
             return
         end
         local nearest, distance
@@ -70,9 +72,11 @@ local function show_nearest(pos, now)
             local d = math.sqrt(dx * dx + dy * dy + dz * dz)
             if not distance or d < distance then nearest, distance = peer, d end
         end
-        local static = ui:AddCustomStatic('game_saved', true)
+        if not hud_active and ui:GetCustomStatic('cs_debug') then return end
+        ui:AddCustomStatic('cs_debug', true)
+        local static = ui:GetCustomStatic('cs_debug')
         if static then
-            static:wnd():SetText(string.format('ZoneM: %s (%.0f m)', nearest.id, distance))
+            static:wnd():TextControl():SetText(string.format('ZoneM: %s (%.0f m)', nearest.id, distance))
             hud_active = true
         end
     end)
@@ -95,13 +99,25 @@ local function update()
             local permitted = world.verb == 'idle' or world.verb == 'probe' or read_file('test.flag', 1024) ~= nil
             if permitted then
                 ack = world.id
-                if world.verb == 'screenshot' or world.verb == 'quit' then command = world.verb end
+                if world.verb ~= 'idle' and world.verb ~= 'probe' then command = world.verb end
             end
         end
     end
     if write_actor(lvl, pos, ack, #peers) then
         last_command_id = ack
-        if command then pcall(function() get_console():execute(command) end) end
+        if command then pcall(function()
+            if command == 'step' and not origin then
+                origin = {level=lvl, x=pos.x, y=pos.y, z=pos.z}
+                db.actor:set_actor_position(vector():set(pos.x + 0.5, pos.y, pos.z))
+            elseif command == 'restore' and origin and origin.level == lvl then
+                db.actor:set_actor_position(vector():set(origin.x, origin.y, origin.z))
+                origin = nil
+            elseif command == 'screenshot' then
+                get_console():execute('screenshot 1')
+            elseif command == 'quit' then
+                get_console():execute('quit')
+            end
+        end) end
     end
     show_nearest(pos, now)
 end

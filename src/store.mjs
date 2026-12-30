@@ -25,6 +25,9 @@ export function openStore(path, enabled) {
           Array.isArray(args)
         )
           return { code: 'INVALID_COMMAND' };
+        if (action !== 'balance' && !enabled.includes(action.split('.')[0])) {
+          return { code: 'MODULE_DISABLED' };
+        }
         const payload = JSON.stringify([action, args]);
         db.exec('BEGIN IMMEDIATE');
         try {

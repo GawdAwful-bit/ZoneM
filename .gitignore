@@ -9,6 +9,9 @@ artifacts/
 *.pem
 .env*
 *.scop
+*.scoc
+*.mdmp
+*.dmp
 *.dds
 *.exe
 *.dll

@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  rmdirSync,
   statSync,
   writeFileSync,
   unlinkSync,
@@ -70,10 +71,14 @@ async function run() {
   mkdirSync(report, { recursive: true });
   mkdirSync(join(root, 'gamedata', 'scripts'), { recursive: true });
   mkdirSync(app, { recursive: true });
+  mkdirSync(join(app, 'screenshots'), { recursive: true });
   mkdirSync(directory);
   const configName = 'zonem-' + start + '.ltx';
   const config = join(app, configName);
   const installed = !existsSync(target);
+  const settings = join(root, 'gamedata', 'configs', 'axr_options.ltx');
+  const original = existsSync(settings) ? readFileSync(settings) : undefined;
+  let stagedSettings = false;
   const controller = new AbortController();
   const cancel = () => controller.abort(Error('Interrupted'));
   let game, exit, outcome, exitCode;
@@ -81,10 +86,31 @@ async function run() {
   process.on('SIGTERM', cancel);
   try {
     if (installed) copyFileSync(source, target, 1);
+    if (!values.save) {
+      // Mirror the stock 1.5.3 menu's developer quick-start settings.
+      mkdirSync(join(root, 'gamedata', 'configs'), { recursive: true });
+      if (original) writeFileSync(join(report, 'axr_options.backup'), original);
+      writeFileSync(
+        settings,
+        [
+          '[temp]',
+          'rspec_default = true',
+          '[character_creation]',
+          'new_game_test = true',
+          'new_game_difficulty = 1',
+          'new_game_economy = 1',
+          'new_game_faction = stalker',
+          'new_game_map = rookie_village',
+          'new_game_loadout = device_pda_1',
+          '',
+        ].join('\r\n'),
+      );
+      stagedSettings = true;
+    }
     writeFileSync(join(directory, 'test.flag'), '', { flag: 'wx' });
     writeFileSync(
       config,
-      'rs_fullscreen off\nvid_mode 1280x720\nkeypress_on_start off\nsnd_volume_eff 0\nsnd_volume_music 0\n',
+      'rs_screenmode windowed\nvid_mode 1280x720\nkeypress_on_start off\nsnd_volume_eff 0\nsnd_volume_music 0\n',
       { flag: 'wx' },
     );
     const world = values.save ? values.save + '/single/alife/load' : 'all/single/alife/new';
@@ -116,6 +142,7 @@ async function run() {
     outcome = await scenario(directory, {
       timeout,
       screenshot: values.screenshot,
+      movement: !values.save,
       signal: controller.signal,
       log,
     });
@@ -136,6 +163,10 @@ async function run() {
     }
     process.off('SIGINT', cancel);
     process.off('SIGTERM', cancel);
+    if (stagedSettings) {
+      if (original) writeFileSync(settings, original);
+      else if (existsSync(settings)) unlinkSync(settings);
+    }
     collect('logs', /\.log$/i);
     writeFileSync(join(report, 'report.json'), JSON.stringify({ ok: false, ...outcome, events }, null, 2));
     console.error('Artifacts', report);
@@ -146,7 +177,6 @@ async function run() {
       const file = join(directory, name);
       if (existsSync(file)) unlinkSync(file);
     }
-    const { rmdirSync } = await import('node:fs');
     rmdirSync(directory);
   }
 }

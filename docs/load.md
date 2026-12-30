@@ -25,3 +25,14 @@ On Windows with Node 24.18.0, 256 synthetic clients moved at 10 Hz for 15 second
 | Hotspot | Delta | 77,484,552 | 72.99 ms | 21.18 ms |
 
 Reduced traffic cost extra CPU in these short samples. Each bot alternates positions one centimetre apart. These runs exercise replication over loopback, with no real AI, rendering, Internet conditions, combat, or gameplay writes. They do not establish a playable population limit.
+
+## Dense crowd follow-up
+
+A 512-player hotspot for 30 seconds showed that sorting every candidate for every viewer cost too much. The new query partitions large candidate sets around the 47-peer cutoff before sorting. Both runs processed all 153,600 movements. The delta protocol was enabled throughout.
+
+| Selection | Server ticks | Tick work above 50 ms | Peak tick work | p95 acknowledgement |
+| --- | ---: | ---: | ---: | ---: |
+| Full sort | 539 | 4 | 75.05 ms | 117.43 ms |
+| Partition | 601 | 0 | 28.10 ms | 59.19 ms |
+
+Use `node harness/load.mjs --players 512 --seconds 30 --scenario hotspot` to repeat. Server tick totals include client startup and teardown. The tests also compare the optimized selection against a full sort for tied, ordered, reversed and scattered distances.

@@ -23,10 +23,16 @@ function get_console() return { execute = function(_, cmd)
     assert(files['zonem/actor.txt']:match(' ' .. zonem.last_command_id .. ' %d+\n$'), 'ack must be written before execution')
     commands[#commands + 1] = cmd
 end } end
-function get_hud() return { GetUI = function() return {
-    AddCustomStatic = function() return { wnd = function() return { SetText = function(_, s) hud_text = s end } end } end,
-    RemoveCustomStatic = function() hud_text = nil end
-} end } end
+local overlay
+function get_hud() return {
+    AddCustomStatic = function()
+        local text = { SetText = function(_, s) hud_text = s end }
+        local window = { TextControl = function() return text end }
+        overlay = { wnd = function() return window end }
+    end,
+    GetCustomStatic = function() return overlay end,
+    RemoveCustomStatic = function() hud_text = nil overlay = nil end
+} end
 zonem = {}
 setmetatable(zonem, { __index = _G })
 local chunk = assert(loadfile('client/gamedata/scripts/zonem.script'))
@@ -55,7 +61,7 @@ world('ZM1 2 screenshot\nbob 1 2 4\nEND\n'); step()
 assert(zonem.last_command_id == 1 and #commands == 0 and #zonem.peers == 1)
 files['zonem/test.flag'] = ''
 step()
-assert(zonem.last_command_id == 2 and commands[1] == 'screenshot')
+assert(zonem.last_command_id == 2 and commands[1] == 'screenshot 1')
 step(); assert(#commands == 1)
 world('ZM1 1 quit\nEND\n'); step(); assert(#commands == 1 and #zonem.peers == 1)
 world('ZM1 3 quit\nEND\n'); fail_write = true; step()

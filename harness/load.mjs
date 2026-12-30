@@ -309,7 +309,7 @@ async function main() {
     measureUntil = runStarted + options.seconds * 1000;
     const period = 1000 / options.hz;
     let round = 0;
-    while (performance.now() - runStarted < options.seconds * 1000) {
+    while (round < Math.ceil(options.hz * options.seconds) && performance.now() < measureUntil) {
       round++;
       for (const bot of bots) {
         // Alternating a small displacement keeps speed well below 8 m/s.

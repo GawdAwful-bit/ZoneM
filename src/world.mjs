@@ -2,6 +2,33 @@
 const RADIUS = 150;
 const cell = (n) => Math.floor(n / RADIUS);
 const key = (level, x, z) => level + ':' + x + ':' + z;
+const compare = (a, b) => a.d - b.d || (a.p.id < b.p.id ? -1 : a.p.id === b.p.id ? 0 : 1);
+
+// Partition large crowds around the visibility cutoff. Only the near side
+// needs ordering. Bound partition work for pathological input orders.
+function nearest(candidates, count) {
+  let lo = 0,
+    hi = candidates.length - 1;
+  for (let pass = 0; pass < 20 && hi - lo > 64; pass++) {
+    const pivot = candidates[(lo + hi) >>> 1];
+    let i = lo,
+      j = hi;
+    while (i <= j) {
+      while (compare(candidates[i], pivot) < 0) i++;
+      while (compare(candidates[j], pivot) > 0) j--;
+      if (i <= j) {
+        const tmp = candidates[i];
+        candidates[i++] = candidates[j];
+        candidates[j--] = tmp;
+      }
+    }
+    if (count <= j + 1) hi = j;
+    else if (count >= i) lo = i;
+    else break;
+  }
+  candidates.length = hi + 1;
+  return candidates.sort(compare).slice(0, count);
+}
 
 export function indexWorld(players) {
   const cells = new Map();
@@ -25,8 +52,7 @@ export function indexWorld(players) {
         }
       }
     }
-    candidates.sort((a, b) => a.d - b.d || (a.p.id < b.p.id ? -1 : 1));
-    return [self, ...candidates.slice(0, 47).map((c) => c.p)];
+    return [self, ...nearest(candidates, 47).map((c) => c.p)];
   };
 }
 

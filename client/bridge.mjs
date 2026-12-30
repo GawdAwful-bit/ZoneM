@@ -58,6 +58,10 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     if (session && performance.now() - lastUpdate > 5000) disconnect();
     const next = parseActor(readFileSync(join(directory, 'actor.txt'), 'utf8'));
     if (!next || next.seq === actor?.seq) return;
+    if (next.level === 'fake_start') {
+      if (session) disconnect();
+      return;
+    }
     lastUpdate = performance.now();
     if (actor && (next.level !== actor.level || next.seq < actor.seq)) disconnect();
     actor = next;
@@ -89,7 +93,8 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
   return {
     stop,
     issue(next) {
-      if (!['probe', 'screenshot', 'quit'].includes(next)) throw Error('Invalid test verb');
+      if (!['probe', 'screenshot', 'quit', 'step', 'restore'].includes(next))
+        throw Error('Invalid test verb');
       verb = next;
       return ++command;
     },

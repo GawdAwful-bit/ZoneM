@@ -56,7 +56,9 @@ test('Lua actor -> files -> TCP server -> peer -> Lua probe and quit', { timeout
       function time_global() return clock end
       function RegisterScriptCallback(_,fn) callback=fn end
       function get_console() return {execute=function(_,cmd) last_console=cmd end} end
-      db={actor={position=function() return {x=1+clock/100000,y=2,z=-3} end}}
+      local pos={x=1,y=2,z=-3}
+      function vector() return {set=function(_,x,y,z) return {x=x,y=y,z=z} end} end
+      db={actor={position=function() return pos end,set_actor_position=function(_,p) pos=p end}}
       level={name=function() return 'l01_escape' end}
       zonem=setmetatable({},{__index=_G})
       setfenv(assert(loadstring(source)),zonem)()
@@ -70,6 +72,10 @@ test('Lua actor -> files -> TCP server -> peer -> Lua probe and quit', { timeout
     assert.equal(result.remoteSeen, true);
     assert.equal(result.actorSeenByBot, true);
     assert.equal(result.probed, true);
+    assert.equal(result.stepSeenByBot, true);
+    assert.equal(result.restoreSeenByBot, true);
+    assert.equal(result.departureSeen, true);
+    assert.equal(result.replacementSeen, true);
     assert.equal(lua.ctx.last_console, 'quit');
   } finally {
     clearInterval(timer);
