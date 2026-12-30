@@ -12,7 +12,8 @@
     "client": "node client/bridge.mjs",
     "test": "node --test test/*.test.mjs",
     "load": "node harness/load.mjs",
-    "game": "node harness/game.mjs"
+    "game": "node harness/game.mjs",
+    "pair": "node harness/pair.mjs"
   },
   "devDependencies": {
     "wasmoon-lua5.1": "1.18.13"

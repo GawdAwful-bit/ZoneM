@@ -33,8 +33,8 @@ export function connect(
   socket.once('error', fail);
   socket.once('close', () => fail(Error('Server disconnected')));
   socket.once(encrypted ? 'secureConnect' : 'connect', () => {
-    const { level, x, y, z } = pose;
-    send({ type: 'join', v: 1, delta: true, id, token, level, x, y, z });
+    const { level, x, y, z, yaw } = pose;
+    send({ type: 'join', v: 1, delta: true, id, token, level, x, y, z, yaw });
   });
   socket.on('data', (chunk) => {
     buffer += chunk;

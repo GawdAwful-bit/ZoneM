@@ -1,0 +1,83 @@
+-- World-space Monolith attachments. No ALife objects or network-supplied asset paths.
+local model = "actors\\stalker_neutral\\stalker_neutral_1"
+local tracks = {}
+local function key(id) return "zonem_player_" .. id end
+local function no_contact() return false end
+local function drop(id)
+    if level.get_attachment(key(id)) then level.remove_attachment(key(id)) end
+    tracks[id] = nil
+end
+
+function clear()
+    for id in pairs(tracks) do drop(id) end
+end
+
+local function create(p)
+    -- Monolith assigns a physics shell to a level root. Keep that shell off
+    -- the human skeleton so physics cannot override the animation bones.
+    local object = level.add_attachment(key(p.id), "dynamics\\devices\\dev_bolt\\dev_bolt")
+    object:ph_freeze(true)
+    object:set_collidable(false)
+    object:set_obstacle(false)
+    object:set_cam_collide(false)
+    object:set_ph_contact_callback(no_contact)
+    object:set_position(p.x, p.y, p.z)
+    object:set_rotation(math.deg(p.yaw), 0, 0)
+    local body = object:add_attachment("body", model)
+    body:play_motion("idle_0_idle_1", false, 1)
+    return object
+end
+
+-- Resolve by name on every frame. Engine userdata can expire during a level load.
+function accept(peers, now)
+    local keep = {}
+    for _, p in ipairs(peers) do
+        keep[p.id] = true
+        local t = tracks[p.id]
+        if not t or not level.get_attachment(key(p.id)) then
+            drop(p.id)
+            create(p)
+            tracks[p.id] = {current=p, target=p}
+        elseif t.target.x ~= p.x or t.target.y ~= p.y or t.target.z ~= p.z or t.target.yaw ~= p.yaw then
+            t.start, t.from, t.target = now, t.current, p
+        end
+    end
+    for id in pairs(tracks) do
+        if not keep[id] then drop(id) end
+    end
+end
+
+function frame(now)
+    for id, t in pairs(tracks) do
+        if t.start then
+            local object = level.get_attachment(key(id))
+            if object then
+                local a, b = t.from, t.target
+                local f = math.max(0, math.min(1, (now - t.start) / 100))
+                if (a.x-b.x)^2 + (a.y-b.y)^2 + (a.z-b.z)^2 > 25 then f = 1 end
+                local yaw = (b.yaw-a.yaw+math.pi) % (2*math.pi) - math.pi
+                local p = { x=a.x+(b.x-a.x)*f, y=a.y+(b.y-a.y)*f, z=a.z+(b.z-a.z)*f, yaw=a.yaw+yaw*f }
+                if f == 1 then t.start = nil; p = b end
+                object:set_position(p.x, p.y, p.z)
+                object:set_rotation(math.deg(p.yaw), 0, 0)
+                t.current = p
+            end
+        end
+    end
+end
+
+-- Read the engine transform back independently of the network target.
+function inspect()
+    local rows = {}
+    for id in pairs(tracks) do
+        local object = level.get_attachment(key(id))
+        if object and object:get_visible() and object:get_attachment("body") then
+            local body = object:get_attachment("body")
+            body:force_update_xform(false)
+            local pos = body:get_transform().c
+            local height = body:bone_position("bip01_head").y - body:bone_position("bip01_l_foot").y
+            rows[#rows+1] = string.format("%s %.6f %.6f %.6f %.6f %.6f", id, pos.x, pos.y, pos.z, math.rad(object:get_rotation().x), height)
+        end
+    end
+    return rows
+end

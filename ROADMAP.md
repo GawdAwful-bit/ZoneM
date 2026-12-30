@@ -12,8 +12,8 @@ Update this file in the same change as each milestone. Link the test or report t
 
 ## 1. Remote players and two-client tests · active
 
-- [ ] Launch two isolated Monolith game processes and connect both to one independent server with no manual input. Require distinct live actors, two-way observation, timeouts and automatic cleanup.
-- [ ] Create one rendered character per visible remote ID. Verify movement in both directions, facing, departure, and screenshots from actual game clients.
+- [x] Launch two isolated Monolith game processes and connect both to one independent server with no manual input. [Paired harness](harness/pair.mjs) checks distinct live actors, two-way observation, timeouts and cleanup.
+- [x] Create a world-space character per visible remote ID using [Monolith attachments](client/gamedata/scripts/zonem_render.script). Verified movement in both directions, facing, departure and both clients' screenshots in Cordon using a common model.
 - [ ] Smooth updates between server samples. Test stale data, duplicates, re-entry, identity reuse, disconnects and map changes.
 - [ ] Bind model, animation, stance, equipment and weapon state. Confirm remote representations cannot independently fight, talk, loot, alter saves or block simulation. Test large crowds and define visual budgets.
 

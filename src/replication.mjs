@@ -12,7 +12,8 @@ export function snapshot(session, tick, players) {
   const changed = [],
     removed = [];
   for (const [id, p] of current) {
-    if (previous.get(id) !== p) changed.push([id, p.x, p.y, p.z]);
+    if (previous.get(id) !== p)
+      changed.push(Object.hasOwn(p, 'yaw') ? [id, p.x, p.y, p.z, p.yaw] : [id, p.x, p.y, p.z]);
   }
   for (const id of previous.keys()) if (!current.has(id)) removed.push(id);
   return { type: 'delta', tick, ack, changed, removed };
@@ -29,7 +30,8 @@ export function decoder(level) {
     } else if (frame.type === 'delta') {
       if (!ready) throw Error('Delta before initial state');
       for (const id of frame.removed) known.delete(id);
-      for (const [id, x, y, z] of frame.changed) known.set(id, { id, level, x, y, z });
+      for (const [id, x, y, z, yaw] of frame.changed)
+        known.set(id, { id, level, x, y, z, ...(yaw !== undefined ? { yaw } : {}) });
       return { type: 'state', tick: frame.tick, ack: frame.ack, players: [...known.values()] };
     }
     return frame;

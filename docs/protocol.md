@@ -10,11 +10,11 @@ The server accepts newline-delimited JSON over TCP, with TLS required outside lo
 {"type":"ping"}
 ```
 
-Wait for `welcome` before sending movement. The server allows one active session per configured ID. The starting pose is client-supplied. Reconnect to switch levels. Coordinates are finite, within ±100,000. The movement budget starts at 2 metres, refills at 8 m/s, and caps at 16 metres. A move must have a positive, strictly increasing safe integer sequence. Rejections return `error` with a code and leave the last accepted position unchanged. A ping returns `pong`.
+Wait for `welcome` before sending movement. The server allows one active session per configured ID. The starting pose is client-supplied. Reconnect to switch levels. Coordinates are finite, within ±100,000. Join and move may include `yaw`, a finite angle in radians within ±π (with a 0.000001 rounding tolerance). An omitted move yaw preserves the previous yaw; an omitted join yaw leaves it unspecified. Invalid yaw returns `INVALID_YAW`. The movement budget starts at 2 metres, refills at 8 m/s, and caps at 16 metres. A move must have a positive, strictly increasing safe integer sequence. Rejections return `error` with a code and leave the last accepted pose unchanged. A ping returns `pong`.
 
 At a target 20 Hz, a `state` includes `tick`, last accepted `ack`, and `players` with id, level and xyz. Each viewer gets self and up to 47 closest peers within 150 metres on the same level. The server tests 3D distance after a 2D spatial lookup.
 
-With `delta:true`, the first frame and a refresh every 40 ticks carry full state. Between refreshes a `delta` carries tick, ack, `changed` tuples of [id,x,y,z] and `removed` IDs. Apply removes and upserts to the last delivered view. Reset completely on full state. TCP ordering is required. Clients must use IDs, since order can change.
+Full state poses include `yaw` when supplied. With `delta:true`, the first frame and a refresh every 40 ticks carry full state. Between refreshes a `delta` carries tick, ack, `changed` tuples of [id,x,y,z] or [id,x,y,z,yaw] and `removed` IDs. Apply removes and upserts to the last delivered view. Reset completely on full state. TCP ordering is required. Clients must use IDs, since order can change.
 
 ## Optional gameplay
 

@@ -4,7 +4,12 @@ last_command_id = 0
 local sequence, last_tick, last_hud = 0, nil, nil
 local registered, hud_active = false, false
 local origin
-local verbs = {idle=true, probe=true, screenshot=true, quit=true, step=true, restore=true}
+local verbs = {idle=true, probe=true, screenshot=true, quit=true, step=true, restore=true, alpha=true, bravo=true, turn=true}
+local rendering, last_frame, refreshed, render_error
+local function reset()
+    if rendering then pcall(zonem_render.clear) end
+    peers, last_frame, refreshed, origin, last_tick = {}, nil, nil, nil, nil
+end
 
 local function path(name)
     return getFS():update_path('$app_data_root$', 'zonem/' .. name)
@@ -30,25 +35,38 @@ local function parse_world(data)
     local lines = {}
     for line in data:gmatch('([^\n]*)\n') do lines[#lines + 1] = line end
     if #lines < 2 or lines[#lines] ~= 'END' then return nil end
-    local id, verb = lines[1]:match('^ZM1 (%d+) (%a+)$')
+    local id, verb, frame = lines[1]:match('^ZM2 (%d+) (%a+) (%d+)$')
+    if not id then id, verb = lines[1]:match('^ZM1 (%d+) (%a+)$') end
     id = number(id)
     if not id or id % 1 ~= 0 or not verbs[verb] then return nil end
     local result, seen = {}, {}
     for i = 2, #lines - 1 do
-        local peer, xs, ys, zs = lines[i]:match('^([%w_%-%.]+) (%S+) (%S+) (%S+)$')
+        local peer, xs, ys, zs, heading
+        if frame then
+            peer, xs, ys, zs, heading = lines[i]:match('^([%w_%-%.]+) (%S+) (%S+) (%S+) (%S+)$')
+        else
+            peer, xs, ys, zs = lines[i]:match('^([%w_%-%.]+) (%S+) (%S+) (%S+)$')
+        end
+        local yaw = number(heading or 0)
+        if not yaw or math.abs(yaw) > math.pi + 0.000001 then return nil end
         local x, y, z = number(xs), number(ys), number(zs)
         if not peer or #peer > 64 or seen[peer] or not x or not y or not z or #result >= 256 then return nil end
         seen[peer] = true
-        result[#result + 1] = { id = peer, x = x, y = y, z = z }
+        result[#result + 1] = { id = peer, x = x, y = y, z = z, yaw = yaw }
     end
-    return { id = id, verb = verb, peers = result }
+    return { id = id, verb = verb, peers = result, frame = frame }
 end
 
 local function write_actor(lvl, pos, command_id, count)
     local f = io.open(path('actor.txt'), 'wb')
     if not f then return false end
     local next_sequence = sequence + 1
-    local ok = f:write(string.format('ZM1 %d %s %.6f %.6f %.6f %d %d\n', next_sequence, lvl, pos.x, pos.y, pos.z, command_id, count))
+    local version, extra = 'ZM1', ''
+    if rendering then
+        local yaw = (device().cam_dir:getH() + math.pi) % (2*math.pi) - math.pi
+        version, extra = 'ZM2', string.format(' %.6f', yaw)
+    end
+    local ok = f:write(string.format('%s %d %s %.6f %.6f %.6f %d %d%s\n', version, next_sequence, lvl, pos.x, pos.y, pos.z, command_id, count, extra))
     local closed = f:close()
     if not ok or not closed then return false end
     sequence = next_sequence
@@ -84,6 +102,10 @@ end
 
 local function update()
     local now = time_global()
+    if rendering and not render_error then
+        local ok, err = pcall(zonem_render.frame, now)
+        if not ok then render_error = tostring(err) end
+    end
     if last_tick and now >= last_tick and now - last_tick < 100 then return end
     last_tick = now
     if not db or not db.actor then return end
@@ -93,7 +115,8 @@ local function update()
 
     local world = parse_world(read_file('world.txt', 65536))
     local command, ack = nil, last_command_id
-    if world and world.id >= last_command_id then
+    if world and world.id >= last_command_id and (not rendering or (world.frame and world.frame ~= last_frame)) then
+        last_frame, refreshed = world.frame, now
         peers = world.peers
         if world.id > last_command_id then
             local permitted = world.verb == 'idle' or world.verb == 'probe' or read_file('test.flag', 1024) ~= nil
@@ -102,15 +125,43 @@ local function update()
                 if world.verb ~= 'idle' and world.verb ~= 'probe' then command = world.verb end
             end
         end
+    elseif refreshed and (now < refreshed or now - refreshed > 2500) then
+        peers, refreshed = {}, nil
+    end
+    if rendering then
+        if not render_error then
+            local ok, err = pcall(zonem_render.accept, peers, now)
+            if not ok then render_error = tostring(err) end
+        end
+        if read_file('test.flag', 1024) ~= nil then
+            local ok, rows = pcall(zonem_render.inspect)
+            if not ok then render_error = tostring(rows) end
+            local f = io.open(path('rendered.txt'), 'wb')
+            if f then
+                if render_error then f:write('ERR ' .. render_error .. '\n')
+                else f:write('ZM2 ' .. (sequence+1) .. '\n' .. table.concat(rows, '\n') .. '\nEND\n') end
+                f:close()
+            end
+        end
     end
     if write_actor(lvl, pos, ack, #peers) then
         last_command_id = ack
         if command then pcall(function()
-            if command == 'step' and not origin then
+            if command == 'alpha' then
+                db.actor:set_actor_position(vector():set(pos.x + 0.85, pos.y, pos.z), false, false)
+                db.actor:set_actor_direction(-vector():set(-1,0,0):getH(), 0.22)
+            elseif command == 'bravo' then
+                db.actor:set_actor_position(vector():set(pos.x - 1.35, pos.y, pos.z), false, false)
+                db.actor:set_actor_direction(-vector():set(1,0,0):getH(), 0.22)
+            elseif command == 'turn' then
+                db.actor:set_actor_direction(0.55, 0.22)
+            elseif command == 'step' and not origin then
                 origin = {level=lvl, x=pos.x, y=pos.y, z=pos.z}
-                db.actor:set_actor_position(vector():set(pos.x + 0.5, pos.y, pos.z))
+                local target = vector():set(pos.x + 0.5, pos.y, pos.z)
+                if rendering then db.actor:set_actor_position(target, false, false) else db.actor:set_actor_position(target) end
             elseif command == 'restore' and origin and origin.level == lvl then
-                db.actor:set_actor_position(vector():set(origin.x, origin.y, origin.z))
+                local target = vector():set(origin.x, origin.y, origin.z)
+                if rendering then db.actor:set_actor_position(target, false, false) else db.actor:set_actor_position(target) end
                 origin = nil
             elseif command == 'screenshot' then
                 get_console():execute('screenshot 1')
@@ -124,6 +175,8 @@ end
 
 function on_game_start()
     if not registered then
+        rendering = level and type(level.add_attachment) == 'function'
+        if rendering then RegisterScriptCallback('actor_on_net_destroy', reset) end
         RegisterScriptCallback('actor_on_update', update)
         registered = true
     end

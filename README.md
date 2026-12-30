@@ -4,7 +4,7 @@
 
 An experimental headless multiplayer server and mod framework for S.T.A.L.K.E.R. Anomaly. The server runs without a renderer, game files, or a player hosting a world. An Anomaly Lua addon and local Node process exchange actor positions with it.
 
-**Early prototype.** The server models player presence, nearby positions, and optional persistent gameplay commands. Each game still simulates its own world. Remote actors, combat, AI, inventory, shared quests, collision and PDA screens are future work. The server trusts the initial position and level on join. Use a private test group.
+**Early prototype.** Two real Monolith clients can see each other move and turn through one headless server. The renderer uses one stock character model and idle animation for every peer. Each game still simulates its own world. Combat, AI, inventory, shared quests, authoritative collision and PDA screens are future work. The server trusts the initial position and level on join. Use an isolated development environment.
 
 ## Run locally
 
@@ -22,11 +22,11 @@ The load test launches its own temporary server. Initialization creates a local 
 
 ## Connect a game
 
-1. Use a clean Anomaly 1.5.3 test install. Install [the addon](client/gamedata/scripts/zonem.script) under `gamedata/scripts/`.
+1. Use Anomaly 1.5.3 with [Monolith MT 2026.12.26](https://github.com/themrdemonized/xray-monolith/releases/tag/2026.12.26). Install both [addon scripts](client/gamedata/scripts) under `gamedata/scripts/`. Stock Anomaly supports HUD presence only.
 2. From this repo, run `npm run client -- "E:/Games/Anomaly/appdata/zonem" runtime/player-stalker.json` with the actual local path. Launch Anomaly and load a game.
 3. Connect a second instance with a distinct player file and its own appdata. Nearby peers are exposed through `zonem.peers`. See [addon behavior](docs/addon.md).
 
-Use [the unattended game harness](docs/game.md) on a separate install without an existing bridge. It starts a temporary server and synthetic peer and checks the round trip.
+Use [the paired harness](docs/pair-setup.md) for two live game processes with one temporary server. The [single-client test](docs/game.md) uses a synthetic observer.
 
 ## Build a server
 

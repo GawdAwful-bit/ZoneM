@@ -8,9 +8,15 @@ import { validPosition } from '../src/world.mjs';
 export function parseActor(text) {
   if (text.length > 512 || !text.endsWith('\n')) return;
   const fields = text.slice(0, -1).split(' ');
-  if (fields.length !== 8 || fields[0] !== 'ZM1' || !fields.every(Boolean)) return;
-  const [, seq, level, x, y, z, command, peers] = fields;
+  const enhanced = fields[0] === 'ZM2';
+  if (fields.length !== (enhanced ? 9 : 8) || (!enhanced && fields[0] !== 'ZM1') || !fields.every(Boolean))
+    return;
+  const [, seq, level, x, y, z, command, peers, yaw] = fields;
   const pose = { seq: +seq, level, x: +x, y: +y, z: +z, command: +command, peers: +peers };
+  if (enhanced) {
+    if (!Number.isFinite(+yaw) || Math.abs(+yaw) > Math.PI + 1e-6) return;
+    pose.yaw = +yaw;
+  }
   if (
     ![pose.seq, pose.command, pose.peers].every((n) => Number.isSafeInteger(n) && n >= 0) ||
     !pose.seq ||
@@ -31,12 +37,19 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     verb = 'idle';
   let lastUpdate = 0;
   function publish(players) {
-    const lines = ['ZM1 ' + command + ' ' + verb];
+    const enhanced = actor?.yaw !== undefined;
+    const lines = [enhanced ? ['ZM2', command, verb, actor.seq].join(' ') : 'ZM1 ' + command + ' ' + verb];
     for (const p of players) {
       if (p.id === config.id) continue;
       if (!/^[a-zA-Z0-9_-]{1,40}$/.test(p.id) || !validPosition(p) || p.level !== actor.level)
         throw Error('Invalid remote pose');
-      lines.push([p.id, p.x, p.y, p.z].join(' '));
+      const row = [p.id, p.x, p.y, p.z];
+      if (enhanced) {
+        const yaw = p.yaw ?? 0;
+        if (!Number.isFinite(yaw) || Math.abs(yaw) > Math.PI + 1e-6) throw Error('Invalid remote yaw');
+        row.push(yaw);
+      }
+      lines.push(row.join(' '));
     }
     const file = join(directory, 'world.txt');
     writeFileSync(file + '.tmp', lines.join('\n') + '\nEND\n');
@@ -57,7 +70,7 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
   function poll() {
     if (session && performance.now() - lastUpdate > 5000) disconnect();
     const next = parseActor(readFileSync(join(directory, 'actor.txt'), 'utf8'));
-    if (!next || next.seq === actor?.seq) return;
+    if (!next || (next.seq === actor?.seq && next.level === actor?.level)) return;
     if (next.level === 'fake_start') {
       if (session) disconnect();
       return;
@@ -70,8 +83,8 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     if (!session) {
       session = connect(config, actor, receive, fail);
     } else if (ready) {
-      const { seq, x, y, z } = actor;
-      session.send({ type: 'move', seq, x, y, z });
+      const { seq, x, y, z, yaw } = actor;
+      session.send({ type: 'move', seq, x, y, z, yaw });
     }
     publish(state?.players ?? []);
   }
@@ -93,7 +106,7 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
   return {
     stop,
     issue(next) {
-      if (!['probe', 'screenshot', 'quit', 'step', 'restore'].includes(next))
+      if (!['probe', 'screenshot', 'quit', 'step', 'restore', 'alpha', 'bravo', 'turn'].includes(next))
         throw Error('Invalid test verb');
       verb = next;
       return ++command;

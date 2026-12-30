@@ -2,7 +2,7 @@ import net from 'node:net';
 import tls from 'node:tls';
 import { timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
-import { indexWorld, validPosition, move } from './world.mjs';
+import { indexWorld, validPosition, validYaw, move } from './world.mjs';
 import { openStore } from './store.mjs';
 import { snapshot } from './replication.mjs';
 
@@ -83,9 +83,10 @@ export async function startServer({
         if (players.size >= maxPlayers) return reject('FULL', true);
         if (typeof m.level !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(m.level) || !validPosition(m))
           return reject('INVALID_SPAWN', true);
+        if (!validYaw(m)) return reject('INVALID_YAW', true);
         const { id, level, x, y, z } = m;
         player = {
-          pose: { id, level, x, y, z },
+          pose: { id, level, x, y, z, ...(Object.hasOwn(m, 'yaw') ? { yaw: m.yaw } : {}) },
           socket,
           ack: 0,
           movedAt: now,

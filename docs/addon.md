@@ -1,5 +1,13 @@
 # Anomaly addon
 
+## Monolith rendering
+
+Install both files from `client/gamedata/scripts`. The tested build is [Monolith MT 2026.12.26](https://github.com/themrdemonized/xray-monolith/releases/tag/2026.12.26). Each visible ID gets a world-space attachment with a locally selected neutral character as its animated child. The small bolt root keeps Monolith's automatic level physics shell away from the skeleton. Contact response, obstacle and camera collision are disabled. No NPC or ALife save object is requested. The idle model interpolates position and camera heading over 100 ms and snaps for changes greater than five metres. It has no synchronized equipment, locomotion or combat yet.
+
+On this build the mailbox uses `ZM2`. The actor line appends horizontal camera heading in radians. The world header appends the actor sequence as a freshness marker, and peer rows append yaw. The renderer drops peers missing from a snapshot, clears stale models after 2.5 seconds without a new marker, and resets at actor teardown. A test flag also enables fixed staging and turn commands and `rendered.txt` readback of engine coordinates, yaw and head-to-foot height. These commands cannot supply models, coordinates or console strings from the network.
+
+## Stock fallback and shared commands
+
 Install `client/gamedata/scripts/zonem.script` as `gamedata/scripts/zonem.script` in an Anomaly installation that loads `on_game_start` scripts through `axr_main`. The local sidecar must create the `zonem` directory under the game's `$app_data_root$` before starting the game. The addon registers the `actor_on_update` callback and polls at most every 100 ms while an actor is available. It does not open a network connection or create remote game objects.
 
 `actor.txt` is overwritten with one newline-terminated line.

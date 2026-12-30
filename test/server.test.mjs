@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { startServer } from '../src/server.mjs';
-import { indexWorld } from '../src/world.mjs';
+import { indexWorld, move, validYaw } from '../src/world.mjs';
 import { snapshot, decoder } from '../src/replication.mjs';
 
 const accounts = Object.fromEntries(['a', 'b', 'c'].map((id) => [id, randomBytes(32).toString('hex')]));
@@ -142,6 +142,49 @@ test('delta stream removes departed peers, recovers on keyframe and ignores skip
   assert.deepEqual(decode(delta).players, [a]);
   assert.deepEqual(decode(snapshot(session, 9, [a, { ...b, x: 5 }])).players, [a, { ...b, x: 5 }]);
   assert.equal(snapshot(session, 41, [a]).type, 'state');
+});
+
+test('yaw validation, pose identity and delta decoding', () => {
+  for (const yaw of [null, '0', NaN, Infinity, Math.PI + 0.01]) assert.equal(validYaw({ yaw }), false);
+  for (const yaw of [-Math.PI, Math.PI + 0.0000005, 0]) assert.equal(validYaw({ yaw }), true);
+  const player = { pose: { ...pose, id: 'a', yaw: 1 }, ack: 0, credit: 2, movedAt: 0 };
+  const original = player.pose;
+  assert.equal(move(player, { ...pose, seq: 1 }, 1), undefined);
+  assert.equal(player.pose, original);
+  assert.equal(move(player, { ...pose, seq: 2, yaw: null }, 2), 'INVALID_YAW');
+  assert.equal(player.pose, original);
+  const session = { ack: 0, delta: true };
+  const decode = decoder(pose.level);
+  decode(snapshot(session, 1, [original]));
+  assert.equal(move(player, { ...pose, seq: 2, yaw: -1 }, 2), undefined);
+  assert.notEqual(player.pose, original);
+  const frame = snapshot(session, 2, [player.pose]);
+  assert.deepEqual(frame.changed, [['a', 0, 0, 0, -1]]);
+  assert.deepEqual(decode(frame).players, [player.pose]);
+  assert.deepEqual(snapshot(session, 3, [{ ...pose, id: 'a' }]).changed, [['a', 0, 0, 0]]);
+});
+
+test('yaw joins and stationary movement replicate over delta', { timeout: 5000 }, async (t) => {
+  const server = await serve(t);
+  const bad = await open(t, server, 'a', { yaw: null });
+  assert.equal((await bad.next('error')).code, 'INVALID_YAW');
+  const a = await open(t, server, 'a', { yaw: 1, delta: true });
+  await a.next('welcome');
+  const initial = await a.next('state');
+  assert.equal(initial.players[0].yaw, 1);
+  a.send({ type: 'move', seq: 1, ...pose, yaw: 4 });
+  assert.equal((await a.next('error')).code, 'INVALID_YAW');
+  a.send({ type: 'move', seq: 1, ...pose, yaw: -1 });
+  let frame;
+  do {
+    frame = await a.next('delta');
+  } while (frame.ack !== 1);
+  assert.deepEqual(frame.changed, [['a', 0, 0, 0, -1]]);
+  a.send({ type: 'move', seq: 2, ...pose });
+  do {
+    frame = await a.next('delta');
+  } while (frame.ack !== 2);
+  assert.deepEqual(frame.changed, []);
 });
 
 test('persistent, transactional request replay after restart', { timeout: 5000 }, async (t) => {
