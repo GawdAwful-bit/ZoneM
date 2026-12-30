@@ -1,0 +1,22 @@
+name: ZoneM tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  core:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: node harness/load.mjs --players 64 --seconds 3 --scenario distributed
+      - run: node harness/load.mjs --players 64 --seconds 3 --scenario hotspot

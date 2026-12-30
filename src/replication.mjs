@@ -1,0 +1,37 @@
+// Poses are replaced on movement. Identity comparison avoids serializing
+// unchanged entities, even across skipped sends on a backpressured socket.
+export function snapshot(session, tick, players) {
+  const { ack, previous } = session;
+  if (!session.delta) return { type: 'state', tick, ack, players };
+  const current = new Map(players.map((p) => [p.id, p]));
+  session.previous = current;
+  if (!previous || tick >= session.nextFull) {
+    session.nextFull = tick + 40;
+    return { type: 'state', tick, ack, players };
+  }
+  const changed = [],
+    removed = [];
+  for (const [id, p] of current) {
+    if (previous.get(id) !== p) changed.push([id, p.x, p.y, p.z]);
+  }
+  for (const id of previous.keys()) if (!current.has(id)) removed.push(id);
+  return { type: 'delta', tick, ack, changed, removed };
+}
+
+export function decoder(level) {
+  const known = new Map();
+  let ready = false;
+  return (frame) => {
+    if (frame.type === 'state') {
+      known.clear();
+      for (const p of frame.players) known.set(p.id, p);
+      ready = true;
+    } else if (frame.type === 'delta') {
+      if (!ready) throw Error('Delta before initial state');
+      for (const id of frame.removed) known.delete(id);
+      for (const [id, x, y, z] of frame.changed) known.set(id, { id, level, x, y, z });
+      return { type: 'state', tick: frame.tick, ack: frame.ack, players: [...known.values()] };
+    }
+    return frame;
+  };
+}

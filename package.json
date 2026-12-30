@@ -1,0 +1,20 @@
+{
+  "name": "zonem",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "init": "node src/cli.mjs init",
+    "start": "node src/cli.mjs serve",
+    "client": "node client/bridge.mjs",
+    "test": "node --test test/*.test.mjs",
+    "load": "node harness/load.mjs",
+    "game": "node harness/game.mjs"
+  },
+  "devDependencies": {
+    "wasmoon-lua5.1": "1.18.13"
+  }
+}

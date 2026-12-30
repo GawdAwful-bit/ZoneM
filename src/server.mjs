@@ -1,0 +1,199 @@
+import net from 'node:net';
+import tls from 'node:tls';
+import { timingSafeEqual } from 'node:crypto';
+import { once } from 'node:events';
+import { indexWorld, validPosition, move } from './world.mjs';
+import { openStore } from './store.mjs';
+import { snapshot } from './replication.mjs';
+
+const validId = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(id);
+const validToken = (token) => typeof token === 'string' && /^[a-f0-9]{64}$/.test(token);
+const encode = (msg) => JSON.stringify(msg) + '\n';
+
+export async function startServer({
+  port = 25370,
+  host = '127.0.0.1',
+  accounts,
+  maxPlayers = 256,
+  enabled = [],
+  dbPath = ':memory:',
+  transport,
+} = {}) {
+  if (!Number.isInteger(maxPlayers) || maxPlayers < 1 || maxPlayers > 10000)
+    throw Error('Invalid player limit');
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw Error('Invalid port');
+  if (
+    !accounts ||
+    Array.isArray(accounts) ||
+    !Object.keys(accounts).length ||
+    Object.entries(accounts).some(([id, token]) => !validId(id) || !validToken(token))
+  )
+    throw Error('Invalid accounts');
+  if (!transport && !['127.0.0.1', '::1'].includes(host)) throw Error('Non-loopback hosting requires TLS');
+  const store = openStore(dbPath, enabled);
+  const players = new Map(),
+    connections = new Set();
+  const metrics = {
+    tick: 0,
+    peakPlayers: 0,
+    moves: 0,
+    rejected: 0,
+    snapshots: 0,
+    skipped: 0,
+    bytes: 0,
+    maxTickMs: 0,
+    overruns: 0,
+  };
+
+  function accept(socket) {
+    socket.setNoDelay(true);
+    socket.setEncoding('utf8');
+    let player,
+      buffer = '',
+      ended = false;
+    let deadline = performance.now() + 5000;
+    let tokens = 80,
+      last = performance.now();
+    const send = (msg) => socket.write(encode(msg));
+    function reject(code, close = false) {
+      metrics.rejected++;
+      if (close) {
+        ended = true;
+        socket.end(encode({ type: 'error', code }));
+        socket.setTimeout(1000, () => socket.destroy());
+      } else send({ type: 'error', code });
+    }
+    function handle(m) {
+      const now = performance.now();
+      tokens = Math.min(80, tokens + (now - last) * 0.04);
+      last = now;
+      tokens -= m?.type === 'command' ? 5 : 1;
+      if (tokens < 0 || socket.writableLength > 524288) return reject('OVERLOADED', true);
+      if (!m || typeof m !== 'object' || Array.isArray(m)) return reject('BAD_FRAME', true);
+      if (!player) {
+        if (m.type !== 'join' || m.v !== 1) return reject('PROTOCOL', true);
+        if (
+          !validId(m.id) ||
+          !Object.hasOwn(accounts, m.id) ||
+          !validToken(m.token) ||
+          !timingSafeEqual(Buffer.from(m.token), Buffer.from(accounts[m.id]))
+        )
+          return reject('AUTH', true);
+        if (players.has(m.id)) return reject('ALREADY_ONLINE', true);
+        if (players.size >= maxPlayers) return reject('FULL', true);
+        if (typeof m.level !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(m.level) || !validPosition(m))
+          return reject('INVALID_SPAWN', true);
+        const { id, level, x, y, z } = m;
+        player = {
+          pose: { id, level, x, y, z },
+          socket,
+          ack: 0,
+          movedAt: now,
+          credit: 2,
+          delta: m.delta === true,
+        };
+        players.set(id, player);
+        metrics.peakPlayers = Math.max(metrics.peakPlayers, players.size);
+        send({ type: 'welcome', v: 1, id, hz: 20, enabled, delta: player.delta });
+      } else if (m.type === 'move') {
+        const code = move(player, m, now);
+        if (code) return reject(code);
+        metrics.moves++;
+      } else if (m.type === 'command') {
+        const result = store.execute(player.pose.id, m);
+        send({ type: 'result', request: typeof m.request === 'string' ? m.request : null, ...result });
+      } else if (m.type === 'ping') send({ type: 'pong', tick: metrics.tick });
+      else return reject('BAD_TYPE');
+      deadline = now + 15000;
+    }
+
+    const watchdog = setInterval(() => {
+      if (performance.now() > deadline) socket.destroy();
+    }, 1000);
+    socket.on('close', () => {
+      clearInterval(watchdog);
+      if (player) players.delete(player.pose.id);
+    });
+    socket.on('error', () => socket.destroy());
+    socket.on('data', (chunk) => {
+      if (ended) return;
+      buffer += chunk;
+      let end;
+      while (!ended && (end = buffer.indexOf('\n')) !== -1) {
+        if (end > 4096) return reject('FRAME_SIZE', true);
+        const line = buffer.slice(0, end);
+        buffer = buffer.slice(end + 1);
+        let m;
+        try {
+          m = JSON.parse(line);
+        } catch {
+          return reject('BAD_JSON', true);
+        }
+        try {
+          handle(m);
+        } catch (error) {
+          console.error('Session error', error.code ?? error.name);
+          return reject('INTERNAL', true);
+        }
+      }
+      if (!ended && buffer.length > 4096) reject('FRAME_SIZE', true);
+    });
+  }
+
+  const server = transport
+    ? tls.createServer({ ...transport, handshakeTimeout: 5000 }, accept)
+    : net.createServer(accept);
+  server.maxConnections = maxPlayers + 64;
+  server.on('connection', (socket) => {
+    connections.add(socket);
+    socket.once('close', () => connections.delete(socket));
+  });
+  try {
+    server.listen({ host, port, backlog: 1024 });
+    await once(server, 'listening');
+  } catch (error) {
+    store.close();
+    throw error;
+  }
+  // Schedule against a monotonic deadline so coarse platform timers don't
+  // accumulate drift. Drop missed slots instead of sending catch-up bursts.
+  let target = performance.now() + 50;
+  let timer = setTimeout(function tick() {
+    const start = performance.now();
+    metrics.tick++;
+    const visible = indexWorld(players.values());
+    for (const session of players.values()) {
+      const { socket, pose } = session;
+      if (socket.destroyed || socket.writableEnded || socket.writableNeedDrain) {
+        metrics.skipped++;
+        continue;
+      }
+      const frame = encode(snapshot(session, metrics.tick, visible(pose)));
+      metrics.bytes += frame.length;
+      metrics.snapshots++;
+      socket.write(frame);
+    }
+    const cost = performance.now() - start;
+    metrics.maxTickMs = Math.max(metrics.maxTickMs, cost);
+    if (cost > 50) metrics.overruns++;
+    target += 50;
+    const now = performance.now();
+    if (target <= now) target = now + 50;
+    timer = setTimeout(tick, Math.max(1, Math.ceil(target - now)));
+  }, 50);
+  let closing;
+  return {
+    port: server.address().port,
+    stats: () => ({ ...metrics, online: players.size }),
+    close() {
+      return (closing ??= new Promise((resolve) => {
+        clearTimeout(timer);
+        server.close(() => {
+          store.close();
+          resolve();
+        });
+        for (const socket of connections) socket.destroy();
+      }));
+    },
+  };
+}

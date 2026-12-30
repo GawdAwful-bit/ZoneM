@@ -1,0 +1,114 @@
+-- ZoneM file bridge. Public fields: peers and last_command_id.
+peers = {}
+last_command_id = 0
+local sequence, last_tick, last_hud = 0, nil, nil
+local registered, hud_active = false, false
+
+local function path(name)
+    return getFS():update_path('$app_data_root$', 'zonem/' .. name)
+end
+
+local function read_file(name, limit)
+    local f = io.open(path(name), 'rb')
+    if not f then return nil end
+    local data = f:read(limit + 1) or ''
+    f:close()
+    if #data > limit then return nil end
+    return data
+end
+
+local function number(s)
+    local n = tonumber(s)
+    if not n or n ~= n or n == math.huge or n == -math.huge or math.abs(n) > 10000000 then return nil end
+    return n
+end
+
+local function parse_world(data)
+    if not data or data:sub(-1) ~= '\n' or data:find('\r', 1, true) then return nil end
+    local lines = {}
+    for line in data:gmatch('([^\n]*)\n') do lines[#lines + 1] = line end
+    if #lines < 2 or lines[#lines] ~= 'END' then return nil end
+    local id, verb = lines[1]:match('^ZM1 (%d+) (%a+)$')
+    id = number(id)
+    if not id or id % 1 ~= 0 or (verb ~= 'idle' and verb ~= 'probe' and verb ~= 'screenshot' and verb ~= 'quit') then return nil end
+    local result, seen = {}, {}
+    for i = 2, #lines - 1 do
+        local peer, xs, ys, zs = lines[i]:match('^([%w_%-%.]+) (%S+) (%S+) (%S+)$')
+        local x, y, z = number(xs), number(ys), number(zs)
+        if not peer or #peer > 64 or seen[peer] or not x or not y or not z or #result >= 256 then return nil end
+        seen[peer] = true
+        result[#result + 1] = { id = peer, x = x, y = y, z = z }
+    end
+    return { id = id, verb = verb, peers = result }
+end
+
+local function write_actor(lvl, pos, command_id, count)
+    local f = io.open(path('actor.txt'), 'wb')
+    if not f then return false end
+    local next_sequence = sequence + 1
+    local ok = f:write(string.format('ZM1 %d %s %.6f %.6f %.6f %d %d\n', next_sequence, lvl, pos.x, pos.y, pos.z, command_id, count))
+    local closed = f:close()
+    if not ok or not closed then return false end
+    sequence = next_sequence
+    return true
+end
+
+-- Anomaly builds differ in HUD bindings and custom-static definitions. Keep this
+-- optional: failed UI calls must never stop the bridge or the actor update.
+local function show_nearest(pos, now)
+    if last_hud and now >= last_hud and now - last_hud < 1000 then return end
+    last_hud = now
+    pcall(function()
+        local ui = get_hud():GetUI()
+        if #peers == 0 then
+            if hud_active then ui:RemoveCustomStatic('game_saved'); hud_active = false end
+            return
+        end
+        local nearest, distance
+        for _, peer in ipairs(peers) do
+            local dx, dy, dz = peer.x - pos.x, peer.y - pos.y, peer.z - pos.z
+            local d = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if not distance or d < distance then nearest, distance = peer, d end
+        end
+        local static = ui:AddCustomStatic('game_saved', true)
+        if static then
+            static:wnd():SetText(string.format('ZoneM: %s (%.0f m)', nearest.id, distance))
+            hud_active = true
+        end
+    end)
+end
+
+local function update()
+    local now = time_global()
+    if last_tick and now >= last_tick and now - last_tick < 100 then return end
+    last_tick = now
+    if not db or not db.actor then return end
+    local pos = db.actor:position()
+    local lvl = level.name()
+    if not pos or not number(pos.x) or not number(pos.y) or not number(pos.z) or type(lvl) ~= 'string' or not lvl:match('^[%w_%-%.]+$') then return end
+
+    local world = parse_world(read_file('world.txt', 65536))
+    local command, ack = nil, last_command_id
+    if world and world.id >= last_command_id then
+        peers = world.peers
+        if world.id > last_command_id then
+            local permitted = world.verb == 'idle' or world.verb == 'probe' or read_file('test.flag', 1024) ~= nil
+            if permitted then
+                ack = world.id
+                if world.verb == 'screenshot' or world.verb == 'quit' then command = world.verb end
+            end
+        end
+    end
+    if write_actor(lvl, pos, ack, #peers) then
+        last_command_id = ack
+        if command then pcall(function() get_console():execute(command) end) end
+    end
+    show_nearest(pos, now)
+end
+
+function on_game_start()
+    if not registered then
+        RegisterScriptCallback('actor_on_update', update)
+        registered = true
+    end
+end

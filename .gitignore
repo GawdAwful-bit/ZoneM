@@ -1,0 +1,16 @@
+.local/
+node_modules/
+runtime/
+artifacts/
+*.sqlite*
+*.db
+*.log
+*.key
+*.pem
+.env*
+*.scop
+*.dds
+*.exe
+*.dll
+*.7z
+*.zip
