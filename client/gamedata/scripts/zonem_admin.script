@@ -4,7 +4,7 @@ local outcomes = {}
 local checked_ack, last_poll
 local actor_in_session, map_in_session
 local god_on, veto_bound = false, false
-local restore_native_god
+local restore_native_god, protected_hp
 local flight
 local speed = 6 -- metres per second
 
@@ -60,7 +60,7 @@ local function actor_before_hit(_, _, flags)
 end
 
 local function restore_god()
-    god_on = false
+    god_on, protected_hp = false, nil
     if veto_bound then
         local ok = pcall(UnregisterScriptCallback, 'actor_on_before_hit', actor_before_hit)
         if ok then veto_bound = false end
@@ -89,6 +89,7 @@ local function set_god(enabled)
         RegisterScriptCallback('actor_on_before_hit', actor_before_hit)
         veto_bound = true
     end
+    protected_hp = actor_in_session.health
     god_on = true
     return true
 end
@@ -175,7 +176,7 @@ local function apply(actor, now, want_god, want_flight, section, count)
         next_flight = flight or flight_start(actor, now)
         if not next_flight then return false end
     end
-    local old_god = god_on
+    local old_god, old_hp = god_on, protected_hp
     local created = {}
     local ok = pcall(function()
         assert(set_god(want_god))
@@ -194,7 +195,7 @@ local function apply(actor, now, want_god, want_flight, section, count)
                 if owns_item(item, id, section, owner) then alife_release(item) end
             end)
         end
-        pcall(set_god, old_god)
+        if pcall(set_god, old_god) and god_on then protected_hp = old_hp end
         return false
     end
     flight = next_flight
@@ -258,11 +259,24 @@ function frame(now, active)
         if actor_in_session then reset() end
         actor_in_session, map_in_session = actor, map
     end
+    -- Existing wounds and scripted condition loss can bypass the hit veto.
+    -- Preserve measured health and accept genuine healing while protected.
+    if god_on and actor and protected_hp then
+        if actor.health < protected_hp then
+            actor.health = protected_hp
+        else
+            protected_hp = actor.health
+        end
+    end
     if not last_poll or now < last_poll or now - last_poll >= 100 then
         last_poll = now
         pcall(poll, actor, now)
     end
     if flight and actor and not pcall(fly, actor, now) then flight = nil end
+end
+
+function protected_health()
+    return protected_hp
 end
 
 function god()

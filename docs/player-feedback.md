@@ -2,7 +2,7 @@
 
 ## Local health and sound
 
-Anomaly's numeric health bar belongs to the local actor. ZoneM formerly appended the closest other player's HP to a distance label. The proximity line now shows their name, distance, armed state and whether they are down. Target selection still uses the incapacitation signal and line of sight. The TCP test toggles God mode and checks SQLite still records a measured 32% character instead of writing 100%. The owner command and client protection paths stay in effect.
+Anomaly's numeric health bar belongs to the local actor. ZoneM formerly appended the closest other player's HP to a distance label. The proximity line now shows their name, distance, armed state and whether they are down. Target selection still uses the incapacitation signal and line of sight. The TCP test toggles God mode and checks SQLite still records a measured 32% character instead of writing 100%. The [client protection test](playtest-powers.md#real-monolith-check) also exercises ongoing health loss that bypasses the hit callback.
 
 CoP, xrRazom and the pinned Monolith `Actor.cpp` check the local control entity and limping state before playing a looping heavy breath. In stock Anomaly 1.5.3 `creatures/actor.ltx` disables this particular loop. The separate `actor_effects.Update_Breathing` function samples displacement every 180 ms. Its accumulated running time can trigger `play_sound_breath` even with high health and stamina. The client now guards the unmasked callback for the managed local actor. It reads the native settings for injury and stamina from `plugins/actor_effects.ltx`. Wounds, bleeding, low stamina and mask sounds keep their stock paths. The stock sound setting is respected.
 

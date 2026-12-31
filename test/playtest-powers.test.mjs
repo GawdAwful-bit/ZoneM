@@ -168,6 +168,35 @@ test('native god is acknowledged after readback and restored on disable and disc
   `);
 });
 
+test('God mode holds measured HP across ongoing drain, preserves healing and clears on teardown', async () => {
+  await check(String.raw`
+    for _, mode in ipairs({false,true}) do
+      native_available = mode
+      new_module()
+      db.actor.health = 0.39
+      request(a, '1 0 - 0')
+      assert(admin.protected_health() == 0.39)
+      db.actor.health = 0.35
+      tick(1)
+      assert(db.actor.health == 0.39)
+      db.actor.health = 0.52
+      tick(1)
+      db.actor.health = 0.51
+      tick(1)
+      assert(db.actor.health == 0.52 and admin.protected_health() == 0.52)
+      request(b, '0 0 - 0')
+      db.actor.health = 0.42
+      tick(1)
+      assert(db.actor.health == 0.42 and admin.protected_health() == nil)
+      request(c, '1 0 - 0')
+      replace_actor()
+      db.actor.health = 0.26
+      tick(1)
+      assert(db.actor.health == 0.26 and admin.protected_health() == nil)
+    end
+  `);
+});
+
 test('God fallback uses the stock hit callback and releases it on actor replacement', async () => {
   await check(String.raw`
     native_available = false

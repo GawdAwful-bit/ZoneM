@@ -14,7 +14,7 @@ fly = function(actor, now)
 end
 
 local original_frame = frame
-local next_at, fired_at, hp
+local next_at, fired_at, hp, drained_at, drained_hp
 function frame(now, active)
     original_frame(now, active)
     if not active or (next_at and now < next_at) then return end
@@ -27,6 +27,11 @@ function frame(now, active)
         shot.draftsman, shot.weapon_id = actor, 65535
         shot:bone('bip01_spine1')
         actor:hit(shot)
+    end
+    if god() and fired_at and not drained_at and now-fired_at >= 750 then
+        -- Direct condition damage bypasses actor_on_before_hit.
+        actor.health = actor.health - 0.08
+        drained_at, drained_hp = now, actor.health
     end
     local rifle
     local guns, ammo, torch, flashlight = 0, 0, 0, 0
@@ -61,7 +66,7 @@ function frame(now, active)
     end
     local f = io.open(path('powers-observed.txt'), 'wb')
     if f then
-        f:write(string.format('%d %d %d %.6f %.6f %d %d\n', guns, ammo, fired_at and now-fired_at or -1, hp or 0, actor.health, torch, flashlight))
+        f:write(string.format('%d %d %d %.6f %.6f %d %d %d %.6f\n', guns, ammo, fired_at and now-fired_at or -1, hp or 0, actor.health, torch, flashlight, drained_at and now-drained_at or -1, drained_hp or 0))
         f:close()
     end
 end

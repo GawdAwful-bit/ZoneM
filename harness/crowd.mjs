@@ -506,8 +506,8 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
         if (!existsSync(file)) return;
         const line = readFileSync(file, 'utf8');
         if (!line.endsWith('\n')) return;
-        const [guns, ammo, elapsed, beforeHit, hp, torch, flashlight] = line.trim().split(' ').map(Number);
-        return {guns, ammo, elapsed, beforeHit, hp, torch, flashlight};
+        const [guns, ammo, elapsed, beforeHit, hp, torch, flashlight, drainElapsed, drainedHp] = line.trim().split(' ').map(Number);
+        return {guns, ammo, elapsed, beforeHit, hp, torch, flashlight, drainElapsed, drainedHp};
       };
       await waitFor('native owner probe', nativeResult);
       const initial = nativeResult();
@@ -524,6 +524,11 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
           const {beforeHit, hp} = nativeResult();
           report.powers.hit = {beforeHit,hp};
           if (hp < beforeHit-0.001) throw Error('God mode allowed direct hit damage');
+          await waitFor('god mode ongoing condition test', () => nativeResult()?.drainElapsed >= 300);
+          const restored = nativeResult();
+          report.powers.condition = {drained: restored.drainedHp, restored: restored.hp};
+          if (!(restored.drainedHp < beforeHit-0.05 && restored.hp >= beforeHit-0.001))
+            throw Error('God mode failed to protect against ongoing health loss');
         }
         if (action === 'give' && value !== 'medkit') {
           const field = {wpn_ak74:'guns', 'ammo_5.45x39_fmj':'ammo', device_torch_dummy:'torch', device_flashlight:'flashlight'}[value];

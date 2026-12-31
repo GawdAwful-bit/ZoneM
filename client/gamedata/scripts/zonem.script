@@ -993,7 +993,7 @@ local function before_death(_,flags)
     if not scene_key or not refreshed or time_global()-refreshed>1800 or not supported_level(level.name()) then return end
     if zonem_admin and zonem_admin.god() then
         flags.ret_value=false
-        db.actor.health=1
+        db.actor.health=zonem_admin.protected_health() or 0.05
         return
     end
     if not downed then scene_action('down','actor',0) end
