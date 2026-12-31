@@ -215,6 +215,9 @@ test('persistent workers commit complete stock saves, resume them, and preserve 
   }
 
   const first = await start(destination, { level, persist: true });
+  const epoch = () => readFileSync(join(dir, 'worker-epoch.txt'), 'utf8');
+  const firstEpoch = epoch();
+  assert.match(firstEpoch, /^\d{29}\n$/);
   assert.equal(first.dir, dir);
   assert.ok(first.child.args.includes('server(all/single/alife/new)'));
   assert.match(readFileSync(settings, 'utf8'), /new_game_map = train_hangar/);
@@ -224,6 +227,7 @@ test('persistent workers commit complete stock saves, resume them, and preserve 
   assert.equal(readFileSync(settings, 'utf8'), 'Stock settings');
 
   const resumed = await start(destination, { level, persist: true });
+  assert.notEqual(epoch(), firstEpoch);
   assert.ok(resumed.child.args.includes(`server(${stem}/single/alife/load)`));
   assert.doesNotMatch(readFileSync(settings, 'utf8'), /character_creation|new_game_map|new_game_loadout/);
   assert.equal(existsSync(join(dir, 'worker-saved.txt')), false);

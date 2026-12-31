@@ -345,3 +345,42 @@ test('mocked Monolith worker writes only reverse-verified story evidence', async
     lua.global.close();
   }
 });
+
+test('workers starting in the same second separate new native entities but preserve saved keys', async () => {
+  const lua = await Lua.create();
+  try {
+    lua.ctx.source = readFileSync(new URL('../dedicated/zonem_host.script', import.meta.url), 'utf8');
+    await lua.doString(String.raw`
+      local files = {['zonem/worker-level.txt']='l01_escape\n'}
+      function getFS() return {update_path=function(_,_,name) return name end} end
+      io.open = function(name)
+        if not files[name] then return end
+        return {read=function() return files[name] end, close=function() end}
+      end
+      db={actor={id=function() return 1 end}}
+      level={name=function() return 'l01_escape' end}
+      local npc={id=function() return 65534 end,name=function() return 'stalker65534' end,
+        is_stalker=function() return true end, section=function() return 'sim_default_stalker_1' end}
+      os.time=function() return 1234567890 end
+      local stored
+      function se_load_var() return stored end
+      function se_save_var(_,_,_,row) stored=row end
+      local function start(seed,save)
+        files['zonem/worker-epoch.txt']=seed..'\n'
+        stored=save
+        return assert(loadstring(source..'\nreturn worker_id'))()(npc)
+      end
+      local a=string.rep('7',28)..'1'
+      local b=string.rep('7',28)..'2'
+      local left=start(a)
+      local first=stored
+      local right=start(b)
+      assert(left~=right and #left<=64 and #right<=64)
+      assert(left:find(a,1,true) and right:find(b,1,true))
+      assert(start(b,first)==left)
+      assert(not start('bad-seed'))
+    `);
+  } finally {
+    lua.global.close();
+  }
+});

@@ -155,9 +155,13 @@ local function worker_init_sequence()
     if worker_seq then return end
     local previous = read_file('population-out.txt', 8 * 1024 * 1024)
     local saved = previous and previous:sub(-4) == 'END\n' and tonumber(previous:match('^(%d+)\n'))
-    worker_seq = worker_number(saved, 9007199254740990) and saved or 0
-    -- A new Lua worker in the same mailbox starts a different identity epoch.
-    worker_epoch = string.format('%.0f%016.0f', os.time(), worker_seq)
+    local seq = worker_number(saved, 9007199254740990) and saved or 0
+    -- Keep the server's 96-bit namespace as digits. Lua numbers would round it.
+    local seed = read_file('worker-epoch.txt',64)
+    if seed and (#seed~=30 or not seed:match('^%d+\n$')) then error('Malformed worker epoch') end
+    local prefix = seed and seed:sub(1,29) or string.format('%.0f',os.time())
+    worker_epoch = prefix .. string.format('%016.0f', seq)
+    worker_seq = seq
 end
 
 local function worker_retire(id)

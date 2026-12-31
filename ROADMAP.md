@@ -104,6 +104,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Verify simultaneous Cordon to Garbage travel and independent return in two live games with hidden workers. Confirm one process per map, duplicate login rejection and reuse of both original sessions. [Worker results](docs/worker-mode.md)
 - [ ] Verify overlapping independent combat targets on a hidden worker. Loading still initializes DX11.
 - [ ] Move the host simulation into a renderer-free runtime and support additional levels. The current host still runs a separate DX11 process.
+- [x] Distinguish [new actor lifetimes](docs/migration.md#dynamic-identity-across-worker-starts) across simultaneous worker starts and retain verified saved IDs after interruption.
 - [ ] Assign stable IDs and authoritative lifetimes to objects, NPCs, mutants, anomalies and interactables. Synchronize level transitions and verify extended clock drift, emissions and sleeping.
 - [ ] Partition active and offline simulation. Verify a world advances with zero clients, then reconcile late joins, cross-level migration and AI ownership without duplication.
 

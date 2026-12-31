@@ -135,3 +135,9 @@ mocked Lua readout, legacy and tagged frames, partial-frame rejection,
 registry projection and target fencing, durable ownership on the same
 WAL database as the world store, and stale hit and loot commands through
 the actual connector. It runs without Anomaly.
+
+## Dynamic identity across worker starts
+
+On main, the dedicated controller assigns each new worker process its own 96-bit random prefix in worker-epoch.txt. Lua retains the decimal text exactly, then appends the prior mailbox sequence and a local counter. Two cold starts can share the same engine ID, timestamp and counter without allocating the same new actor key. A validated existing zonem_entity in native server storage still takes precedence. The legacy unseeded path is for older controllers and does not isolate simultaneous cold starts.
+
+The Lua regression holds the clock constant, changes only the final digit of the prefix and verifies independent assignments and restoration of the original saved key. A separate real Cordon run rotated two native checkpoints, lost its worker before the final save and restored the same dead stalker key. No active player stand-in was present on reload. This protects distinct lifetimes. It cannot reconcile two copies already diverging on separate workers.

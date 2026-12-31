@@ -83,10 +83,43 @@ linked directories and refusal to write the reference. They also check
 the patch applies without staging and can be reverse-checked. The engine
 was not compiled or launched for this milestone.
 
-On a built engine, test a stock animated body and a child attachment in a
-disposable client. Check that movement, rotation, motion and removal work.
-Attempt the collision and obstacle setters and verify their getters stay
-false. Check the scene and the client's ALife census with a second client.
-Run a ray and player movement through the visual and verify no collision.
-Then remove the tree or travel and confirm both level and child attachment
-lookups are empty before recreating it.
+## Live probe
+
+Stage a disposable Windows Anomaly 1.5.3 directory with the stock
+`db/` and `fsgame.ltx`, the usual `bin/` runtime files, and the patched
+`bin/AnomalyDX11.exe`. Leave `appdata/` and `gamedata/` empty or absent.
+Use ordinary directories and files throughout the staged layout. Run from
+the ZoneM checkout root.
+
+```powershell
+node harness/visual-only.mjs --live --root 'E:\path\to\disposable-game'
+```
+
+The game harness boots a fresh Cordon session and writes its usual
+`appdata/zonem/test.flag`. A temporary Lua overlay needs both that marker
+and a per-run request. It checks that the bolt carrier and stock stalker
+child have no physics shell, collidable flag, camera collision, obstacle
+flag, physics shapes, or gameplay parent before and after exercising
+their setters. It checks child transform inheritance and looks for the
+probe names in the native ALife registry. The stalker then plays
+`norm_death_0`, and the probe measures a drop of at least 0.4 m at the
+head bone over successive actor updates. Finally it removes and reuses
+the child and root names and verifies their lookups disappear.
+
+The command needs a complete receipt and a clean game exit to pass. The
+report folder is printed at the end and contains `visual-probe.txt`
+when the Lua probe completes, plus the normal harness report and game
+logs. The harness removes its loose scripts, request files, and temporary
+test configuration. Game-created appdata stays in the disposable root.
+Use fresh appdata before another run.
+
+The obstacle getter and named ALife census exercise the Lua-facing AI
+checks. Raycasts, player movement through the visual, and map travel
+still require separate in-engine checks.
+
+```powershell
+node --test test/visual-live.test.mjs test/visual-only.test.mjs
+```
+
+These tests use a fake game runner and a mocked Lua engine for the live
+probe. They do not start Anomaly.

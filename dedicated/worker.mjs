@@ -1,6 +1,6 @@
 import {surfaceMaps,surfaceLevels} from '../src/maps.mjs';
 import { spawn } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   closeSync, constants, copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync,
   openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync,
@@ -15,11 +15,12 @@ import { prepareGame } from '../launcher/controller.mjs';
 const marker = '.zonem-host';
 const lockName = marker + '.lock';
 const hostScript = 'zonem_host.script';
+const epochFile = 'worker-epoch.txt';
 const zoneFile = 'worker-level.txt';
 const savedFile = 'worker-saved.txt';
 const snapshotFile = 'snapshot.txt';
 const snapshotReceipt = 'worker-snapshot-saved.txt';
-const mailboxes = ['target-status.txt','targets.txt','attacks.txt','population-out.txt', 'commands.txt', 'quit.txt', 'inventory.txt', 'results.txt', 'worker-error.txt', zoneFile, savedFile, snapshotFile, snapshotReceipt];
+const mailboxes = ['target-status.txt','targets.txt','attacks.txt','population-out.txt', 'commands.txt', 'quit.txt', 'inventory.txt', 'results.txt', 'worker-error.txt', zoneFile, epochFile, savedFile, snapshotFile, snapshotReceipt];
 const executable = join('bin', 'AnomalyDX11.exe');
 const startLocations = new Map(surfaceLevels.map(level=>[level,surfaceMaps[level].label]));
 const maxSaveBytes = 512 * 1024 * 1024;
@@ -442,6 +443,9 @@ export async function startWorker(root, { level = 'l01_escape', persist = false 
       if (launch === -1) throw Error('Could not configure the stock worker load argument.');
       boot.args[launch] = `server(${resume}/single/alife/load)`;
     }
+    // Independent level processes can start in the same second with matching engine IDs.
+    const epoch = BigInt('0x' + randomBytes(12).toString('hex')).toString().padStart(29, '0');
+    writeFileSync(join(dir, epochFile), epoch + '\n', {flag:'wx'});
     writeFileSync(join(dir, zoneFile), level + '\n', { flag: 'wx' });
     child = spawn(join(game, executable), boot.args, {
       cwd: game, windowsHide: true, stdio: 'ignore',

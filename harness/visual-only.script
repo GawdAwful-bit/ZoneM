@@ -1,0 +1,157 @@
+-- Loaded only as a loose overlay by harness/visual-only.mjs.
+local sidecar = 'zonem-visual-only/'
+local carrier = [[dynamics\devices\dev_bolt\dev_bolt]]
+local stalker = [[actors\stalker_bandit\stalker_bandit1a]]
+-- stalker_bandit1a.ogf references actors/stalker_animation.omf.
+-- norm_death_0 is a full-body stop-at-end cycle in that stock OMF.
+local motion = 'norm_death_0'
+local token, name, root, body, head, upright, started, duration, result
+local child = 'zonem_visual_probe_body'
+local quitting = false
+
+local function read(path, size)
+    local file = io.open(getFS():update_path('$app_data_root$', path), 'rb')
+    if not file then return nil end
+    local data = file:read(size) or ''
+    file:close()
+    return data
+end
+
+local function write(file_name, data)
+    local file = assert(io.open(getFS():update_path('$app_data_root$', sidecar .. file_name), 'wb'))
+    assert(file:write(data))
+    assert(file:close())
+end
+
+local function check_flags(attachment, label)
+    assert(attachment:get_physics_shell() == nil, label .. ' has a physics shell')
+    assert(attachment:get_collidable() == false, label .. ' is collidable')
+    assert(attachment:get_cam_collide() == false, label .. ' collides with the camera')
+    assert(attachment:get_obstacle() == false, label .. ' is marked as an AI obstacle')
+    assert(attachment:get_use_ph_shapes() == false, label .. ' uses physics shapes')
+    assert(attachment:get_toplevel_parent() == nil, label .. ' acquired a game object parent')
+    assert(attachment:get_visible() == true, label .. ' is hidden')
+end
+
+local function exercise_setters(attachment, label)
+    check_flags(attachment, label .. ' before setters')
+    attachment:set_collidable(true)
+    attachment:set_cam_collide(true)
+    attachment:set_obstacle(true)
+    attachment:set_use_ph_shapes(true)
+    attachment:ph_freeze(true)
+    attachment:set_ph_contact_callback(function() return false end)
+    attachment:set_parent(db.actor)
+    check_flags(attachment, label .. ' after setters')
+end
+
+local function check_alife()
+    local count = 0
+    alife():iterate_objects(function(object)
+        count = count + 1
+        local object_name = object:name()
+        assert(object_name ~= name and object_name ~= child, 'probe found in ALife registry')
+        return false
+    end)
+    assert(count > 0, 'stock ALife registry is empty')
+end
+
+local function head_height()
+    body:force_update_xform(false)
+    return body:bone_position(head).y - body:get_transform().c.y
+end
+
+local function start(now)
+    assert(type(level.add_visual_attachment) == 'function', 'patched constructor unavailable')
+    assert(level.get_attachment(name) == nil, 'probe name already in use')
+    root = assert(level.add_visual_attachment(name, carrier), 'carrier creation failed')
+    exercise_setters(root, 'root')
+    assert(level.get_attachment(name), 'root left the level registry')
+    local pos = db.actor:position()
+    root:set_position(pos.x + 2, pos.y, pos.z)
+    root:set_rotation(45, 0, 0)
+    body = assert(root:add_attachment(child, stalker), 'body creation failed')
+    exercise_setters(body, 'child')
+    assert(root:get_attachment(child), 'body left the child registry')
+    root:force_update_xform(true)
+    local x = body:get_transform().c.x
+    root:set_position(pos.x + 3, pos.y, pos.z)
+    root:force_update_xform(true)
+    assert(math.abs(body:get_transform().c.x - x - 1) < 0.02, 'child did not follow root translation')
+    check_alife()
+
+    head = body:bone_id('bip01_head')
+    assert(type(head) == 'number' and head < 65535, 'stock head bone is unavailable')
+    body:play_motion('idle_0_idle_1', false, 1)
+    upright = head_height()
+    duration = body:play_motion(motion, false, 1)
+    assert(type(duration) == 'number' and duration > 0, 'stock finite cycle is unavailable')
+    started = now
+end
+
+local function remove_root()
+    if root then
+        level.remove_attachment(name)
+        root, body = nil, nil
+    end
+end
+
+local function finish(drop)
+    check_flags(root, 'root after motion')
+    check_flags(body, 'child after motion')
+    root:remove_attachment(child)
+    body = nil
+    assert(root:get_attachment(child) == nil, 'child lookup survived removal')
+    body = assert(root:add_attachment(child, stalker), 'child name could not be reused')
+    check_flags(body, 'reused child')
+    remove_root()
+    assert(level.get_attachment(name) == nil, 'level lookup survived removal')
+    root = assert(level.add_visual_attachment(name, carrier), 'root name could not be reused')
+    check_flags(root, 'reused root')
+    assert(root:get_attachment(child) == nil, 'reused root inherited the old body')
+    remove_root()
+    assert(level.get_attachment(name) == nil, 'reused root survived removal')
+    return string.format('PASS %d %.6f', duration, drop)
+end
+
+local function step()
+    local now = time_global()
+    if not started then return start(now) end
+    assert(now >= started and now - started <= math.max(4000, duration + 1000),
+        'stock motion did not lower the head bone')
+    local drop = upright - head_height()
+    if now > started and drop >= 0.4 then return finish(drop) end
+end
+
+local function update()
+    if quitting then return end
+    if result then
+        if read(sidecar .. 'quit.txt', 34) == token .. '\n' then
+            quitting = true
+            write('quit-ack.txt', token .. '\n')
+            get_console():execute('quit')
+        end
+        return
+    end
+    if not db or not db.actor or not alife() or level.name() ~= 'l01_escape' then return end
+    if read('zonem/test.flag', 1) == nil then return end
+    if not token then
+        local request = read(sidecar .. 'request.txt', 34)
+        if not request or not request:match('^[0-9a-f]+\n$') or #request ~= 33 then return end
+        token = request:sub(1, -2)
+        name = 'zonem_visual_probe_' .. token
+    end
+    local ok, value = pcall(step)
+    if not ok then
+        pcall(remove_root)
+        value = 'FAIL ' .. tostring(value):gsub('[%c]', ' '):sub(1, 250)
+    end
+    if value then
+        write('result.txt', 'ZM_VISUAL_1 ' .. token .. '\n' .. value .. '\nEND\n')
+        result = true
+    end
+end
+
+function on_game_start()
+    RegisterScriptCallback('actor_on_update', update)
+end
