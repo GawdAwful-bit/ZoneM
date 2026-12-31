@@ -827,3 +827,21 @@ for (const assigned of ['l01_escape', 'l02_garbage']) {
     }
   });
 }
+
+test('a declined boot cannot start native dialogue or retain the worker lock',async t=>{
+  const {source,destination}=fixture(t);
+  const start=await mockWorker(t);
+  provisionWorker(source,destination);
+  let seen;
+  await assert.rejects(start(destination,{authorizeBoot({level,epoch}){
+    assert.equal(level,'l01_escape');
+    assert.match(epoch,/^[0-9]{29}$/);
+    seen=epoch;
+    return false;
+  }}),/not authorized/);
+  assert.ok(seen);
+  const worker=await start(destination,{authorizeBoot:({epoch})=>epoch!==seen});
+  const stopped=worker.stop();
+  worker.child.close(0);
+  await stopped;
+});

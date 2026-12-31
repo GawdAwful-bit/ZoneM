@@ -377,7 +377,7 @@ async function fingerprintGeneration(saves, level, stem, mode, current) {
   return next;
 }
 
-export async function startWorker(root, { level = 'l01_escape', persist = false, spawnPath, peerBones = false, peerVision = false, squadTracking = false } = {}) {
+export async function startWorker(root, { level = 'l01_escape', persist = false, spawnPath, peerBones = false, peerVision = false, squadTracking = false, authorizeBoot } = {}) {
   const location = startLocations.get(level);
   if (!location) throw Error('Unsupported worker level');
   if (typeof persist !== 'boolean') throw Error('Worker persist must be a boolean.');
@@ -456,6 +456,10 @@ export async function startWorker(root, { level = 'l01_escape', persist = false,
     const epoch = BigInt('0x' + randomBytes(12).toString('hex')).toString().padStart(29, '0');
     writeFileSync(join(dir, epochFile), epoch + '\n', {flag:'wx'});
     if (squadTracking) writeFileSync(join(dir, 'squad-epoch.txt'), epoch + '\n', {flag:'wx'});
+    // An opt-in controller can bind a checkpoint or a one-shot native action
+    // to this exact process namespace while the worker lock is held.
+    if (authorizeBoot!==undefined && authorizeBoot({level,epoch})!==true)
+      throw Error('Native worker boot was not authorized');
     writeFileSync(join(dir, zoneFile), level + '\n', { flag: 'wx' });
     if (peerBones) boot.args.unshift('-zonem_peer_bones');
     child = spawn(join(game, executable), boot.args, {

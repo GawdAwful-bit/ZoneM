@@ -4,10 +4,16 @@ import { randomUUID } from 'node:crypto';
 
 const task='task_fanat_training_1';
 const epoch=value=>typeof value==='string'&&/^[0-9]{29}$/.test(value);
-const valid=row=>row?.level==='l01_escape' && epoch(row.workerEpoch) &&
-  Number.isSafeInteger(row.seq) && row.seq>0 && row.native==='in_progress' && row.stage===0 &&
-  row.status==='selected' && row.started===true && row.artefact===false &&
-  row.returned===false && row.giverDied===false;
+function valid(row,mode) {
+  const state=row?.task;
+  return row?.version===1 && row.mode===mode && row.level==='l01_escape' && epoch(row.bootEpoch) &&
+    Number.isSafeInteger(row.sequence) && (mode==='accept' ? row.sequence>1 : row.sequence===1) &&
+    state?.id===task && state.active===true && state.present===true && state.luaPresent===true &&
+    state.native==='in_progress' && state.stage===0 && state.status==='selected' &&
+    state.info?.started===true && state.info.artefact===false && state.info.returned===false &&
+    state.info.giverDied===false && ['info','received','companion','task','ammo']
+      .every(key=>row.effects?.[key]===(mode==='accept'?1:0));
+}
 
 export function openTraining(db) {
   const world=db.prepare("SELECT value FROM world_meta WHERE key='world_id'").get()?.value;
@@ -39,12 +45,13 @@ export function openTraining(db) {
       if(reserve.run(worker,action,workerEpoch,characterId).changes===1)return action;
     },
     confirm(action,{accepted,restored,checkpoint}) {
-      if(typeof action!=='string'||!valid(accepted)||!valid(restored)||
-        accepted.workerEpoch===restored.workerEpoch || typeof checkpoint!=='string' ||
+      if(typeof action!=='string'||!valid(accepted,'accept')||!valid(restored,'restore')||
+        !/^[a-f0-9]{32}$/.test(accepted.run)||accepted.run!==restored.run||
+        accepted.bootEpoch===restored.bootEpoch || typeof checkpoint!=='string' ||
         !/^zonem_l01_escape_[a-f0-9]{32}$/.test(checkpoint))return false;
-      if(confirm.run(restored.workerEpoch,checkpoint,action,accepted.workerEpoch,checkpoint).changes===1)return true;
+      if(confirm.run(restored.bootEpoch,checkpoint,action,accepted.bootEpoch,checkpoint).changes===1)return true;
       const row=find.get(action);
-      return row?.source===accepted.workerEpoch && row.loaded===restored.workerEpoch && row.checkpoint===checkpoint;
+      return row?.source===accepted.bootEpoch && row.loaded===restored.bootEpoch && row.checkpoint===checkpoint;
     },
     snapshot(worldId,characterId) {
       if(worldId===world && typeof characterId==='string' && view.get(characterId))

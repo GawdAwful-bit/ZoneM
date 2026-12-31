@@ -1,0 +1,146 @@
+-- Disposable host probe. Only the production combat callback records hits.
+local tag, assigned, group, member, request, last_update, releasing
+local group_section, dog_section = 'simulation_dog', 'dog_weak'
+
+local function file(name)
+    return getFS():update_path('$app_data_root$', 'zonem/' .. name)
+end
+
+local function read(name, limit)
+    local f = io.open(file(name), 'rb')
+    if not f then return end
+    local raw = f:read(limit + 1)
+    f:close()
+    if raw and #raw <= limit then return raw end
+end
+
+local function report(state, actor, proxy)
+    local f = io.open(file('zone-combat-live-out.txt'), 'wb')
+    if not f then return end
+    f:write(string.format('zone-combat-live-v1 %s %d %s %s %s %d %d %d\nEND\n',
+        tag, request.seq, assigned, state, request.key, actor:id(), proxy or 0, member and member.id or 0))
+    f:close()
+end
+
+local function owned(sim, record)
+    local se = record and sim:object(record.id)
+    if se and se:name() == record.name and se:section_name() == record.section then return se end
+end
+
+local function track(se, section)
+    if se then return {id = se.id, name = se:name(), section = section} end
+end
+
+local function lookup_proxy(actor)
+    local data = read('target-status.txt', 4096) or ''
+    local listed
+    for key, id, ready, delta in data:gmatch('([a-f0-9]+) (%d+) (%a+) ([%d%.%-]+)[^\n]*\n') do
+        if key == request.key and tonumber(id) == request.proxy and ready == 'true' and tonumber(delta) and tonumber(delta) <= 0.65 then
+            listed = true
+        end
+    end
+    local frame = read('targets.txt', 4096)
+    if not listed or not frame or frame:sub(-5) ~= '\nEND\n' or
+        not frame:find('\n' .. request.key .. ' ', 1, true) or request.proxy == actor:id() then return end
+    local proxy = level.object_by_id(request.proxy)
+    if proxy and proxy:alive() and proxy:section() == 'sim_default_stalker_0' and not proxy:active_item() then return proxy end
+end
+
+local function nearby(centre, radius)
+    for n = 0, 11 do
+        local theta = n * math.pi / 6
+        local point = vector():set(centre.x + radius * math.cos(theta), centre.y, centre.z + radius * math.sin(theta))
+        local id = level.vertex_id(point)
+        if id and id >= 0 and id < 4294967295 then
+            local node = level.vertex_position(id)
+            if node and node:distance_to(point) < 2 and math.abs(node.y - centre.y) < 1.4 then return node, id end
+        end
+    end
+end
+
+local function spawn(sim, actor, proxy)
+    local centre = proxy:position()
+    if actor:position():distance_to(centre) > 35 then
+        local camera = nearby(centre, 16)
+        if not camera then return end
+        actor:set_actor_position(camera, false, false)
+    end
+    local point, lvid = nearby(centre, 5)
+    if not point then return end
+    local gvid = proxy:game_vertex_id()
+    local cross = io.open(file('level-graph.bin'), 'rb')
+    if cross then
+        local bytes = cross:seek('set', lvid * 2) and cross:read(2)
+        cross:close()
+        if not bytes or #bytes ~= 2 then return end
+        local low, high = bytes:byte(1, 2)
+        gvid = low + 256 * high
+    end
+    if not gvid or gvid < 0 or gvid >= 65535 then return end
+    local squad = assert(alife_create(group_section, point, lvid, gvid))
+    group = track(squad, group_section)
+    local id = assert(squad:add_squad_member(dog_section, point, lvid, gvid))
+    local se = assert(sim:object(id))
+    member = track(se, dog_section)
+    SIMBOARD:setup_squad_and_group(se)
+    sim:set_switch_offline(id, false)
+    sim:set_switch_online(id, true)
+end
+
+local function reject_enemy() return false end
+
+local function poll(actor, sim)
+    local raw = read('zone-combat-live-in.txt', 160) or ''
+    local nonce, seq, action, key, proxy = raw:match('^([a-f0-9]+) (%d+) (%a+) ([a-f0-9%-]+) (%d+)\n$')
+    seq, proxy = tonumber(seq), tonumber(proxy)
+    if nonce == tag and seq and seq >= 1 and seq < 100 and (not request or seq > request.seq) and
+        ((action == 'fight' and #key == 32 and not key:find('-', 1, true) and proxy > 0 and proxy < 65535) or
+        (action == 'clear' and key == '-' and proxy == 0)) then
+        request = {seq = seq, action = action, key = key, proxy = proxy}
+    end
+    if not request then return end
+    local dog = member and level.object_by_id(member.id)
+    if dog and (dog:name() ~= member.name or dog:section() ~= dog_section) then dog = nil end
+
+    if request.action == 'clear' then
+        if dog and dog:alive() then dog:set_enemy_callback(reject_enemy) end
+        local squad = owned(sim, group)
+        if squad and not releasing then
+            squad:remove_squad()
+            releasing = true
+        end
+        if not owned(sim, group) and not owned(sim, member) and not dog then report('cleared', actor) end
+        return
+    end
+
+    local target = lookup_proxy(actor)
+    if not target then
+        if dog and dog:alive() then dog:set_enemy_callback(reject_enemy) end
+        return
+    end
+    if not group then spawn(sim, actor, target); return end
+    if not dog or not dog:alive() or not owned(sim, member) then return end
+    local chosen, name = target:id(), target:name()
+    dog:set_enemy_callback(function(_, enemy)
+        return enemy and enemy:id() == chosen and enemy:name() == name
+    end)
+    report('ready', actor, chosen)
+end
+
+local function update()
+    local now = time_global()
+    if last_update and now >= last_update and now - last_update < 100 then return end
+    last_update = now
+    local actor, sim = db.actor, alife()
+    if not actor or not actor:alive() or not sim or level.name() ~= assigned then return end
+    if device and device().precache_frame > 0 then return end
+    if not pcall(poll, actor, sim) and request then report('error', actor) end
+end
+
+function on_game_start()
+    local arm = read('zone-combat-live-arm.txt', 64) or ''
+    tag, assigned = arm:match('^([a-f0-9]+) (l0[12]_[a-z]+)\n$')
+    if not tag or #tag ~= 32 or (assigned ~= 'l01_escape' and assigned ~= 'l02_garbage') or
+        read('worker-level.txt', 32) ~= assigned .. '\n' then return end
+    RegisterScriptCallback('actor_on_update', update)
+end

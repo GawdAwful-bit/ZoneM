@@ -123,6 +123,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [ ] Resolve inconsistent return fire across distant engagements and verify it repeatedly with real clients.
 - [x] [Measure 32 distinct native player targets](docs/target-capacity.md) in one Cordon worker with synthetic positions, explicit removal, timeout, frozen input and a clean save. The server default remains eight per level.
 - [x] Test [combat target handoff](docs/zone-combat.md) over TCP across Cordon and Garbage. The fixture uses simulated attacks and tests failed transfers, reconnects and a server restart.
+- [x] Build a [live Cordon and Garbage combat harness](docs/zone-combat-live.md) with disposable worker-only stock targets. Four offline tests passed. Native trials remain open.
 - [ ] Expand individual player targeting to the full host population. Verify independent targeting, return fire, mutant attacks and damage received by the correct player. Use Anomaly's shared mutant loot panel for both humans and mutants. Preserve tool requirements and item metadata.
 - [x] Preserve a native stalker corpse and its identity through a clean, full process restart using automatic [server world snapshots](docs/worker-saves.md). Reproduce with the [restart harness](harness/native-save.mjs).
 - [x] Drain temporary combat targets before a native save and restore the same corpse after a host restart. [Host save test](docs/targeting.md#shutdown-and-restoration)
@@ -211,6 +212,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Add a [read-only task probe](docs/progression.md) for Fanatic’s tutorial with Lua and log tests. Native validation remains open.
 - [x] Confirm the [Fanatic tutorial acceptance callbacks](docs/progression.md) in a real isolated Cordon worker with a separate observer for Lua status, native task state and story flags.
 - [x] Verify [owner-specific tutorial state](docs/progression.md#character-bound-acceptance-and-reconnect) across a server restart with SQLite and two TCP logins. Native save and client display remain separate checks.
+- [x] Build the [native checkpoint and character recovery runner](docs/progression-recovery.md) with separate worker epochs and side-effect counts. Live recovery verification is pending.
 - [ ] Synchronize world interactions, dialogue and baseline progression. Test conflicts and resynchronization after a client reload.
 
 ## 5. Persistence, operations and mod contracts · active
@@ -244,6 +246,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Exercise 32 loopback connections against live Cordon population snapshots. [Load harness and results](docs/population-load.md).
 - [x] Measure rendering of 47 moving peers and verify their removal in [one real Monolith client](docs/crowd.md).
 - [x] [Run two real Monolith clients alongside six simulated peers](docs/mixed-soak.md#live-two-client-results). Measure frame intervals and NPC holds, churn individual connections and recover the entire cohort from a shared outage.
+- [x] Run the [native resource preflight](docs/native-resources.md) on Windows against the running worker and separate system and test volumes.
 - [ ] Measure CPU, memory, bandwidth, tick latency and client frame time across spread-out and crowded populations with real world simulation enabled. Establish an initial supported population from measured budgets.
 - [x] Add a [bounded soak harness](docs/soak.md) for simulated movement, churn, stalled readers, mixed replication and telemetry.
 - [x] Complete a [two-hour local host run](docs/soak.md#two-hour-local-host-run) with 64 synthetic connections and one real simulation. Both hours finished with zero stream failures. Investigate 52 tick overruns.
