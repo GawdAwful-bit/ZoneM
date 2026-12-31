@@ -58,6 +58,14 @@ test('duel requires the requested native mode in the worker log',()=>{
   assert.equal(checkSchedule(active+peer,{peers:true}).matched,false);
   assert.equal(checkSchedule(active,{active:true}).matched,true);
   assert.equal(checkSchedule(peer).matched,false);
+  const sample = '* ZoneM worker: peer bones sample anchors=2 camera=15 added=41 duplicates=7';
+  assert.throws(()=>checkSchedule(peer,{bones:true}),/with --peers/);
+  assert.equal(checkSchedule(peer,{peers:true,bones:true}).matched,false);
+  assert.equal(checkSchedule(peer+sample,{peers:true}).matched,false);
+  assert.equal(checkSchedule(peer+sample.replace('added=41','added=0'),{peers:true,bones:true}).matched,false);
+  const result=checkSchedule(peer+sample,{peers:true,bones:true});
+  assert.equal(result.matched,true);
+  assert.deepEqual(result.boneSamples,[{anchors:2,camera:15,added:41,duplicates:7}]);
   assert.equal(checkSchedule('').matched,true);
 });
 

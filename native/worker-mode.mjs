@@ -8,6 +8,9 @@ export const enginePin = '5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12';
 
 const engine = 'src/xrEngine/';
 const patches = {
+  ['src/xrCore/xrParams.h']: [
+    ['\tcpu_affinity,\n};', '\tcpu_affinity,\n\tzonem_peer_bones,\n};'],
+  ],
   [`${engine}device.h`]: [
     ['extern ENGINE_API CRenderDevice Device;',
       'ENGINE_API bool IsZoneMWorkerMode();\nextern ENGINE_API CRenderDevice Device;'],
@@ -121,6 +124,77 @@ ENGINE_API CRenderDevice Device;`],
     ['\t\tu32 prev_mode = g_screenmode;\n\t\tCCC_Token::Execute(args);',
       '\t\tif (IsZoneMWorkerMode())\n\t\t\treturn;\n\t\tu32 prev_mode = g_screenmode;\n\t\tCCC_Token::Execute(args);'],
   ],
+  [`${engine}EngineThreading.cpp`]: [
+    ['#include "../../Include/xrRender/Kinematics.h"', `#include "../../Include/xrRender/Kinematics.h"
+#include <unordered_set>
+
+extern unsigned ZoneMCopyPeerBoneAnchors(const IGame_Level* level, Fvector* positions, unsigned capacity);`],
+    ['void XRay::Engine::CalculateBonesThread()', `namespace
+{
+void ZoneMCalculatePeerBones(const xr_vector<SpatialSnapshot>& camera, const Fvector* anchors, unsigned count)
+{
+    constexpr float radius = 100.f;
+    constexpr u32 renderableMask = STYPE_RENDERABLE | STYPE_RENDERABLESHADOW;
+    std::unordered_set<const IKinematics*> seen;
+    seen.reserve(camera.size());
+    for (const auto& snapshot : camera)
+        seen.insert(snapshot.pKin);
+
+    // Hold each native spatial reference only during this task. Resolve its
+    // visual at the point of use instead of caching peer visuals across frames.
+    xr_vector<ISpatialShared> candidates;
+    size_t added = 0, duplicates = 0;
+    for (unsigned i = 0; i < count; ++i)
+    {
+        g_SpatialSpace->q_sphere(candidates, ISpatial_DB::O_ORDERED, renderableMask, anchors[i], radius);
+        for (const auto& spatial : candidates)
+        {
+            if (!spatial || !(spatial->spatial.type & renderableMask) ||
+                (spatial->spatial.type & (STYPE_PARTICLE | STYPE_LIGHTSOURCE)) ||
+                !(anchors[i].distance_to_sqr(spatial->spatial.sphere.P) <= radius * radius))
+                continue;
+
+            auto* renderable = spatial->dcast_Renderable();
+            auto* visual = renderable ? renderable->renderable.visual : nullptr;
+            auto* bones = visual ? visual->dcast_PKinematics() : nullptr;
+            if (!bones)
+                continue;
+            if (!seen.insert(bones).second)
+            {
+                ++duplicates;
+                continue;
+            }
+            bones->CalculateBones(TRUE);
+            ++added;
+        }
+    }
+
+    static bool announced = false;
+    if (added && !announced)
+    {
+        Log("* ZoneM worker: peer bone pass participated");
+        announced = true;
+    }
+    static ULONGLONG lastSample = 0;
+    const ULONGLONG now = GetTickCount64();
+    if (!lastSample || now - lastSample >= 5000)
+    {
+        Msg("* ZoneM worker: peer bones sample anchors=%u camera=%zu added=%zu duplicates=%zu",
+            count, camera.size(), added, duplicates);
+        lastSample = now;
+    }
+}
+}
+
+void XRay::Engine::CalculateBonesThread()`],
+    ['    for (const auto& snapshot : spatialsSnapshot)\n        snapshot.pKin->CalculateBones(TRUE);', `    for (const auto& snapshot : spatialsSnapshot)
+        snapshot.pKin->CalculateBones(TRUE);
+
+    Fvector peerAnchors[8];
+    const unsigned peerCount = ZoneMCopyPeerBoneAnchors(g_pGameLevel, peerAnchors, 8);
+    if (peerCount)
+        ZoneMCalculatePeerBones(spatialsSnapshot, peerAnchors, peerCount);`],
+  ],
   ['src/xrGame/level_script.cpp']: [
     ["void CLevel::script_register(lua_State* L)", `extern bool ZoneMSchedulePeer(int, float, float, float);
 
@@ -200,6 +274,7 @@ struct ZoneMScheduleFrame
     Fvector positions[8];
     unsigned count = 0;
     ULONGLONG published = 0;
+    const IGame_Level* level = nullptr;
 };
 std::mutex zoneMScheduleLock;
 ZoneMScheduleFrame zoneMSchedule;
@@ -221,6 +296,7 @@ bool ZoneMSchedulePeer(int slot, float x, float y, float z)
             return false;
         }
         pending.published = GetTickCount64();
+        pending.level = g_pGameLevel;
         {
             std::lock_guard<std::mutex> guard(zoneMScheduleLock);
             zoneMSchedule = pending;
@@ -258,6 +334,20 @@ float ZoneMPeerDistanceSquared(const Fvector& point)
         if (d < best) best = d;
     }
     return best;
+}
+
+unsigned ZoneMCopyPeerBoneAnchors(const IGame_Level* level, Fvector* positions, unsigned capacity)
+{
+    if (!Core.ParamsData.test(ECoreParams::zonem_peer_bones) || !ZoneMPeerScheduleEnabled())
+        return 0;
+    std::lock_guard<std::mutex> guard(zoneMScheduleLock);
+    if (!level || zoneMSchedule.level != level || !zoneMSchedule.count ||
+        GetTickCount64() - zoneMSchedule.published > 1600)
+        return 0;
+    const unsigned count = capacity < zoneMSchedule.count ? capacity : zoneMSchedule.count;
+    for (unsigned i = 0; i < count; ++i)
+        positions[i] = zoneMSchedule.positions[i];
+    return count;
 }
 
 void CLevel::OnFrame()`],
