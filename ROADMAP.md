@@ -157,7 +157,8 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Recover two authenticated bridge clients after an abrupt dedicated server exit and verify persistent IDs and positions. [Supervisor integration](harness/supervised.mjs)
 - [x] Verify [supervised recovery with two live Monolith players](docs/game-supervised.md) following a forced dedicated process exit.
 - [x] Test a bounded shutdown grace only for a matching [completed save receipt](docs/worker-saves.md). Require clean exit and verified files before publishing a generation.
-- [ ] Test delegated OS accounts and recovery when the worker itself is lost.
+- [x] Verify [automatic recovery after native worker loss](docs/worker-crash.md#native-result) from the last scheduled snapshot, including the same tagged three-member squad.
+- [ ] Test delegated OS accounts.
 - [x] Add [versioned lifecycle events and private module settings](docs/modules.md) on main after 0.4. Verify a [separate example](examples/visits.mjs) upgrading from schema 1 to 2, stable character IDs, observer rollback and failure reports on a [dedicated server](test/dedicated.test.mjs). The signed 0.4 playtest remains unchanged.
 
 ## 6. Scale and release · active
