@@ -223,6 +223,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 
 - [x] Exercise 32 loopback connections against live Cordon population snapshots. [Load harness and results](docs/population-load.md).
 - [x] Measure rendering of 47 moving peers and verify their removal in [one real Monolith client](docs/crowd.md).
+- [x] [Run two real Monolith clients alongside six simulated peers](docs/mixed-soak.md#live-two-client-results). Measure frame intervals and NPC holds, churn individual connections and recover the entire cohort from a shared outage.
 - [ ] Measure CPU, memory, bandwidth, tick latency and client frame time across spread-out and crowded populations with real world simulation enabled. Establish an initial supported population from measured budgets.
 - [x] Add a [bounded soak harness](docs/soak.md) for simulated movement, churn, stalled readers, mixed replication and telemetry.
 - [x] Complete a [two-hour local host run](docs/soak.md#two-hour-local-host-run) with 64 synthetic connections and one real simulation. Both hours finished with zero stream failures. Investigate 52 tick overruns.

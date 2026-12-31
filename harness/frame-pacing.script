@@ -1,0 +1,48 @@
+-- Disposable client probe. Observe the real animation root after the frame
+-- callback. Incoming target coordinates are copied only at scene delivery.
+local tracked, buffer, count, installed = {}, {}, 0, false
+local function output()
+    return getFS():update_path('$app_data_root$', 'zonem/pacing.txt')
+end
+
+function on_game_start()
+    if installed then return end
+    local flag=io.open(getFS():update_path('$app_data_root$', 'zonem/pacing.flag'), 'rb')
+    if not flag then return end
+    flag:close()
+    installed=true
+    local accept, render=zonem_render.accept_population, zonem_render.frame
+    function zonem_render.accept_population(rows, now)
+        accept(rows,now)
+        local fresh={}
+        for _,p in ipairs(rows) do
+            if p.hp>0 then
+                local prev=tracked[p.id]
+                local changed=prev and (p.x~=prev.x or p.z~=prev.z)
+                fresh[p.id]={x=p.x,z=p.z,kind=p.kind,moved=changed and now or prev and prev.moved}
+            end
+        end
+        tracked=fresh
+    end
+    function zonem_render.frame(now)
+        render(now)
+        count=count+1
+        buffer[#buffer+1]='f '..now
+        for id,t in pairs(tracked) do
+            if t.moved and now>=t.moved and now-t.moved<=1200 then
+                local o=level.get_attachment('zonem_population_'..id)
+                local body=o and o:get_attachment('body')
+                if body and o:get_visible() and body:get_visible() then
+                    body:force_update_xform(false)
+                    local p=body:get_transform().c
+                    buffer[#buffer+1]=string.format('%s %s %.6f %.6f %.6f %.6f', id,t.kind,t.x,t.z,p.x,p.z)
+                end
+            end
+        end
+        if count%60==0 then
+            local file=io.open(output(),'ab')
+            if file then file:write(table.concat(buffer,'\n'),'\n'); file:close() end
+            buffer={}
+        end
+    end
+end

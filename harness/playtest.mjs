@@ -34,6 +34,9 @@ const { values } = parseArgs({
     stash: {type:'boolean',default:false},
     gear: {type:'boolean',default:false},
     rejoin: {type:'boolean',default:false},
+    mixed: {type:'string'},
+    'mixed-seconds': {type:'string'},
+    pacing: {type:'boolean',default:false},
     compact: {type:'boolean',default:false},
     lag: {type:'boolean',default:false},
     held: {type:'boolean',default:false},
@@ -90,12 +93,21 @@ if(values.death)values.combat=true;
 if(values.retaliate)values.ballistic=true;
 if(values.contest&&(values.rejoin||values.reactions||values.incoming||values.mutant))throw Error('Use contest with a human victim and two looters');
 if(values.rejoin||values.contest) values.combat=true;
+if(values.pacing && (!values.native || values.internet || values.garbage || values.gear || values.rejoin)) throw Error('Use --pacing in a disposable private native Cordon game without a cold client restart');
 if(values.compact && (!values.lag || !values.native)) throw Error('Use --compact with --native --lag');
 if(values.lag && (values.internet||values.garbage)) throw Error('Use --lag with the private Cordon fixture');
 if(values.ballistic) values.incoming=true;
 if(values.incoming && !values.mutant) values.bandit=true;
 if (values.mutant || values.bandit || values.reactions) values.combat = true;
 if (values.combat && (!values.worker || !values.native)) throw Error('Combat requires --worker and --native');
+const mixedSeconds=Number(values['mixed-seconds']??60);
+if(values.mixed!==undefined || values['mixed-seconds']!==undefined) {
+  if (!values.mixed || !values.native || !values.lag || values.internet || values.garbage || values.dual ||
+      values.gear || values.rejoin || values.duplicate || values.combat || values.stash ||
+      !Number.isInteger(mixedSeconds) || mixedSeconds<30 || mixedSeconds>28800)
+    throw Error('Use --mixed 8..32 with --native --lag in private Cordon and --mixed-seconds 30..28800');
+}
+const mixed=values.mixed && (await import('./mixed-soak.mjs')).planMixedSoak(Number(values.mixed));
 const started = Date.now();
 const report = resolve('artifacts', 'playtest-' + started);
 const root = join(report, 'private-server');
@@ -149,7 +161,7 @@ await new Promise((resolve) => probe.close(resolve));
 const { local } = provision(root, {
   name: 'ZoneM TLS test',
   host: '127.0.0.1',
-  players: 'alpha,bravo',
+  players: mixed?.players??'alpha,bravo',
   port: String(port),
   bind: '127.0.0.1',
 });
@@ -182,7 +194,7 @@ const { signal } = control;
 const cancel = () => control.abort(Error('Test interrupted'));
 process.on('SIGINT', cancel);
 process.on('SIGTERM', cancel);
-const deadline = setTimeout(() => control.abort(Error('Playtest timed out')), values.gear ? 610000 : values.rejoin || values.simultaneous ? 450000 : 300000);
+const deadline = setTimeout(() => control.abort(Error('Playtest timed out')), mixed ? mixedSeconds*1000+420000 : values.gear ? 610000 : values.rejoin || values.simultaneous ? 450000 : 300000);
 const checks = [];
 const sample = () =>
   clients.map(({ id, pid, actor, render, welcomes, gaits, native, scene, replica }) => ({
@@ -351,7 +363,7 @@ try {
   if (values.lag) {
     const {startNetworkProxy}=await import('./network-proxy.mjs');
     result.relay={latencyMs:60,bytesPerSecond:128*1024};
-    relay=await startNetworkProxy({targetPort:port,...result.relay});
+    relay=await startNetworkProxy({targetPort:port,...result.relay,maxConnections:mixed?.totalPlayers});
     if(values.compact) {
       const {watchCompact}=await import('./compact-watch.mjs');
       compactWatch=watchCompact(relay.port,clients.map(c=>c.id));
@@ -430,6 +442,11 @@ try {
     }
     mkdirSync(c.dir, { recursive: true });
     c.owned = true;
+    if(values.pacing) {
+      const {stagePacing}=await import('./frame-pacing.mjs');
+      c.stopPacing=stagePacing(join(c.path,'Game'));
+      writeFileSync(join(c.dir,'pacing.flag'),'',{flag:'wx'});
+    }
     c.launch=()=>c.controller
       .play(file, {
         profileDir: c.profileDir,
@@ -661,6 +678,20 @@ try {
         a.welcome.characterId !== b.welcome.characterId &&
         a.welcome.worldId === b.welcome.worldId,
     );
+    if(values.pacing) {
+      for (const c of clients) {
+        const path=join(c.dir,'pacing.txt');
+        c.startBytes=existsSync(path)?statSync(path).size:0;
+      }
+    }
+    if(mixed) {
+      const {runMixedSoak}=await import('./mixed-soak.mjs');
+      result.mixed=await runMixedSoak({plan:mixed,relay,server:host.server,localInvites:local,humans:clients,
+        output:join(report,'mixed-soak.ndjson'),disposable:true,signal,durationMs:mixedSeconds*1000});
+      await check('both native clients see only each other after synthetic clients leave',()=>
+        host.server.stats().online===2 && both() && clients.every(c=>c.render?.objects.length===1));
+    }
+    if(values.pacing && !mixed) await sleep(20000);
     await sleep(1500);
     await issue(b, 'probe');
     await sleep(500);
@@ -1284,6 +1315,20 @@ try {
     result.stash=await runStashProbe(a.dir,{signal:control.signal});
     await check('native stash placement and bandage round trip',()=>!!result.stash);
   }
+  if(values.pacing) {
+    const {pacingReport,afterStartup}=await import('./frame-pacing.mjs');
+    result.pacing={};
+    for(const c of clients) {
+      const path=join(c.dir,'pacing.txt');
+      const data=readFileSync(path,'utf8');
+      writeFileSync(join(report,c.id+'-pacing.txt'),data,{flag:'wx'});
+      const stats=result.pacing[c.id]=pacingReport(afterStartup(data,c.startBytes));
+      stats.includingStartupMaxMs=pacingReport(data).frameMaxMs;
+      console.log('NPC pacing',c.id,JSON.stringify(stats));
+      await check(c.id+' measured real moving host attachments across consecutive poses',
+        ()=>stats.frames>=100 && stats.segments>=8 && stats.movingMs>=1500);
+    }
+  }
   if(compactWatch) {
     const {verifiedCompact}=await import('./compact-watch.mjs');
     await check('both clients receive compact NPC poses and fresh baselines across reconnects',
@@ -1340,7 +1385,9 @@ try {
     if (c.file) c.cli('remove', c.file);
     if (c.shot) copyFileSync(join(c.shots, c.shot), join(report, (c.label ?? c.id) + '.jpg'));
     if (c.owned) {
+      c.stopPacing?.();
       for (const name of [
+        'pacing.flag','pacing.txt',
         'actor.txt',
         'sync-status.txt',
         'world.txt',
