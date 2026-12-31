@@ -19,6 +19,7 @@ import {
 import net from 'node:net';
 import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { stageNpcReactionLive, armNpcReactionLive, verifyNpcReactionLive } from './npc-reaction-live.mjs';
 import { recoveredFromHit } from './reaction.mjs';
 import { matches, readRender } from './pair.mjs';
 import { parseArgs } from 'node:util';
@@ -49,6 +50,7 @@ const { values } = parseArgs({
     dual: {type:'boolean',default:false},
     ballistic: {type:'boolean',default:false},
     incoming: {type:'boolean',default:false},
+    joints: {type:'boolean',default:false},
     reactions: {type:'boolean',default:false},
     contest: {type:'boolean',default:false},
     death: {type:'boolean',default:false},
@@ -109,6 +111,9 @@ if(values.stash && (!values.native || values.garbage || values.internet))
   throw Error('Use --stash with a disposable private Cordon game');
 if(values.gear && (!values.native || !values.worker || values.garbage || values.internet))
   throw Error('Use --gear with --native and --worker in private Cordon');
+if (values.joints && (values.internet || values.rejoin || values.incoming || values.dual || values.garbage ||
+    values.mixed || Boolean(values.reactions) === Boolean(values.death)))
+  throw Error('Use --joints with either --reactions or --death on two private disposable Cordon clients');
 if(values.death)values.combat=true;
 if(values.retaliate)values.ballistic=true;
 if(values.contest&&(values.rejoin||values.reactions||values.incoming||values.mutant))throw Error('Use contest with a human victim and two looters');
@@ -256,6 +261,8 @@ async function issue(c, cmd) {
   await check(c.id + ' ' + cmd, () => c.actor.command === seq);
 }
 const [a, b] = clients;
+let trackedNpc;
+const hostFrames = [];
 const both = () => matches(a, b) && matches(b, a);
 const result = { ok: false, checks, stats: [] };
 let compactWatch;
@@ -508,6 +515,8 @@ try {
       const {stageDisposableStashProjection}=await import('./stash-projection.mjs');
       c.removeProjection=stageDisposableStashProjection(join(c.path,'Game'),{disposable:true});
     }
+    if (values.joints)
+      c.removeJoints = stageNpcReactionLive(join(c.path,'Game'), {disposable:true});
     if(values.loadout) {
       const {stageLoadoutLive}=await import('./loadout-live.mjs');
       c.removeLoadout=stageLoadoutLive(join(c.path,'Game'),{disposable:true});
@@ -549,6 +558,8 @@ try {
           }
           if (m.type === 'scene') {
             c.scene = m;
+            if (trackedNpc && c === a)
+              hostFrames.push(m.rows.filter(row => row.id === trackedNpc));
             if(m.strikes?.length) c.strike=m.strikes.at(-1);
             if(c.hits)for(const hit of m.strikes??[]) c.hits.set(hit.seq,hit);
           }
@@ -1236,6 +1247,27 @@ try {
       if (!victim) throw Error('No suitable native stalker of requested faction');
       if (!values.mutant) await stage(victim, victim.section);
       result.combat = { target: victim.id, section: victim.section, shots: [] };
+      if (values.joints) {
+        for (const c of clients) c.joints = armNpcReactionLive(c.dir, {disposable:true,ids:[victim.id]});
+        trackedNpc = victim.id;
+        await check('both native joint probes see the selected living target', () =>
+          hostFrames.at(-1)?.[0]?.hp > 0 && clients.every(c =>
+            c.joints.read().frames.at(-1)?.rows.some(row => row.id === trackedNpc && row.hp > 0)), 8000);
+      }
+      async function verifyJoints(event) {
+        if (!values.joints) return;
+        await check('both clients match native ' + event + ' and local skeleton motion', () => {
+          const snapshots = clients.map(c => c.joints.read());
+          const measurement = verifyNpcReactionLive({hostFrames, clients:snapshots,
+            expected:[{id:trackedNpc,kind:victim.kind,event}]});
+          result.combat.joints = measurement;
+          // A roll alone does not establish articulated skeletal animation.
+          return measurement.pass && measurement.events[0].observed.every(sample =>
+            sample.activeSamples >= 2 && sample.activeJointMeters > 0.012);
+        }, 4200);
+        trackedNpc = undefined;
+        for (const c of clients) c.joints.close();
+      }
       if(values.incoming){
         writeFileSync(join(a.dir,'aim.txt'),victim.id);
         await sleep(1200);
@@ -1314,6 +1346,7 @@ try {
           result.combat.reaction=impacts;
           return true;
         },3000);
+        await verifyJoints('hit');
       } else {
       await check(
         'server corpse and two matching rendered corpses',
@@ -1325,6 +1358,7 @@ try {
         result.death=reactions;
         return reactions.every(r=>r?.phase==='dead' && r.clip.includes('death') && r.length>0 && r.samples>=2 && r.peak>0.02);
       },4400);
+      await verifyJoints('death');
       if(!values.death || values.contest || values.rejoin){
       const body = at(a, victim.id);
       const searchers=values.contest?clients:[a];
@@ -1517,7 +1551,7 @@ try {
   control.abort();
   await relay?.close();
   await Promise.allSettled(clients.map((c) => c.task));
-  for(const c of clients){ c.removeStash?.(); c.removeProjection?.(); c.removeLoadout?.(); }
+  for(const c of clients){ c.joints?.close(); c.removeJoints?.(); c.removeStash?.(); c.removeProjection?.(); c.removeLoadout?.(); }
   await stop();
   if(values.clearance){
     const log=readFileSync(join(root,'logs/server.log'),'utf8');
@@ -1586,9 +1620,10 @@ try {
       }
       const { rmdirSync } = await import('node:fs');
       for (const file of readdirSync(c.dir)) {
-        if(stashPair && /^stash-projection-[a-f0-9]{32}\.(check|report)$/.test(name)){
-          copyFileSync(join(c.dir,name),join(report,c.id+'-'+name));
-          unlinkSync(join(c.dir,name));
+        if((stashPair && /^stash-projection-[a-f0-9]{32}\.(check|report)$/.test(file)) ||
+            (values.joints && /^npc-reaction-live-[a-f0-9]{32}\.txt$/.test(file))){
+          copyFileSync(join(c.dir,file),join(report,c.id+'-'+file));
+          unlinkSync(join(c.dir,file));
         }
         if(values.stash && /^stash-probe-[0-9a-f-]{36}\.txt$/.test(file)){
           copyFileSync(join(c.dir,file),join(report,file));
