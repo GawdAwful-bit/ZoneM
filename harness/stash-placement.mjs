@@ -71,6 +71,7 @@ export function openStashPlacement(db, {
       const stashes = openStashWorld(connection,{ ...policy,canSpend: custody.canSpend });
       return {
         read: stashes.read,
+        nearby: stashes.nearby,
         recover: stashes.recover,
         place(handle,input) {
           if (!custody.permitRequest(policy.liveSession(handle),input)) return Promise.reject(unavailable());

@@ -37,11 +37,11 @@ For `placement`, `reachable` and `canSpend`, `live` contains `{ active, id, char
 
 ## Frames and recovery
 
-Add `stash: { request, backpackId, revision }` to a normal scene frame. The optional route accepts only those fields. `request` is a stable idempotency key, `backpackId` identifies an existing ledger lot, and `revision` is its observed revision.
+Add `stash: { request, backpackId, revision }` to a normal scene frame for placement. `request` is a stable idempotency key, `backpackId` identifies an existing ledger lot, and `revision` is its observed revision. The route also accepts separate authenticated discovery and read intents. [Stock stash reads](stash-view.md)
 
 The normal scene response is sent first. A successful asynchronous `stash-result` echoes the request and carries the canonical container identity and position. It does not carry the worker's native ID, graph vertices, checkpoint stem or local inventory. A failed placement uses `ok: false` and a bounded error code. An invalid base scene, suspended session or account outside the allowlist receives no stash response.
 
-The placement handle belongs to the active socket and level visit. Leaving a map invalidates the handle even if the same player comes back before the worker reply. Disconnect and downed state also block authorization and delivery. Retry uncertain outcomes with the original request, lot and revision under the current admitted session. The authority can replay a committed placement and continue a paid pending placement without a second spend. The TCP route carries placement only. Client serialization, exclusive custody reconciliation on real clients, and stash projection/content operations remain open. [Client adapter](stash-client.md)
+The stash handle belongs to the active socket and level visit. Leaving a map invalidates the handle even if the same player comes back before the worker reply. Disconnect and downed state also block authorization and delivery. Retry uncertain placement outcomes with the original request, lot and revision under the current admitted session. The authority can replay a committed placement and continue a paid pending placement without a second spend. The read adapter uses the same handle to recheck reach before returning current worker contents. The player-owned native custody provider and stock menu connection remain open. [Client adapter](stash-client.md) · [Stock stash reads](stash-view.md)
 
 ## Reference comparison and evidence
 

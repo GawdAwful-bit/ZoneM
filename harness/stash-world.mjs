@@ -3,6 +3,7 @@ import { lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'n
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { openContainers } from '../src/containers.mjs';
+import { stashDiscoveryLimit } from '../src/stash-scene.mjs';
 import { validPosition } from '../src/world.mjs';
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -194,6 +195,8 @@ export function openStashWorld(db, {
       checkpoint TEXT,
       UNIQUE (character_id, request)
     ) STRICT;
+    CREATE INDEX IF NOT EXISTS test_native_stashes_nearby ON test_native_stashes(level,x)
+      WHERE checkpoint IS NOT NULL;
   `);
   const byRequest = db.prepare('SELECT * FROM test_native_stashes WHERE character_id=? AND request=?');
   const byId = db.prepare('SELECT * FROM test_native_stashes WHERE id=?');
@@ -211,6 +214,15 @@ export function openStashWorld(db, {
         && endpoint.level === context.level && endpoint.containerId === context.containerId;
     },
   });
+  const near = db.prepare(`SELECT s.id,s.level,s.x,s.y,s.z,c.revision,
+      (s.x - $x) * (s.x - $x) + (s.y - $y) * (s.y - $y) + (s.z - $z) * (s.z - $z) AS d2
+    FROM test_native_stashes s JOIN inventory_containers c
+      ON c.world_id=$worldId AND c.level=s.level AND c.container_id=s.id
+    WHERE s.checkpoint IS NOT NULL AND s.level=$level
+      AND s.x BETWEEN $x-$reach AND $x+$reach
+      AND s.y BETWEEN $y-$reach AND $y+$reach
+      AND s.z BETWEEN $z-$reach AND $z+$reach AND d2 <= $reach*$reach
+    ORDER BY d2,s.id LIMIT $limit`);
 
   function session(handle) {
     const live = liveSession(handle);
@@ -317,6 +329,22 @@ export function openStashWorld(db, {
       checkpoint:row.checkpoint, items:approvedInventory(native,ledger)};
   }
 
+  function nearby(handle) {
+    const live = session(handle);
+    const {level,x,y,z} = live.pose;
+    // Discovery only identifies previously checkpointed anchors. Opening a
+    // discovered stash separately verifies the current worker and contents.
+    const rows = near.all({$worldId:worldId,$level:level,$x:x,$y:y,$z:z,$reach:maxReach,$limit:stashDiscoveryLimit*3});
+    const found = [];
+    for (const row of rows) {
+      const position = anchorOf(row);
+      if (reachable(live,position,'list') !== true) continue;
+      found.push({container:{...ref(row),revision:row.revision},position});
+      if (found.length === stashDiscoveryLimit) break;
+    }
+    return found;
+  }
+
   async function place(handle,input) {
     validateRequest(input);
     // Snapshot the request and the authenticated character before asynchronous checks.
@@ -366,7 +394,7 @@ export function openStashWorld(db, {
     await materialize(row);
   }
 
-  return {place,read,recover};
+  return {place,read,nearby,recover};
 }
 
 // An optional private route. The caller supplies the handle from the already

@@ -44,7 +44,7 @@ The optional scene field is `stash: { request, backpackId, revision }`. `backpac
 
 Use one outstanding placement request per character. Exact in-flight retries on the same socket coalesce, and conflicting inputs under the same request ID receive `STASH_REQUEST_CONFLICT`. Other work for that character and work beyond the eight-operation adapter limit receive `STASH_BUSY`. The server still owns its scene rate limit. If a reply is lost or a busy response arrives, retry with the original ID, lot and revision after a delay. Do not resubmit on every actor update after the operation has completed. On shutdown, stop admissions and `await stashScene.close()` before closing the worker channel and world database. In-flight authority calls may finish and their replies are suppressed.
 
-The standalone fixture retains `stashTestCommand` with `{ type: "stash-test-place", request, backpackId, revision }` and `{ type: "stash-test-list", containerId }`. Listing still uses that trusted harness route and checks the second player's reach. The scene adapter only carries placement. Client mailbox serialization, response handling, named-stash UI integration, projection, deposits, and withdrawals remain separate work.
+The standalone fixture retains `stashTestCommand` with `{ type: "stash-test-place", request, backpackId, revision }` and `{ type: "stash-test-list", containerId }`. The paired scene path also supports discovery and verified reads for a second admitted player within reach. Stock menu integration, deposits, and withdrawals remain separate work. [Stock stash reads](stash-view.md)
 
 ### Reference decisions
 
