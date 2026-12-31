@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
-  existsSync,
+  existsSync,rmSync,
   readFileSync,
   writeFileSync,
   readdirSync,
@@ -30,6 +30,7 @@ const { values } = parseArgs({
     internet: { type: 'boolean', default: false },
     mutant: { type: 'boolean', default: false },
     bandit: {type:'boolean',default:false},
+    checkpoint: {type:'boolean',default:false},
     lag: {type:'boolean',default:false},
     held: {type:'boolean',default:false},
     ballistic: {type:'boolean',default:false},
@@ -48,6 +49,7 @@ if (!values.alpha || !values.bravo || !values.server)
 if (values.returning && !values.garbage) throw Error('Use --returning with --garbage');
 if (values.garbage && (!values.worker || values.combat || values.mutant || values.internet))
   throw Error('Use --garbage with --worker and private test identities');
+if(values.checkpoint) values.combat=true;
 if(values.lag && (values.internet||values.garbage)) throw Error('Use --lag with the private Cordon fixture');
 if(values.ballistic) values.incoming=true;
 if(values.incoming && !values.mutant) values.bandit=true;
@@ -108,6 +110,10 @@ const { local } = provision(root, {
   port: String(port),
   bind: '127.0.0.1',
 });
+if(values.checkpoint){
+  const cfg=join(root,'server.cfg');
+  writeFileSync(cfg,readFileSync(cfg,'utf8').replace('nativeCheckpoints=false','nativeCheckpoints=true'));
+}
 if (values.geometry) {
   const cfg = join(root, 'server.cfg');
   const path = realpathSync(values.geometry);
@@ -134,7 +140,7 @@ const { signal } = control;
 const cancel = () => control.abort(Error('Test interrupted'));
 process.on('SIGINT', cancel);
 process.on('SIGTERM', cancel);
-const deadline = setTimeout(() => control.abort(Error('Playtest timed out')), 300000);
+const deadline = setTimeout(() => control.abort(Error('Playtest timed out')), values.checkpoint?450000:300000);
 const checks = [];
 const sample = () =>
   clients.map(({ id, pid, actor, render, welcomes, gaits, native, scene, replica }) => ({
@@ -336,7 +342,7 @@ try {
     }
     mkdirSync(c.dir, { recursive: true });
     c.owned = true;
-    c.task = c.controller
+    c.launch=()=>c.controller
       .play(file, {
         profileDir: c.profileDir,
         catalogRoot: c.catalogRoot,
@@ -347,6 +353,8 @@ try {
           writeFileSync(join(dir, 'test.flag'), '', { flag: 'wx' });
         },
         onEvent(m) {
+          if(m.type==='checkpoint') c.saved=m;
+          if(m.type==='checkpoint-error') control.abort(Error(m.message));
           if (m.type === 'welcome') {
             c.welcomes++;
             if (!c.firstWelcome) c.firstWelcome = m;
@@ -387,6 +395,7 @@ try {
         if (!c.quitting) control.abort(Error('Unexpected game exit'));
       })
       .catch((err) => control.abort(err));
+    c.task=c.launch();
   }
   if (values.returning) {
     await check(
@@ -756,7 +765,7 @@ try {
         )[0];
       if (!mutant && !values.bandit) throw Error('No suitable native mutant in this run');
       if (!values.bandit) await stage(mutant, mutant.section);
-      const victim = values.bandit ? bodies().find(n=>n.hp>0.9 && n.section.includes('bandit')) : values.mutant
+      const victim = values.bandit ? bodies().sort((a,b)=>Math.hypot(a.x-109,a.z+40)-Math.hypot(b.x-109,b.z+40)).find(n=>n.hp>0.9 && n.section.includes('bandit')) : values.mutant
         ? mutant
         : bodies()
             .sort((a, b) => Math.abs(a.x + 227.5) - Math.abs(b.x + 227.5))
@@ -769,10 +778,11 @@ try {
       if(values.incoming){
         writeFileSync(join(a.dir,'aim.txt'),victim.id);
         await sleep(1200);
-        if (!a.strike && at(a,victim.id)?.hp>0) {
+        for(let attempt=0;attempt<4 && !a.strike && at(a,victim.id)?.hp>0.9;attempt++){
           await issue(a,'aimnpc');
-          await sleep(150);
+          await sleep(100);
           await issue(a,'testweapon');
+          await sleep(1400);
         }
         await check('host AI hits the exposed player and native health drops',()=>{
           if(b.strike) throw Error('Unexpected hit to distant player');
@@ -879,6 +889,30 @@ try {
     if (values.combat)
       await check('both clients follow a moving host creature over two metres', () => !!result.motion);
   }
+  if(values.checkpoint){
+    const {section,after}=result.combat.loot;
+    const generation=a.saved;
+    writeFileSync(join(a.dir,'checkpoint-test.txt'),'save');
+    await check('native inventory checkpoint committed',()=>a.saved && a.saved!==generation,35000);
+    const before=a.welcomes;
+    a.quitting=true;
+    await issue(a,'quit');
+    await check('original Anomaly process exits before native reload',()=>a.exited);
+    await a.task;
+    await check('surviving player removes the old identity',()=>b.actor.peers===0 && !b.render.objects.length);
+    rmSync(join(a.dir,'test.flag'),{force:true});
+    rmSync(join(a.dir,'stock-count.txt'),{force:true});
+    writeFileSync(join(a.dir,'probe-stock.txt'),section);
+    a.actor=a.render=a.scene=a.native=undefined;
+    a.quitting=a.exited=false;
+    a.task=a.launch();
+    await check('new process restores the same character and native loot without another grant',()=>{
+      const file=join(a.dir,'stock-count.txt');
+      return a.welcomes>before && a.welcome.characterId===a.firstWelcome.characterId &&
+        a.scene && !a.scene.rewards?.length && a.actor && both() && existsSync(file) &&
+        readFileSync(file,'utf8')===section+' '+after;
+    },130000);
+  }
   for (const c of [b, a]) {
     c.quitting = true;
     await issue(c, 'quit');
@@ -923,6 +957,7 @@ try {
         'test.flag',
         'rendered.txt',
         'held.txt',
+        'checkpoint-test.txt','checkpoint-status.txt','probe-stock.txt','stock-count.txt',
         'scene.txt',
         'scene.txt.tmp',
         'native.txt',

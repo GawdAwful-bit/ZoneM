@@ -25,9 +25,17 @@ Edit **Player** and select **Save** to set the display name used on Internet and
 
 ## Joining a session
 
-Select **Join server**. Enter the server password in the masked prompt if asked. ZoneM checks the executable, overlay, libraries and stock archives. Allow several minutes for the first full scan on a slower disk. The launcher reuses stored hashes for large archives while their file identity, size and timestamps match. Missing files or incompatible content stop startup. ZoneM then opens Anomaly DX11. Your first character starts in Rookie Village, and a returning character resumes at the saved position by default. Stay in Cordon. Each client runs its own world and keeps its saves locally.
+Select **Join server**. Enter the server password in the masked prompt if asked. ZoneM checks the executable, overlay, libraries and stock archives. Allow several minutes for the first full scan on a slower disk. The launcher reuses stored hashes for large archives while their file identity, size and timestamps match. Missing files or incompatible content stop startup. ZoneM then opens Anomaly DX11. A fresh character starts in Rookie Village. A persistent server can separately restore your server-side position. Each client keeps its native saves locally.
 
 The launcher uses `Game/appdata/zonem-user.ltx` and redirects saves to `Game/appdata/zonem_saves`. It temporarily stages quick-start settings in `gamedata/configs/axr_options.ltx` and restores the original on exit. If interrupted with an existing settings file, restore the adjacent `.zonem-backup` before retrying.
+
+### Optional native checkpoint resume
+
+On a server that enables native checkpoints, the launcher can resume an existing local Anomaly save. It checks the active slot for your authenticated profile, the same server endpoint and pinned TLS certificate, and the same world, character and level. It verifies the native save and any associated script state against the local checkpoint metadata before loading. If there is no matching verified checkpoint, the launcher starts a fresh local character. The server still controls the position used when you join.
+
+First-time characters can begin recording checkpoints after the server confirms opt-in on welcome. A subsequent authenticated check can authorize loading one. If the server fails to confirm the character and level after a native load, the launcher ends the session. Servers without this feature use the usual fresh local startup.
+
+Checkpoints are stored in two slots under `Game/appdata/zonem_saves`, with names such as `zonem_player_<world-id>_<character-id>_0.scop`. Each slot has a JSON companion and may have matching `.scoc` script state. The character's JSON pointer selects the active slot. Keep these files together and leave the slot names intact. Changing the invite credential, server endpoint, or pinned certificate changes the save scope.
 
 ## Updates
 
@@ -48,3 +56,7 @@ Build with Windows x64, .NET 8 SDK, PowerShell 7, Node.js 24 with its matching d
 The build creates `artifacts/ZoneM-launcher-win-x64.zip` with the versioned payload inside. The ZIP excludes the game, invites and backups. Use a clean build directory for distribution. The 7-Zip components come with their license. [7-Zip source code](https://www.7-zip.org/download.html)
 
 For unattended inspection, `ZoneM.exe --preview C:/temp/launcher.png` renders the current browser after refresh and exits. See [paired game tests](pair-setup.md) for real-client checks.
+
+Set `nativeCheckpoints=true` with `persistCharacters=true` in server.cfg to opt in. Checkpoints are local and periodic. Progress since the last completed native save can be lost. The bridge requests a save after a minute, waits for a validated stable file pair, then publishes the inactive slot and a new pointer. It holds off while downed, transferring or processing deliveries. These saves preserve the game's own backpack and equipment. They do not verify the gear against a server catalogue or move inventory to another PC.
+
+The Windows `--checkpoint` paired test killed a native stalker, moved two 12-gauge buckshot rounds to one client, confirmed one ownership record, saved, closed that Anomaly process and rejoined from a verified local save. The surviving peer discarded the old actor. The returning client read back both rounds from the game with an empty server delivery queue.

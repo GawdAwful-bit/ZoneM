@@ -1,4 +1,10 @@
 import {
+  constants,
+  closeSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
   readdirSync,
   readFileSync,
   writeFileSync,
@@ -6,7 +12,9 @@ import {
   existsSync,
   unlinkSync,
   renameSync,
+  realpathSync,
 } from 'node:fs';
+import { lstat, open } from 'node:fs/promises';
 import { join, dirname, resolve } from 'node:path';
 import { createHash, randomUUID, X509Certificate } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -21,8 +29,14 @@ const invites = join(home, 'Servers');
 const payload = join(home, 'payload');
 const executable = join(game, 'bin', 'AnomalyDX11.exe');
 const scripts = ['client/gamedata/scripts/zonem.script', 'client/gamedata/scripts/zonem_render.script'];
+const maxNativeSaveBytes = 512 * 1024 * 1024;
+const maxResumeMetadataBytes = 4096;
+const resumeLevels = new Set(['l01_escape', 'l02_garbage']);
+const nativeLoadPlans = new WeakMap();
+const readOnly = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
 export const payloadFiles = [
   'client/bridge.mjs',
+  'client/checkpoint.mjs',
   'src/identity.mjs',
   'master/directory.mjs',
   'master/official.json',
@@ -87,11 +101,53 @@ const loadPacks = () =>
   existsSync(join(payload, 'launcher/packs.mjs'))
     ? import('./payload/launcher/packs.mjs')
     : import('./packs.mjs');
+
+function exactKeys(value, keys) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+}
+
+const hex = (value, length) => typeof value === 'string' && value.length === length && !/[^a-f0-9]/.test(value);
+const uuid = (value) => typeof value === 'string' && value.length === 36
+  && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
+const sha256 = (value) => createHash('sha256').update(value).digest('hex');
+
+export function parseResume(value) {
+  if (!exactKeys(value, ['worldId', 'characterId', 'level']) || !hex(value.worldId, 32)
+    || !uuid(value.characterId) || !resumeLevels.has(value.level)) return null;
+  return Object.freeze({ worldId: value.worldId, characterId: value.characterId, level: value.level });
+}
+
+/** Bind local data to the pinned TLS endpoint and to the credential used to authenticate. */
+export function resumeScope(config, peerFingerprint) {
+  if (config.secure !== true || !config.caPem || typeof peerFingerprint !== 'string'
+    || typeof config.host !== 'string' || !config.host || !Number.isInteger(config.port)
+    || config.port < 1 || config.port > 65535) return null;
+  let pin;
+  try {
+    pin = sha256(new X509Certificate(config.caPem).raw);
+  } catch {
+    return null;
+  }
+  if (pin !== peerFingerprint.replaceAll(':', '').toLowerCase()) return null;
+  let credential;
+  if (config.identity) {
+    const id = config.identity.id;
+    if (typeof id !== 'string' || id.length !== 35 || !/^zm_[a-f0-9]{32}$/.test(id)) return null;
+    credential = ['identity', id];
+  } else if (typeof config.id === 'string' && /^[\w-]{1,40}$/.test(config.id) && hex(config.token, 64)) {
+    credential = ['invite', config.id, sha256(config.token)];
+  } else return null;
+  return sha256(JSON.stringify(['zonem-native-resume-v1', config.host.toLowerCase(), config.port, pin, credential]));
+}
+
 export async function query(
-  { host, port, secure, caPem, id, token, identity, password },
+  config,
   build,
   verify = false,
+  { includeResume = false } = {},
 ) {
+  const { host, port, secure, caPem, id, token, identity, password } = config;
   const auth = verify && identity ? await loadIdentity() : null;
   const start = performance.now();
   const socket = secure
@@ -100,6 +156,7 @@ export async function query(
   const timer = setTimeout(() => socket.destroy(Error('Server timeout')), 3000);
   try {
     await once(socket, secure ? 'secureConnect' : 'connect');
+    const peer = verify && includeResume && secure ? socket.getPeerCertificate()?.fingerprint256 : undefined;
     socket.setEncoding('utf8');
     const frame = verify ? { type: 'check', v: 1, id, token, build } : { type: 'status', v: 1 };
     socket.write(JSON.stringify(auth ? auth.authenticate(socket, frame, identity, password) : frame) + '\n');
@@ -124,8 +181,11 @@ export async function query(
               !Array.isArray(msg.manifest?.modules))
           )
             throw Error('Server content manifest does not match this build.');
-          if (Object.hasOwn(msg, 'packs')) return (await loadPacks()).sessionPackManifest(msg);
-          return undefined;
+          const packManifest = Object.hasOwn(msg, 'packs') ? (await loadPacks()).sessionPackManifest(msg) : undefined;
+          if (!includeResume) return packManifest;
+          const resume = parseResume(msg.resume);
+          const scope = !Object.hasOwn(msg, 'resume') || resume ? resumeScope(config, peer) : null;
+          return { packManifest, resume, scope };
         }
         throw Error(
           {
@@ -231,7 +291,213 @@ const updater = () =>
   existsSync(join(payload, 'launcher/updater.mjs'))
     ? import('./payload/launcher/updater.mjs')
     : import('./updater.mjs');
-export function prepareGame(root) {
+
+const samePath = (a, b) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+const resumeBase = ({ worldId, characterId }) => 'zonem_player_' + worldId + '_' + characterId.replaceAll('-', '');
+const sameCharacter = (a, b) => a.worldId === b.worldId && a.characterId === b.characterId;
+const validSlot = (value) => value === 0 || value === 1;
+const diskInfo = (path) => lstat(path, { bigint: true });
+const diskInfoSync = (path) => lstatSync(path, { bigint: true });
+const sameFile = (a, b) => a.ino !== 0n && a.ino === b.ino && a.dev === b.dev && a.size === b.size
+  && a.nlink === b.nlink && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+
+function resumeDirectory(gameRoot) {
+  let path = resolve(gameRoot);
+  if (!diskInfoSync(path).isDirectory()) throw Error('Invalid native save root.');
+  path = realpathSync.native(path);
+  for (const segment of ['appdata', 'zonem_saves']) {
+    path = join(path, segment);
+    if (!diskInfoSync(path).isDirectory() || !samePath(realpathSync.native(path), path))
+      throw Error('Native save directories cannot be redirected.');
+  }
+  return path;
+}
+
+function requireResumeFile(info, maxBytes, expected) {
+  if (!info.isFile() || info.nlink !== 1n || info.size < 1n || info.size > BigInt(maxBytes)
+    || (expected && info.size !== BigInt(expected.bytes))) throw Error('Invalid native save file.');
+}
+
+function readResumeMetadata(path) {
+  const info = diskInfoSync(path);
+  requireResumeFile(info, maxResumeMetadataBytes);
+  const file = openSync(path, readOnly);
+  try {
+    if (!sameFile(info, fstatSync(file, { bigint: true }))) throw Error('Native metadata changed before reading.');
+    const buffer = Buffer.allocUnsafe(Number(info.size));
+    let offset = 0;
+    while (offset < buffer.length) {
+      const bytes = readSync(file, buffer, offset, buffer.length - offset, offset);
+      if (!bytes) throw Error('Native metadata was truncated.');
+      offset += bytes;
+    }
+    if (!sameFile(info, fstatSync(file, { bigint: true })) || !sameFile(info, diskInfoSync(path)))
+      throw Error('Native metadata changed while reading.');
+    return JSON.parse(buffer.toString('utf8'));
+  } finally {
+    closeSync(file);
+  }
+}
+
+async function verifyResumeFile(path, expected) {
+  const info = await diskInfo(path);
+  requireResumeFile(info, maxNativeSaveBytes, expected);
+  const file = await open(path, readOnly);
+  try {
+    if (!sameFile(info, await file.stat({ bigint: true }))) throw Error('Native save changed before reading.');
+    const size = Number(info.size);
+    const buffer = Buffer.allocUnsafe(Math.min(size, 1024 * 1024));
+    const hash = createHash('sha256');
+    let offset = 0;
+    while (offset < size) {
+      const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, size - offset), offset);
+      if (!bytesRead) throw Error('Native save was truncated.');
+      hash.update(buffer.subarray(0, bytesRead));
+      offset += bytesRead;
+    }
+    if (!sameFile(info, await file.stat({ bigint: true })) || !sameFile(info, await diskInfo(path)))
+      throw Error('Native save changed while reading.');
+    if (hash.digest('hex') !== expected.sha256) throw Error('Native save checksum mismatch.');
+    return info;
+  } finally {
+    await file.close();
+  }
+}
+
+function existsOnDisk(path) {
+  try {
+    diskInfoSync(path);
+    return true;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return false;
+  }
+}
+
+function readResumePointer(directory, base, scope) {
+  const path = join(directory, base + '.json');
+  if (!existsOnDisk(path)) return null;
+  const pointer = readResumeMetadata(path);
+  if (!exactKeys(pointer, ['schema', 'scope', 'slot']) || pointer.schema !== 1
+    || pointer.scope !== scope || !validSlot(pointer.slot)) throw Error('Native save pointer does not match this profile.');
+  return pointer;
+}
+
+function saveDigest(value) {
+  return exactKeys(value, ['bytes', 'sha256']) && Number.isSafeInteger(value.bytes)
+    && value.bytes >= 1 && value.bytes <= maxNativeSaveBytes && hex(value.sha256, 64);
+}
+
+const sameDigest = (a, b) => a === null || b === null ? a === b : a.bytes === b.bytes && a.sha256 === b.sha256;
+
+function readResumeSlot(directory, base, scope, character, slot, level) {
+  const name = base + '_' + slot;
+  const record = readResumeMetadata(join(directory, name + '.json'));
+  if (!exactKeys(record, ['schema', 'scope', 'worldId', 'characterId', 'level', 'slot', 'save', 'script'])
+    || record.schema !== 1 || record.scope !== scope || !sameCharacter(record, character)
+    || !resumeLevels.has(record.level) || (level && record.level !== level) || record.slot !== slot
+    || !saveDigest(record.save) || (record.script !== null && !saveDigest(record.script)))
+    throw Error('Native save companion does not match the session.');
+  requireResumeFile(diskInfoSync(join(directory, name + '.scop')), maxNativeSaveBytes, record.save);
+  const script = join(directory, name + '.scoc');
+  if (record.script !== null) requireResumeFile(diskInfoSync(script), maxNativeSaveBytes, record.script);
+  else if (existsOnDisk(script)) throw Error('Unverified script state beside the native save.');
+  return record;
+}
+
+/** A missing or invalid checkpoint has no load plan. No alternate slot is guessed. */
+export async function selectNativeResume(gameRoot, scope, value) {
+  const resume = parseResume(value);
+  if (!resume || !hex(scope, 64)) return null;
+  try {
+    const directory = resumeDirectory(gameRoot);
+    const base = resumeBase(resume);
+    const pointer = readResumePointer(directory, base, scope);
+    if (!pointer) return null;
+    const record = readResumeSlot(directory, base, scope, resume, pointer.slot, resume.level);
+    const name = base + '_' + pointer.slot;
+    const save = join(directory, name + '.scop');
+    const saveInfo = await verifyResumeFile(save, record.save);
+    const script = join(directory, name + '.scoc');
+    const scriptInfo = record.script === null ? null : await verifyResumeFile(script, record.script);
+    if (resumeDirectory(gameRoot) !== directory) return null;
+    const saved = Object.freeze({ ...resume, name, slot: pointer.slot, scope });
+    if (!currentNativeLoad(directory, base, saved, record, saveInfo, scriptInfo)) return null;
+    nativeLoadPlans.set(saved, { root: resolve(gameRoot), directory, base, record, saveInfo, scriptInfo });
+    return saved;
+  } catch {
+    return null;
+  }
+}
+
+function currentNativeLoad(directory, base, saved, record, saveInfo, scriptInfo) {
+  const pointer = readResumePointer(directory, base, saved.scope);
+  if (pointer?.slot !== saved.slot) return false;
+  const current = readResumeSlot(directory, base, saved.scope, saved, saved.slot, saved.level);
+  return sameDigest(record.save, current.save) && sameDigest(record.script, current.script)
+    && sameFile(saveInfo, diskInfoSync(join(directory, saved.name + '.scop')))
+    && (scriptInfo === null || sameFile(scriptInfo, diskInfoSync(join(directory, saved.name + '.scoc'))));
+}
+
+function occupiedSlot(directory, name) {
+  for (const extension of ['.scop', '.scoc', '.json', '.dds']) {
+    if (existsOnDisk(join(directory, name + extension))) return true;
+  }
+  return false;
+}
+
+/** A local-only bridge option. Slot planning does not write or reserve any file. */
+export function createResumeMarker(gameRoot, scope, expected, loaded, { playerId } = {}) {
+  if (!hex(scope, 64)) return undefined;
+  expected = parseResume(expected);
+  let character = expected;
+  let initialWelcome = true;
+  let plannedFresh = false;
+  function acceptWelcome(welcome) {
+    const resume = parseResume(welcome?.resume);
+    if (!resume || (playerId && welcome.id !== playerId)
+      || !sameCharacter(welcome, resume) || welcome.spawn?.level !== resume.level
+      || (character && !sameCharacter(character, resume))
+      || (initialWelcome && loaded && loaded.level !== resume.level)) return null;
+    initialWelcome = false;
+    character ??= resume;
+    return resume;
+  }
+
+  function checkpoint(welcome, level = welcome?.resume?.level) {
+    const resume = acceptWelcome(welcome);
+    if (!resume || !resumeLevels.has(level)) return null;
+    try {
+      const directory = resumeDirectory(gameRoot);
+      const base = resumeBase(resume);
+      const pointer = readResumePointer(directory, base, scope);
+      let slot = 0;
+      if (pointer) {
+        if (!loaded && !plannedFresh) return null;
+        readResumeSlot(directory, base, scope, resume, pointer.slot);
+        slot = 1 - pointer.slot;
+        if (occupiedSlot(directory, base + '_' + slot)) readResumeSlot(directory, base, scope, resume, slot);
+      } else {
+        if (loaded || occupiedSlot(directory, base + '_0') || occupiedSlot(directory, base + '_1')) return null;
+        plannedFresh = true;
+      }
+      if (resumeDirectory(gameRoot) !== directory) return null;
+      return Object.freeze({ name: base + '_' + slot, slot, scope, worldId: resume.worldId, characterId: resume.characterId, level });
+    } catch {
+      return null;
+    }
+  }
+  return Object.freeze({ scope, expected, loaded, acceptWelcome, checkpoint });
+}
+
+export function prepareGame(root, load = null) {
+  if (load) {
+    const plan = nativeLoadPlans.get(load);
+    if (plan?.root !== resolve(root)) throw Error('Native save was not verified for this game.');
+    if (resumeDirectory(root) !== plan.directory
+      || !currentNativeLoad(plan.directory, plan.base, load, plan.record, plan.saveInfo, plan.scriptInfo))
+      throw Error('Native checkpoint changed before launch. Refresh and try again.');
+  }
   const app = join(root, 'appdata');
   mkdirSync(join(app, 'zonem_saves'), { recursive: true });
   mkdirSync(join(app, 'screenshots'), { recursive: true });
@@ -292,7 +558,7 @@ export function prepareGame(root) {
       '-ltx',
       'zonem-user.ltx',
       '-start',
-      'server(all/single/alife/new)',
+      load ? 'server(' + load.name + '/single/alife/load)' : 'server(all/single/alife/new)',
       'client(localhost)',
     ],
   };
@@ -321,7 +587,8 @@ export async function play(
   console.log('Verifying Monolith and game files. The first check can take several minutes…');
   const { verifyContent } = await import('./payload/launcher/content.mjs');
   await verifyContent(home);
-  const packManifest = await query(config, PLAYTEST, true);
+  const checked = await query(config, PLAYTEST, true, { includeResume: true });
+  const { packManifest } = checked;
   const packTools = packManifest === undefined ? null : await loadPacks();
   for (const script of scripts) {
     if (!readFileSync(join(payload, script)).equals(readFileSync(join(game, script.slice(7)))))
@@ -341,6 +608,11 @@ export async function play(
       packs = await packTools.installLocalPacks(home, packManifest);
     }
     signal?.throwIfAborted();
+    const loaded = await selectNativeResume(game, checked.scope, checked.resume);
+    const resume = createResumeMarker(game, checked.scope, checked.resume, loaded,
+      { playerId: config.identity?.id ?? config.id });
+    if (checked.resume && !loaded) console.log('No matching verified native checkpoint. Starting a fresh character.');
+    signal?.throwIfAborted();
     mkdirSync(dir, { recursive: true });
     for (const name of [
       'actor.txt',
@@ -359,16 +631,19 @@ export async function play(
       const old = join(dir, name);
       if (existsSync(old)) unlinkSync(old);
     }
-    boot = prepareGame(game);
+    boot = prepareGame(game, loaded);
     writeFileSync(marker, 'client');
     markerWritten = true;
     bridge = startBridge(dir, config, {
+      ...(resume ? { resume } : {}),
       onEvent(msg) {
         if (msg.type === 'welcome') {
           try {
             if (packTools) packTools.checkWelcomePacks(packManifest, msg);
             else if (Object.hasOwn(msg, 'packs'))
               throw Error('The host must advertise its asset packs in the launch check before you can join.');
+            if (resume && !resume.acceptWelcome(msg) && loaded)
+              throw Error('The server did not confirm the native checkpoint character. Rejoin after the host checks persistence.');
           } catch (error) {
             failure = error;
             try { bridge.stop(); } finally { cancel(); }
@@ -397,7 +672,7 @@ export async function play(
     child = spawn(executable, boot.args, { cwd: game, windowsHide: true, stdio: 'ignore' });
     exited = once(child, 'exit');
     signal?.addEventListener('abort', cancel, { once: true });
-    console.log('Starting Anomaly in Cordon…');
+    console.log(loaded ? 'Starting Anomaly from a verified native checkpoint…' : 'Starting Anomaly in Cordon…');
     onStart?.({ bridge, child, dir });
     const [code] = await exited;
     if (failure) throw failure;

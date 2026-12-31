@@ -29,6 +29,7 @@ export async function startServer({
   password = '',
   metadata = {},
   persistCharacters = true,
+  nativeCheckpoints = false,
   tickRate = 20,
   visibilityRadius = 150,
   maxVisible = 47,
@@ -195,7 +196,9 @@ export async function startServer({
         if (players.size >= maxPlayers) return reject('FULL', true);
         if (m.type === 'check') {
           ended = true;
-          socket.end(encode({ type: 'ready', v: 1, ...content, ...(packs && {packs}) }));
+          const saved=nativeCheckpoints && persistCharacters && world?.character(m.id);
+          const resume=saved?.spawn && {worldId:world.worldId,characterId:saved.id,level:saved.spawn.level};
+          socket.end(encode({ type: 'ready', v: 1, ...content, ...(packs && {packs}), ...(resume && {resume}) }));
           socket.setTimeout(1000, () => socket.destroy());
           return;
         }
@@ -264,6 +267,7 @@ export async function startServer({
           spawn,
           characterId: player.characterId,
           worldId: world?.worldId,
+          ...(nativeCheckpoints && player.characterId && {resume:{worldId:world.worldId,characterId:player.characterId,level:spawn.level}}),
           restored: !!character?.spawn,
         });
         if (zones && spawn?.level === 'l02_garbage') {

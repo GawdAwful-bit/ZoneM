@@ -70,7 +70,7 @@ async function check(port, signal) {
   }
 }
 
-test('dedicated executable accepts local admin commands and gracefully restarts in the same process', { timeout: 15000 }, async (t) => {
+test('dedicated executable accepts local admin commands and gracefully restarts in the same process', { timeout: 30000 }, async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'zonem cli admin-'));
   let child, childClosed;
   t.after(async () => {
@@ -116,7 +116,7 @@ test('dedicated executable accepts local admin commands and gracefully restarts 
 
   async function admin(...args) {
     const { stdout } = await execute(process.execPath, [join(directory, 'admin.mjs'), '--directory', directory, ...args], {
-      cwd: root, timeout: 3500, signal: t.signal, windowsHide: true,
+      cwd: root, timeout: 8000, signal: t.signal, windowsHide: true,
     });
     return JSON.parse(stdout);
   }

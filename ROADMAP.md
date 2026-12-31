@@ -15,7 +15,8 @@ Update this file in the same change as each milestone. Link the test or report t
 - [x] Launch two isolated Monolith game processes and connect both to one independent server with no manual input. [Paired harness](harness/pair.mjs) checks distinct live actors, two-way observation, timeouts and cleanup.
 - [x] Create a world-space character per visible remote ID using [Monolith attachments](client/gamedata/scripts/zonem_render.script). Verified movement in both directions, facing, departure and both clients' screenshots in Cordon using a common model.
 - [x] Smooth position and heading updates, interpolate across the heading wrap and expire stale models. [Renderer tests](test/pair.test.mjs)
-- [ ] Exercise duplicates, re-entry, identity reuse, reconnects and map changes in real clients.
+- [x] Exercise re-entry under a persistent character ID, disconnect recovery under 120 ms simulated round-trip latency, process replacement with a surviving peer, and map changes in real clients. [Paired harness](harness/playtest.mjs)
+- [ ] Verify duplicate login denial while two real clients compete for one account and exercise simultaneous map changes.
 - [x] Add movement-driven walk, run and idle cycles with [renderer tests](test/renderer.test.mjs). Confirm visual quality during player testing.
 - [x] Show a crouched remote skeleton and switch between allowlisted local outfit models. Replicate an armed indicator. Confirm a test crouch with a measured change in remote head-to-foot height.
 - [x] Attach a stock PM to the remote hand and read its position and orientation from the second game. Test gun removal and allowlisted PM, AK-74 and BM-16 models in the [renderer suite](test/renderer.test.mjs).
@@ -67,6 +68,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Start a stock death clip when a living replica dies, then settle into the corpse pose. Keep existing corpses prone on initial observation. [Replica tests](test/replicas.test.mjs).
 - [ ] Verify hit reactions across the remaining creatures, including lethal hits and late joins in real clients. Synchronize attacks, firing and transitions into death poses.
 - [x] Verify that a stock bandit can hit one player on the host and only that client takes native damage. [Experimental targeting](docs/targeting.md).
+- [x] Verify actual ranged return fire from a wounded bandit. Only the exposed game received a ballistic hit and lost health. [Targeting and limits](docs/targeting.md).
 - [ ] Expand individual player targeting to the full host population. Verify independent targeting, return fire, mutant attacks and damage received by the correct player. Preserve Anomaly's loot menu, tool requirements and item metadata.
 - [x] Preserve a native stalker corpse and its identity through a clean, full process restart using opt-in [native saves](docs/worker-saves.md). Reproduce with the [restart harness](harness/native-save.mjs).
 - [ ] Check all creature families, late joins, stale data, simultaneous looting, missing visuals, distant squads and recovery after a host restart. [Simulation limits](docs/simulation.md#current-limits)
@@ -86,6 +88,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 
 - [x] Queue confirmed NPC loot for the authenticated character in SQLite and deduplicate completed deliveries. [Receipts and boundaries](docs/loot.md) and [reconnect tests](test/limits.test.mjs).
 - [x] Commit native corpse grants and persistent delivery receipts together. Test single ownership, [transactional pickups and transfers](docs/inventory.md) through separate database connections.
+- [x] Resume a matching [native player checkpoint](docs/launcher.md#optional-native-checkpoint-resume) after replacing a real game process. Verify looted buckshot in the loaded backpack without a second server grant.
 - [ ] Implement the remaining native inventory integration for equipment, containers, pickups, drops and transfers. Race two clients for the same item and test disconnects mid-transfer.
 - [ ] Validate weapon use, ammunition, damage, hazards, healing, death and corpse state on the server. Test simultaneous hits and latency compensation.
 - [ ] Synchronize world interactions, dialogue and baseline progression. Test conflicts and resynchronization after a client reload.

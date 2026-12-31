@@ -46,5 +46,7 @@ garbageGame=
 persistSimulation=false
 # Experimental native enemy targeting. Only use on disposable workers.
 npcCombat=false
+# Opt-in native player checkpoints, scoped to this server and profile.
+nativeCheckpoints=false
 # Local operator CLI. Requires a private server folder. See docs/admin.md.
 localAdmin=false

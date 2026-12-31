@@ -94,7 +94,7 @@ export function loadConfig(directory) {
     persistCharacters: 'true',
     operatorReports: 'false',
     localAdmin:'false',
-    persistSimulation:'false',npcCombat:'false',
+    persistSimulation:'false',npcCombat:'false',nativeCheckpoints:'false',
     enabledModules: '',
     accounts: 'accounts.json',
     bannedFile: 'bans.txt',
@@ -149,7 +149,7 @@ export function loadConfig(directory) {
   if (!!config.tlsCert !== !!config.tlsKey) throw Error('Set both tlsCert and tlsKey, or leave both empty');
   if (!config.tlsCert && !['127.0.0.1', '::1'].includes(config.host))
     throw Error('A non-loopback host requires tlsCert and tlsKey');
-  for (const key of ['public', 'allowProfiles', 'persistCharacters', 'operatorReports','localAdmin','persistSimulation','npcCombat']) {
+  for (const key of ['public', 'allowProfiles', 'persistCharacters', 'operatorReports','localAdmin','persistSimulation','npcCombat','nativeCheckpoints']) {
     if (!['true', 'false'].includes(config[key])) throw Error(key + ' must be true or false');
     config[key] = config[key] === 'true';
   }
@@ -283,6 +283,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
   const geometry = config.geometryDir
     ? await (await import('../src/geometry.mjs')).loadGeometry(config.geometryDir)
     : undefined;
+  if(config.nativeCheckpoints && !config.persistCharacters) throw Error("Player checkpoints require persistent characters");
   if(config.npcCombat && config.persistSimulation) throw Error('Experimental NPC combat requires disposable native worlds');
   if (config.garbageGame && (!config.simulationGame || config.garbageGame === config.simulationGame))
     throw Error('Garbage requires a separate worker directory alongside simulationGame');
@@ -350,6 +351,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     simulation,
     zones,
     geometry,garbageGeometry,portals,packs,
+    nativeCheckpoints:config.nativeCheckpoints,
     playtest: true,
     profiles: config.allowProfiles,
     metadata,

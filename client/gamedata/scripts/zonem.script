@@ -839,7 +839,155 @@ end
 
 local scene_key, scene_seq, scene_serial, scene_last, scene_actions, won, sound_seen
 local downed,recover,revives,ally_hp=false,0,0,{}
+local checkpoints=(function()
+-- Native player checkpoint pilot. The bridge owns the request and manifest.
+local request_name = 'player-checkpoint.txt'
+local receipt_name = 'player-saved.txt'
+local prefix = 'zonem_player_'
+local max_bytes = 512 * 1024 * 1024
+local gap_ms, period_ms, settle_ms, timeout_ms = 5000, 60000, 250, 15000
+
+local function mailbox(name)
+    return getFS():update_path('$app_data_root$', 'zonem/' .. name)
+end
+
+local function save_file(stem, ext)
+    return getFS():update_path('$game_saves$', stem .. ext)
+end
+
+-- nil means absent, false means the state could not be established.
+local function size(path)
+    local f, _, code = io.open(path, 'rb')
+    if not f then
+        if code == 2 or code == nil then return nil end
+        return false
+    end
+    local bytes = f:seek('end')
+    if not f:close() then return false end
+    return bytes or false
+end
+
+local function read_request()
+    local f = io.open(mailbox(request_name), 'rb')
+    if not f then return end
+    local data = f:read(81)
+    if not f:close() or not data or #data > 80 then return end
+    local kind, stem = data:match('^ZMCP1 ([a-z]+) ([a-z0-9_]+)\n$')
+    if kind ~= 'manual' and kind ~= 'periodic' then return end
+    if #stem ~= #prefix + 32 or stem:sub(1, #prefix) ~= prefix
+        or not stem:sub(#prefix + 1):match('^[0-9a-f]+$') then return end
+    return kind, stem
+end
+
+local function safe(state)
+    local actor = db and db.actor
+    return state.connected == true and state.ready == true
+        and state.pending_grants == false and state.down == false and state.transfer == false
+        and actor and actor:alive() and alife() and device():is_paused() == false
+end
+
+local function preflight(stem)
+    return size(mailbox(receipt_name)) == nil and size(save_file(stem, '.scop')) == nil
+        and size(save_file(stem, '.scoc')) == nil and size(save_file(stem, '.dds')) == nil
+end
+
+local function bounded(bytes)
+    return type(bytes) == 'number' and bytes >= 1 and bytes <= max_bytes
+end
+
+local function files_ready(stem, marshal)
+    local native = size(save_file(stem, '.scop'))
+    local companion = size(save_file(stem, '.scoc'))
+    if not bounded(native) or ((marshal or companion ~= nil) and not bounded(companion)) then return end
+    local ok, valid = pcall(valid_saved_game, stem)
+    if ok and valid == true then return native, companion end
+end
+
+local function publish(stem, marshal)
+    local receipt = mailbox(receipt_name)
+    if size(receipt) ~= nil then return false end
+    local f = io.open(receipt, 'wb')
+    if not f then return false end
+    local written = f:write(stem .. (marshal and ' marshal\n' or ' native\n'))
+    local closed = f:close()
+    return written and closed
+end
+
+local function new()
+    local attempted = {}
+    local pending, last_dispatch, last_time, online_since
+    local halted = false
+
+    return {
+        -- Call when the actor/connection is torn down. Never clear attempted stems.
+        reset = function()
+            online_since = nil
+            if pending then pending.abandoned = true end
+        end,
+
+        tick = function(now, state)
+            if halted then return 'halted' end
+            if last_time and now < last_time then
+                if pending then halted = true return 'timeout', pending.stem end
+                online_since, last_dispatch = nil, nil
+            end
+            last_time = now
+            if state.connected == true then online_since = online_since or now
+            else online_since = nil end
+
+            local kind, stem = read_request()
+            local allowed = safe(state)
+            if pending then
+                if now - pending.started >= timeout_ms then
+                    halted = true
+                    return 'timeout', pending.stem
+                end
+                if not allowed or stem ~= pending.stem or kind ~= pending.kind then pending.abandoned = true end
+                local native, companion = files_ready(pending.stem, pending.marshal)
+                if not native then
+                    pending.sampled = nil
+                    return 'waiting'
+                end
+                if not pending.sampled or native ~= pending.native or companion ~= pending.companion then
+                    pending.sampled, pending.native, pending.companion = now, native, companion
+                    return 'waiting'
+                end
+                if now - pending.sampled < settle_ms then return 'waiting' end
+                if pending.abandoned then
+                    local finished = pending.stem
+                    pending = nil
+                    return 'abandoned', finished
+                end
+                if not publish(pending.stem, pending.marshal) then return 'waiting' end
+                local finished = pending.stem
+                pending = nil
+                return 'saved', finished
+            end
+
+            if not allowed or not stem or attempted[stem] then return 'idle' end
+            if last_dispatch and now - last_dispatch < gap_ms then return 'idle' end
+            if kind == 'periodic' and now - math.max(online_since, last_dispatch or online_since) < period_ms then return 'idle' end
+            if not preflight(stem) then return 'blocked', stem end
+            if type(valid_saved_game) ~= 'function' or (USE_MARSHAL~=nil and type(USE_MARSHAL) ~= 'boolean') then return 'blocked', stem end
+
+            attempted[stem], last_dispatch = true, now
+            pending = { stem = stem, kind = kind, started = now, marshal = USE_MARSHAL }
+            local ok = pcall(function() get_console():execute('save ' .. stem) end)
+            if not ok then
+                pending.abandoned = true
+                return 'unconfirmed', stem
+            end
+            return 'started', stem
+        end,
+    }
+end
+
+return new()
+
+end)()
+
 local function scene_reset()
+    checkpoints.reset()
     downed,recover,revives,ally_hp=false,0,0,{}
     scene_key,scene_seq,scene_serial,scene_last,scene_actions,won,sound_seen=nil,0,0,nil,{},{},{}
 end
@@ -1030,6 +1178,22 @@ local function native_step(lvl,now)
     for _,ack in ipairs(receipts) do lines[#lines+1]=ack end
     local f=io.open(path('native.txt'),'wb')
     if f then f:write(table.concat(lines,'\n')..'\nEND\n'); f:close() end
+    if read_file('test.flag',1024) then
+        local sample=read_file('probe-stock.txt',96)
+        if sample and sample:match('^[%w%._%-]+$') then
+            local out=io.open(path('stock-count.txt'),'wb')
+            if out then out:write(sample..' '..(inv.items[sample] or 0));out:close() end
+        end
+    end
+    local disposition=checkpoints.tick(now,{
+        connected=true, ready=time_global()-refreshed<1800, down=downed==true,
+        pending_grants=#receipts>0 or #scene_actions>0 or data:find('\nr ',1,true)~=nil,
+        transfer=read_file('travel.txt',64)~=nil
+    })
+    if disposition~='idle' and read_file('test.flag',1024) then
+        local out=io.open(path('checkpoint-status.txt'),'wb')
+        if out then out:write(disposition);out:close() end
+    end
     return string.format('%d %d %d %d %d',0,#rows,0,#drops,scene_seq)
 end
 

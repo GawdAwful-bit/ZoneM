@@ -1,3 +1,4 @@
+import {playerCheckpoints} from './checkpoint.mjs';
 import { mkdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -125,8 +126,10 @@ export function parseActor(text) {
   return pose;
 }
 
-export function startBridge(directory, config, { onEvent = () => {}, onError = console.error } = {}) {
+export function startBridge(directory, config, { resume,onEvent = () => {}, onError = console.error } = {}) {
   mkdirSync(directory, { recursive: true });
+  let saveWelcome;
+  const saves=resume && playerCheckpoints(directory,resume,onEvent);
   let session,
     actor,
     state,
@@ -232,6 +235,7 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     renameSync(file + '.tmp', file);
   }
   function disconnect() {
+    saves?.cancel();
     session?.close();
     if (loading) rmSync(transferFile, { force: true });
     serverLevel = loading = pendingTravel = undefined;
@@ -311,7 +315,10 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
       }
       scene = msg;
     }
+    if(msg.type==='zone' && saveWelcome) saves?.welcome(saveWelcome,msg.spawn.level);
     if (msg.type === 'welcome') {
+      saveWelcome=msg;
+      saves?.welcome(msg);
       receiptScope = /^[0-9a-f]{32}$/.test(msg.worldId) && /^[0-9a-f-]{36}$/.test(msg.characterId)
         ? msg.worldId+'-'+msg.characterId : undefined;
       failures = 0;
@@ -374,6 +381,7 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
         correction = undefined;
         verb = 'idle';
         resetScene();
+        saves?.cancel();
         session.send({ type: 'travel', level: actor.level });
       }
     } else if (ready && correction) {
@@ -386,6 +394,16 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
       const { seq, x, y, z, yaw } = actor;
       session.send({ type: 'move', seq, x, y, z, yaw, flags: actor.flags });
       nativePoll();
+      if(saves && scene && !scene.down && !scene.rewards?.length && !pendingTravel && !loading){
+        let manual=false;
+        try {
+          readFileSync(join(directory,'test.flag'));
+          manual=
+            readFileSync(join(directory,'checkpoint-test.txt'),'utf8')==='save';
+          if(manual)rmSync(join(directory,'checkpoint-test.txt'));
+        }catch{}
+        saves.tick(actor.level,manual);
+      }
     }
     publish(loading || pendingTravel ? [] : (state?.players ?? []));
   }

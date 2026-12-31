@@ -354,3 +354,26 @@ test('dedicated stock pack selection is private to a verified join or check', {t
   writeFileSync(join(dir,'packs.json'),'null');
   await assert.rejects(run(dir),/pack manifest/i);
 });
+
+test('native checkpoint hints are opt-in and follow only the authenticated character', {timeout:15000}, async t=>{
+  const dir=makeDir(t), port=await availablePort(), token='5'.repeat(64);
+  writeFileSync(join(dir,'accounts.json'),JSON.stringify({guest:token,other:'3'.repeat(64)}));
+  writeFileSync(join(dir,'server.cfg'),'port='+port+'\nnativeCheckpoints=true\n');
+  const app=await run(dir);
+  async function request(id,token,type){
+    const c=await connect(t,port,id,token,type);
+    const frame=await c.next();
+    c.socket.destroy();
+    await c.closed;
+    return frame;
+  }
+  try{
+    assert.equal((await request('guest',token,'check')).resume,undefined);
+    const welcome=await request('guest',token,'join');
+    assert.deepEqual(welcome.resume,{worldId:welcome.worldId,characterId:welcome.characterId,level:'l01_escape'});
+    await delay(150);
+    assert.deepEqual((await request('guest',token,'check')).resume,welcome.resume);
+    assert.equal((await request('other','3'.repeat(64),'check')).resume,undefined);
+    assert.equal((await request('guest','4'.repeat(64),'check')).resume,undefined);
+  }finally{await app.stop()}
+});
