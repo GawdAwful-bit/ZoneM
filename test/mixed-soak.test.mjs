@@ -17,7 +17,7 @@ import { cordonSpawn, PLAYTEST } from '../src/world.mjs';
 const host = '127.0.0.1';
 const cordon = 'l01_escape', garbage = 'l02_garbage';
 
-async function makeFixture(t, { frames = true, totalPlayers = 8, dedicated = false } = {}) {
+async function makeFixture(t, { frames = true, totalPlayers = 8, dedicated = false, coldMs = 0 } = {}) {
   const plan = planMixedSoak(totalPlayers);
   const dir = mkdtempSync(join(tmpdir(), 'zonem-mixed-test-'));
   let server, relay, runtime;
@@ -44,7 +44,7 @@ async function makeFixture(t, { frames = true, totalPlayers = 8, dedicated = fal
         kind: 'm', section: 'dog_weak', model: 'monsters/dog/dog_brown', target: '-' }];
     },
   };
-  const zones = { levels: [cordon, garbage], ensure: async () => zoneSimulation, simulation: zoneSimulation };
+  const zones = { levels: [cordon, garbage], ensure: async level => { if(level===garbage && coldMs) await sleep(coldMs); return zoneSimulation; }, simulation: zoneSimulation };
   const portals = { destination(pose, level) {
     if (pose.level !== level && Math.abs(pose.x - start.x) < 3) return { ...start, level };
   }, enteringChanger() { return false; } };
@@ -125,7 +125,7 @@ test('provisioning plan enforces the shared relay capacity and unique IDs', () =
 });
 
 test('real TLS relay carries both observers, paced bots, churn, outage and zone round trip', { timeout: 14000 }, async (t) => {
-  const fixture = await makeFixture(t);
+  const fixture = await makeFixture(t,{coldMs:2400});
   const result = await runMixedSoak({ ...fixture, durationMs: 2300, joinSpacingMs: 25, sampleMs: 100,
     churnEveryMs: 500, dropAtMs: [1150], outageMs: 100, timeoutMs: 2500, zoneLevels: [garbage, cordon], p95Ms: 30 });
   assert.equal(result.drops, 1);
@@ -139,6 +139,7 @@ test('real TLS relay carries both observers, paced bots, churn, outage and zone 
   const text = readFileSync(fixture.output, 'utf8');
   const records = text.trim().split('\n').map((line) => JSON.parse(line));
   assert.deepEqual(records.filter((row) => row.type === 'zone-end').map((row) => row.target), [garbage, cordon]);
+  assert.ok(records.find(row=>row.type==='zone-end' && row.target===garbage).pings>=1);
   assert.equal(records.at(-1).type, 'summary');
   assert.equal(records.at(-1).after.server.online, 2);
   assert.ok(records.some((row) => row.type === 'sample' && row.humans.every((human) => human.visibleBots === 6)));

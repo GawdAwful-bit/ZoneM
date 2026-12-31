@@ -1,0 +1,193 @@
+-- Loaded only by the disposable stash projection harness.
+local run, projection, last, pinned
+local registered = false
+local last_poll
+local check, checked
+
+local function filename(name)
+    return getFS():update_path('$app_data_root$','zonem/' .. name)
+end
+
+local function read(name, limit)
+    local file = io.open(filename(name),'rb')
+    if not file then return end
+    local text = file:read(limit + 1) or ''
+    file:close()
+    if #text <= limit then return text end
+end
+
+local function report(value)
+    local lines = {('ZM_STASH_REPORT_1 %s %.0f %s'):format(run,value.sequence,value.status)}
+    for _,row in ipairs(value.rows) do
+        lines[#lines+1] = ('box %s %.0f %.6f %.6f %.6f'):format(row.id,row.revision,row.x,row.y,row.z)
+    end
+    lines[#lines+1] = 'END'
+    local text = table.concat(lines,'\n') .. '\n'
+    if text == last then return end
+    local file = io.open(filename('stash-projection-' .. run .. '.report'),'wb')
+    if not file then return end
+    local written = file:write(text)
+    local closed = file:close()
+    if written and closed then last = text end
+end
+
+local function inventory(actor)
+    local ids, rows = {}, {}
+    actor:iterate_inventory(function(_,item)
+        local id = item:id()
+        local parent = item:parent()
+        assert(type(id) == 'number' and not ids[id] and parent and parent:id() == actor:id()
+            and #rows < 512,'unverified actor inventory')
+        ids[id] = true
+        rows[#rows+1] = id .. ':' .. item:section() .. ':' .. item:name()
+        return false
+    end,actor)
+    table.sort(rows)
+    return table.concat(rows,'\n'),#rows
+end
+
+local function no_menu()
+    local menu = GetActorMenu()
+    local ui = ui_inventory and ui_inventory.GUI
+    return menu and not menu:IsShown() and (not ui or not ui:IsShown()) and not level.is_input_captured()
+end
+
+local function no_local_entity(name)
+    local sim = assert(alife(),'ALife registry unavailable')
+    sim:iterate_objects(function(object)
+        assert(object:name() ~= name,'visual is registered as a native ALife object')
+        return false
+    end)
+end
+
+local function finish(message)
+    local job = check
+    if not job then return end
+    check = nil
+    if job.pressed and not job.released and not pcall(level.release_action,job.key) then
+        message = 'FAIL Use key release failed'
+    end
+    if job.orientation and db and db.actor == job.actor then
+        if not pcall(job.actor.set_actor_direction,job.actor,job.orientation) then message = 'FAIL aim restore failed' end
+    end
+    local file = io.open(filename('stash-projection-' .. run .. '.check'),'wb')
+    if file then
+        file:write('ZM_STASH_CHECK_1 ',run,' ',job.id,'\n',message,'\nEND\n')
+        file:close()
+    end
+end
+
+local function audit_use(actor, clock)
+    local request = read('stash-projection-' .. run .. '.request',128)
+    local owner,id
+    if request then owner,id = request:match('^ZM_STASH_CHECK_1 ([a-f0-9]+) ([a-f0-9%-]+)\n$') end
+    if owner ~= run or #id ~= 36 then
+        if check then finish('FAIL check cancelled') end
+        return
+    end
+    if not check then
+        if checked then return end
+        checked = true
+        check = {id=id,actor=actor,started=clock,keys=0,events=0}
+    end
+    local job = check
+    assert(job.actor == actor and not actor:get_current_holder() and clock >= job.started
+        and clock-job.started <= 3200,'native test actor changed or aim timed out')
+    local point,name = projection.aim_point(job.id)
+    assert(point,'projection absent during native Use check')
+    assert(job.events == 0 and no_menu(),'native object or inventory menu reacted')
+    local origin = device().cam_pos
+    local aim = vector():set(point.x-origin.x,point.y-origin.y,point.z-origin.z)
+    local length = math.sqrt(aim.x^2+aim.y^2+aim.z^2)
+    assert(length > 0.25 and length <= 2.5,'visual is outside the native Use test range')
+    if not job.orientation then
+        job.orientation = actor:get_actor_direction()
+        job.inventory,job.items = inventory(actor)
+        no_local_entity(name)
+        actor:set_actor_direction(-aim:getH(),-math.atan2(aim.y,math.sqrt(aim.x^2+aim.z^2)))
+        return
+    end
+    local dir = device().cam_dir
+    local dot = (dir.x*aim.x+dir.y*aim.y+dir.z*aim.z)/length
+    if not job.pressed then
+        if dot < 0.995 then return end
+        local ray = vector():set(aim.x/length,aim.y/length,aim.z/length)
+        assert(not level.get_target_obj() and
+            not level.ray_pick(origin,ray,length-0.05,rq_target.rqtBoth,rq_result(),actor) and
+            not level.ray_pick(origin,ray,length+0.10,rq_target.rqtObject,rq_result(),actor),
+        'a native object or obstruction intercepts the test ray')
+        job.key = bind_to_dik(key_bindings.kUSE)
+        assert(type(job.key) == 'number' and job.key > 0,'native Use action is unbound')
+        job.pressed,job.pressed_at = true,clock
+        level.press_action(job.key)
+        return
+    end
+    assert(dot >= 0.995 and not level.get_target_obj(),'native Use target changed')
+    if not job.released and clock-job.pressed_at >= 220 then
+        job.held_ms = clock-job.pressed_at
+        assert(job.keys == 1 and job.held_ms <= 1600,'native Use key was not observed')
+        level.release_action(job.key)
+        job.released = clock
+    elseif job.released and clock-job.released >= 180 then
+        assert(inventory(actor) == job.inventory,'actor inventory changed during Use')
+        no_local_entity(name)
+        finish(('PASS %d %d %d'):format(job.items,job.held_ms,job.keys))
+    end
+end
+
+local function offline()
+    finish('FAIL projection session ended')
+    if projection then report(projection.reset()) end
+end
+
+local function update()
+    local clock = time_global()
+    if last_poll and clock >= last_poll and clock - last_poll < 100 then return end
+    last_poll = clock
+    local flag = read('stash-projection.flag',220)
+    local wanted = flag and flag:match('^ZM_STASH_PROJECTION_1 ([a-f0-9]+)\n$')
+    local generation,world,character,map
+    if not wanted and flag then
+        wanted,generation,world,character,map = flag:match(
+            '^ZM_STASH_PROJECTION_1 ([a-f0-9]+) ([a-f0-9%-]+) ([a-f0-9]+) ([a-f0-9%-]+) ([a-z0-9_]+)\n$')
+    end
+    if not wanted or #wanted ~= 32 or read('test.flag',1024) == nil
+        or read('replica.txt',8) ~= 'client' then offline(); return end
+    if not run then
+        if not zonem_stash_projection or not os or type(os.time) ~= 'function' then return end
+        run = wanted
+        projection = zonem_stash_projection.new(run)
+        pinned = generation and {generation=generation,worldId=world,characterId=character,level=map}
+    end
+    if run ~= wanted or read('link.txt',32) ~= 'online' or not db or not db.actor
+        or not db.actor:alive() then offline(); return end
+    local scope = zonem_stash_projection.scene_scope(read('scene.txt',65536),level.name(),pinned)
+    local result = projection.update(read('stash-projection.view',2048),scope,os.time())
+    report(result)
+    if result.status == 'ok' then
+        local ok,reason = pcall(audit_use,db.actor,clock)
+        if not ok then finish('FAIL ' .. tostring(reason):gsub('[%c]',' '):sub(1,220)) end
+    elseif check then
+        finish('FAIL lost the approved visual during native input')
+    end
+end
+
+function on_game_start()
+    if registered then return end
+    registered = true
+    RegisterScriptCallback('actor_on_update',function()
+        if not pcall(update) then pcall(offline) end
+    end)
+    RegisterScriptCallback('actor_on_net_destroy',offline)
+    RegisterScriptCallback('on_game_load',offline)
+    RegisterScriptCallback('on_key_press',function(key)
+        if check and check.pressed and key == check.key then check.keys = check.keys + 1 end
+    end)
+    for _,event in ipairs({'ActorMenu_on_before_init_mode','physic_object_on_use_callback',
+        'actor_on_item_take','actor_on_item_drop','actor_on_item_take_from_box',
+        'actor_on_item_put_in_box','actor_on_stash_create','actor_on_stash_remove'}) do
+        RegisterScriptCallback(event,function()
+            if check and check.pressed then check.events = check.events + 1 end
+        end)
+    end
+end

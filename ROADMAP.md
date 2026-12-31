@@ -170,6 +170,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Recover a [confirmed loot transfer](docs/transfer-reference.md) after a long SQLite write lock and claimant disconnect. Replay the original receipt once. Process loss remains open.
 - [x] Verify [crash recovery](docs/transfer-recovery.md) for contested pickup, direct transfer and consumption before and after SQLite commit.
 - [x] [Retire one tracked native backpack and reopen its stash](docs/custody-live.md) with one total spend after retry on a trusted worker actor. Exercise the [stock dialog and transport](docs/stash-client-transport.md) with simulated native state. Separate player actors still require authoritative lot tracking.
+- [x] Verify [one native stash visual](docs/stash-projection.md) in two experimental games, including Use, withdrawal, missing model and no local pickup.
 - [ ] Exercise lethal player damage and interrupted contested transfers. Synchronize existing camps and stashes through native interactions.
 
 - [x] Queue confirmed NPC loot for the authenticated character in SQLite and deduplicate completed deliveries. [Receipts and boundaries](docs/loot.md) and [reconnect tests](test/limits.test.mjs).
@@ -183,6 +184,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Record decreasing native stock against tracked server grants and verify partial ammunition, full depletion, duplicate requests and ownership conflicts in [depletion tests](test/depletion.test.mjs). Count observations still depend on the client.
 - [x] Restore the [starter PM](docs/loadout.md) on a fresh game after firing, reloading and transferring rounds. Verify one pickup after owner disconnect and server restart in SQLite tests.
 - [x] Deduct a [native medkit use](docs/medical.md) and restore the remaining dose after server and game restarts. Verify that the recipient retains zero kits.
+- [x] Verify [one stock consumable](docs/consume-live.md) across connection loss, receipt replay, same-process recovery and cold client restart in two games.
 - [ ] Reconcile use, loss and consumption of all native gear against server ownership. Keep personal game saves out of the multiplayer lifecycle.
 - [x] Inspect real corpse contents and contest one selected stock item in two games with a single acknowledged receipt. [Loot checks](docs/loot.md)
 - [x] Share the stock panel across corpse types, show the bound Search body prompt and stabilize small corpse movements for viewers and loot checks. [Evidence and limits](docs/loot.md#search-prompt-and-corpse-position)

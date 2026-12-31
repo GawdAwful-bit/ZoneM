@@ -1,6 +1,7 @@
+import { backgroundClient } from './background-client.mjs';
 // Run against two disposable, fully installed launcher directories and a fresh
 // server package. Exercise the same controller and TLS path as the Join button.
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -56,6 +57,7 @@ const { values } = parseArgs({
     worker: { type: 'string' },
     patrols: { type: 'string' },
     'peer-light': {type:'boolean'},
+    'stash-pair': {type:'boolean'},
     spawn: { type: 'string' },
     garbage: { type: 'string' },
     duplicate: { type: 'boolean', default: false },
@@ -94,6 +96,12 @@ if(values.family){
   if(!/^(dog|cat|boar|flesh|tushkano|bloodsucker|snork|pseudodog|chimera|burer|controller|gigant|zombie)$/.test(values.family))throw Error('Invalid mutant family');
   values.mutant=true;
 }
+const stashPair=values['stash-pair'];
+if(stashPair && (!values.native || !values.worker || values.internet || values.garbage || values.stash ||
+    values.mixed || values.combat || values.dual || values.patrols || values.incoming || values.rejoin ||
+    values.gear || values.lag || values.mutant || values.bandit || values.contest || values.reactions ||
+    values.death || values.duplicate || values.pacing || values.ballistic || values.family))
+  throw Error('Use --stash-pair in a private native Cordon test with --worker GAME and two experimental clients');
 if(values.stash && (!values.native || values.garbage || values.internet))
   throw Error('Use --stash with a disposable private Cordon game');
 if(values.gear && (!values.native || !values.worker || values.garbage || values.internet))
@@ -104,14 +112,14 @@ if(values.contest&&(values.rejoin||values.reactions||values.incoming||values.mut
 if(values.rejoin||values.contest) values.combat=true;
 if(values.pacing && (!values.native || values.internet || values.garbage || values.gear || values.rejoin)) throw Error('Use --pacing in a disposable private native Cordon game without a cold client restart');
 if(values.compact && (!values.lag || !values.native)) throw Error('Use --compact with --native --lag');
-if(values.lag && (values.internet||values.garbage)) throw Error('Use --lag with the private Cordon fixture');
+if(values.lag && (values.internet||(values.garbage && !values.mixed))) throw Error('Use --lag with the private Cordon fixture');
 if(values.ballistic) values.incoming=true;
 if(values.incoming && !values.mutant) values.bandit=true;
 if (values.mutant || values.bandit || values.reactions) values.combat = true;
 if (values.combat && (!values.worker || !values.native)) throw Error('Combat requires --worker and --native');
 const mixedSeconds=Number(values['mixed-seconds']??60);
 if(values.mixed!==undefined || values['mixed-seconds']!==undefined || values['mixed-restart']) {
-  if (!values.mixed || !values.native || !values.lag || values.internet || values.garbage || values.dual ||
+  if (!values.mixed || !values.native || !values.lag || values.internet || values.returning || values.simultaneous || (values.garbage && values.geometry) || values.dual ||
       values.gear || values.rejoin || values.duplicate || values.combat || values.stash ||
       !Number.isInteger(mixedSeconds) || mixedSeconds<30 || mixedSeconds>28800)
     throw Error('Use --mixed 8..32 with --native --lag in private Cordon and --mixed-seconds 30..28800');
@@ -161,6 +169,7 @@ for (const path of [
   'certificate.mjs',
 ])
   cpSync(join(values.server, path), join(root, path), { recursive: true });
+if (values.background) copyFileSync(windowHelper,join(root,'WorkerWindow.exe'));
 copyFileSync(join(root, 'server.cfg.example'), join(root, 'server.cfg'));
 const { run, loadConfig } = await load(join(root, 'server.mjs'));
 const { provision } = await load(join(root, 'provision.mjs'));
@@ -204,7 +213,7 @@ const { signal } = control;
 const cancel = () => control.abort(Error('Test interrupted'));
 process.on('SIGINT', cancel);
 process.on('SIGTERM', cancel);
-const deadline = setTimeout(() => control.abort(Error('Playtest timed out')), mixed ? mixedSeconds*1000+420000 : values.gear ? 610000 : values.rejoin || values.simultaneous ? 450000 : 300000);
+const deadline = setTimeout(() => control.abort(Error('Playtest timed out')), mixed ? mixedSeconds*1000+(values.garbage?850000:420000) : values.gear ? 610000 : values.rejoin || values.simultaneous ? 450000 : 300000);
 const checks = [];
 const sample = () =>
   clients.map(({ id, pid, actor, render, welcomes, gaits, native, scene, replica }) => ({
@@ -238,7 +247,7 @@ const [a, b] = clients;
 const both = () => matches(a, b) && matches(b, a);
 const result = { ok: false, checks, stats: [] };
 let compactWatch;
-let host, worker, simulation, motionTimer, relay, storyWorld;
+let host, worker, simulation, motionTimer, relay, storyWorld, removeStashWorker;
 const initialPositions = new Map();
 const bodies = () =>
   readFileSync(join(worker.dir, 'population-out.txt'), 'utf8')
@@ -337,7 +346,13 @@ try {
       workerGame = provisionWorker(values.worker,join(report,'patrol-worker'));
       result.fixture = copyFixture(values.patrols,workerGame);
     }
-    worker = await startWorker(workerGame,{persist:!!values.patrols,spawnPath:values.spawn,peerVision:!!values['peer-light']});
+    if(stashPair) {
+      const {provisionWorker}=await load(join(values.server,'worker.mjs'));
+      const {stageStashPairWorker}=await import('./stash-pair-worker.mjs');
+      workerGame=provisionWorker(values.worker,join(report,'stash-worker'));
+      removeStashWorker=stageStashPairWorker(workerGame,{disposable:true});
+    }
+    worker = await startWorker(workerGame,{persist:!!values.patrols || stashPair,spawnPath:values.spawn,peerVision:!!values['peer-light']});
     simulation = connectSimulation(worker.dir,'l01_escape',{npcCombat:values.incoming,registry:storyWorld.registry});
     console.log('Host simulation PID', worker.child.pid);
     if (values.native)
@@ -369,6 +384,17 @@ try {
       catch(error){if(!['EBUSY','EPERM','EACCES','ENOENT'].includes(error.code))throw error;return false}
     },20000);
   }
+  let travelPlan;
+  if(mixed && values.garbage) {
+    const {DatabaseSync}=await import('node:sqlite');
+    const {openWorld}=await load(join(root,'src/persistence.mjs'));
+    const {checkpointMixedTravel}=await import('./mixed-travel.mjs');
+    const {database}=loadConfig(root);
+    mkdirSync(dirname(database),{recursive:true});
+    const db=new DatabaseSync(database);
+    try { travelPlan=checkpointMixedTravel(openWorld(db),mixed); }
+    finally { db.close(); }
+  }
   host = await run(root, { simulation });
   if (values.lag) {
     const {startNetworkProxy}=await import('./network-proxy.mjs');
@@ -380,7 +406,7 @@ try {
       result.compact=compactWatch.sessions;
     }
   }
-  if (values.garbage) {
+  if (values.garbage && !mixed) {
     const { DatabaseSync } = await import('node:sqlite');
     const { openWorld } = await load(join(root, 'src/persistence.mjs'));
     const db = new DatabaseSync(join(root, 'data/world.sqlite'));
@@ -452,6 +478,10 @@ try {
     }
     mkdirSync(c.dir, { recursive: true });
     c.owned = true;
+    if(stashPair) {
+      const {stageDisposableStashProjection}=await import('./stash-projection.mjs');
+      c.removeProjection=stageDisposableStashProjection(join(c.path,'Game'),{disposable:true});
+    }
     if(values.pacing) {
       const {stagePacing}=await import('./frame-pacing.mjs');
       c.stopPacing=stagePacing(join(c.path,'Game'));
@@ -464,15 +494,7 @@ try {
         signal,
         onStart({ bridge, child, dir }) {
           c.pid = child.pid;
-          if(values.background && child.pid) {
-            const helper=spawn(windowHelper,['-WorkerId',String(child.pid),'-WorkerExe',join(c.path,'Game','bin','AnomalyDX11.exe')],
-              {windowsHide:true,stdio:'ignore'});
-            helper.once('error',error=>control.abort(error));
-            helper.once('exit',code=>{
-              if(code!==0 && child.exitCode===null) control.abort(Error('Test window helper failed for '+c.id));
-            });
-            helper.unref();
-          }
+          if(values.background) backgroundClient(windowHelper,c.path,child,control);
           c.bridge = bridge;
           writeFileSync(join(dir, 'test.flag'), '', { flag: 'wx' });
         },
@@ -579,7 +601,37 @@ try {
     );
     result.duplicate = { id: a.id, code: frame.code, online: host.server.stats().online };
   }
+  async function exerciseMixed() {
+    await check('both live scenes and persistent logins ready for the mixed run',()=>
+      clients.every(c=>c.welcome?.worldId && c.welcome?.characterId && Array.isArray(c.scene?.rows) &&
+        c.state && c.scene.peers?.some(p=>p.id===clients.find(other=>other!==c).id)));
+    const {runMixedSoak}=await import('./mixed-soak.mjs');
+    let restarting;
+    const restartServer=values['mixed-restart'] ? ({signal:restartSignal})=>{
+      restarting=(async()=>{
+        await readyForInterruption();
+        restartSignal.throwIfAborted();
+        await stop();
+        restartSignal.throwIfAborted();
+        host=await run(root,{simulation});
+        return host.server;
+      })();
+      return restarting;
+    } : undefined;
+    try {
+      result.mixed=await runMixedSoak({plan:mixed,relay,server:host.server,localInvites:local,humans:clients,
+        output:join(report,'mixed-soak.ndjson'),disposable:true,signal,durationMs:mixedSeconds*1000,restartServer,
+        ...(travelPlan && {zoneLevels:travelPlan.zoneLevels,zoneTimeoutMs:180000,restartTimeoutMs:150000,maxHumanRetries:10})});
+    } finally {
+      // A late start on timeout still belongs to this test. Let outer cleanup see it.
+      await restarting?.catch(()=>{});
+    }
+    await check('both native clients see only each other after synthetic clients leave',()=>
+      host.server.stats().online===2 && both() && clients.every(c=>c.render?.objects.length===1));
+  }
   if (values.garbage) {
+    if(mixed) await exerciseMixed();
+    const logins=clients.map(c=>c.welcomes);
     const travel = async (c, level) => {
       c.arrival = undefined;
       const verb = level === 'l02_garbage' ? 'garbage' : 'cordon';
@@ -595,7 +647,7 @@ try {
           if (c.arrival && !c.arrival.accepted) throw Error('Server refused transfer');
           const frame = replicas(c);
           return (
-            c.welcomes === 1 &&
+            c.welcomes === logins[clients.indexOf(c)] &&
             c.arrival?.spawn.level === level &&
             c.scene &&
             frame?.registry > 0 &&
@@ -640,19 +692,22 @@ try {
       () =>
         !a.actor.peers &&
         !b.actor.peers &&
-        clients.every((c) => c.welcomes === 1 && c.scene.peers.length === 0),
+        clients.every((c) => c.welcomes === logins[clients.indexOf(c)] && c.scene.peers.length === 0),
     );
     await travel(b, 'l01_escape');
     await check(
       'both return to Cordon on original sessions',
-      () => both() && clients.every((c) => c.welcomes === 1),
+      () => both() && clients.every((c) => c.welcomes === logins[clients.indexOf(c)]),
     );
     const logs = readFileSync(join(root, 'logs/server.log'), 'utf8');
     if (values.simultaneous) {
       const ready = [...logs.matchAll(/Anomaly ready in ([a-z0-9_]+)/g)].map(([, level]) => level).sort();
       if (ready.join(',') !== 'l01_escape,l02_garbage') throw Error('Expected one ready worker on each visited map');
     }
-    await check('one process per visited map', () => [...logs.matchAll(/Anomaly ready in /g)].length === 2);
+    await check('one worker per visited map per server lifetime', () => {
+      const levels=[...logs.matchAll(/Anomaly ready in ([a-z0-9_]+)/g)].map(m=>m[1]).sort();
+      return levels.join(',')===(result.mixed?.restarts?'l01_escape,l01_escape,l02_garbage':'l01_escape,l02_garbage');
+    });
   } else {
     if (values.geometry)
       await check('both clients joined a geometry-enabled server', () =>
@@ -698,36 +753,40 @@ try {
         a.welcome.characterId !== b.welcome.characterId &&
         a.welcome.worldId === b.welcome.worldId,
     );
+    if(stashPair) {
+      const {openStashPairWorker,planStashPairWorker,checkpointStashPairPoses}=await import('./stash-pair-worker.mjs');
+      const {runPairedStashProjection}=await import('./stash-projection.mjs');
+      const database=join(root,'data/world.sqlite');
+      const geometry=values.geometry && (await import('../src/geometry.mjs')).loadGeometry(values.geometry);
+      const pose=c=>c.state?.players?.find(player=>player.id===c.id);
+      const near=(c,p)=>p && Math.hypot(c.actor.x-p.x,c.actor.y-p.y,c.actor.z-p.z)<=0.55;
+      await check('both authenticated actors have accepted Cordon positions',()=>clients.every(c=>
+        c.state?.ack>0 && c.actor?.level==='l01_escape' && near(c,pose(c))));
+      const plan=await planStashPairWorker({host:worker,worldId:a.welcome.worldId,disposable:true,signal,geometry,
+        poses:clients.map(c=>({...pose(c),level:c.actor.level}))});
+      if(plan.reposition) {
+        const before=clients.map(c=>c.welcomes);
+        await stop();
+        checkpointStashPairPoses({database,plan,clients,disposable:true,serverStopped:true});
+        host=await run(root,{simulation});
+        await check('both test characters resume at verified stash positions',()=>both() && clients.every((c,i)=>
+          c.welcomes>before[i] && c.welcome.characterId===c.firstWelcome.characterId && c.state?.ack>0 &&
+          near(c,pose(c)) && near(c,plan.poses[i])),20000);
+      }
+      const pair=await openStashPairWorker({host:worker,clients,database,disposable:true,signal,geometry,plan});
+      try {
+        result.stashProjection=await runPairedStashProjection({
+          peers:pair.peers,stashId:pair.stashId,disposable:true,signal});
+        console.log('PASS both clients display and withdraw one native stash');
+      } finally { await pair.close(); }
+    }
     if(values.pacing) {
       for (const c of clients) {
         const path=join(c.dir,'pacing.txt');
         c.startBytes=existsSync(path)?statSync(path).size:0;
       }
     }
-    if(mixed) {
-      const {runMixedSoak}=await import('./mixed-soak.mjs');
-      let restarting;
-      const restartServer=values['mixed-restart'] ? ({signal:restartSignal})=>{
-        restarting=(async()=>{
-          await readyForInterruption();
-          restartSignal.throwIfAborted();
-          await stop();
-          restartSignal.throwIfAborted();
-          host=await run(root,{simulation});
-          return host.server;
-        })();
-        return restarting;
-      } : undefined;
-      try {
-        result.mixed=await runMixedSoak({plan:mixed,relay,server:host.server,localInvites:local,humans:clients,
-          output:join(report,'mixed-soak.ndjson'),disposable:true,signal,durationMs:mixedSeconds*1000,restartServer});
-      } finally {
-        // A late start on timeout still belongs to this test. Let outer cleanup see it.
-        await restarting?.catch(()=>{});
-      }
-      await check('both native clients see only each other after synthetic clients leave',()=>
-        host.server.stats().online===2 && both() && clients.every(c=>c.render?.objects.length===1));
-    }
+    if(mixed) await exerciseMixed();
     if(values.pacing && !mixed) await sleep(20000);
     await sleep(1500);
     await issue(b, 'probe');
@@ -1400,7 +1459,7 @@ try {
   control.abort();
   await relay?.close();
   await Promise.allSettled(clients.map((c) => c.task));
-  for(const c of clients)c.removeStash?.();
+  for(const c of clients){ c.removeStash?.(); c.removeProjection?.(); }
   await stop();
   if(values.clearance){
     const log=readFileSync(join(root,'logs/server.log'),'utf8');
@@ -1416,7 +1475,7 @@ try {
   }
   simulation?.close();
   storyWorld?.close();
-  await worker?.stop();
+  try { await worker?.stop(); } finally { removeStashWorker?.(); }
   if (worker && values['peer-light']) {
     try {
       const {checkSchedule}=await import('./native-duel.mjs');
@@ -1469,6 +1528,10 @@ try {
       }
       const { rmdirSync } = await import('node:fs');
       for (const file of readdirSync(c.dir)) {
+        if(stashPair && /^stash-projection-[a-f0-9]{32}\.(check|report)$/.test(name)){
+          copyFileSync(join(c.dir,name),join(report,c.id+'-'+name));
+          unlinkSync(join(c.dir,name));
+        }
         if(values.stash && /^stash-probe-[0-9a-f-]{36}\.txt$/.test(file)){
           copyFileSync(join(c.dir,file),join(report,file));
           unlinkSync(join(c.dir,file));

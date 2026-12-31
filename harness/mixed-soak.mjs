@@ -197,7 +197,16 @@ function openBot(bot, fail, timeoutMs, moveMs, sceneMs, restore = false) {
     fail(Error(`${bot.id}: ${error.message}`));
   });
   link.step = (now) => {
-    if (link.expectedClose || link.suspended) return;
+    if (link.expectedClose) return;
+    if (link.suspended) {
+      // Mirror the native bridge heartbeat even while a cold zone suppresses scenes.
+      if (link.target && now >= link.nextPing) {
+        if (!link.session.send({type:'ping'})) throw Error(`${bot.id} stalled during zone heartbeat`);
+        link.nextPing=now+2000;
+        bot.zonePings=(bot.zonePings??0)+1;
+      }
+      return;
+    }
     if (now - (link.lastState ?? link.start) > timeoutMs) throw Error(`${bot.id} timed out waiting for a player snapshot`);
     if ((link.pending && now - link.pending.at > timeoutMs) ||
         (link.sceneAt !== undefined && now - link.sceneAt > timeoutMs)) throw Error(`${bot.id} timed out waiting for a move or scene`);
@@ -442,12 +451,14 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
       await until(`${bot.id} drains before travel`, () => !link.pending && link.sceneAt === undefined);
       write('zone-start', { id: bot.id, from, target });
       link.target = target;
-      link.session.send({ type: 'travel', level: target });
+      link.nextPing = started + 2000;
+      const pingsBefore = bot.zonePings ?? 0;
+      if (!link.session.send({ type: 'travel', level: target })) throw Error(`${bot.id} stalled during zone request`);
       await until(`${bot.id} receives its new zone and player snapshot`, () => !link.target && link.pose?.level === target, zoneTimeoutMs);
       link.suspended = false;
       await until(`${bot.id} receives a scene and converges in both human views`, () =>
         ready(bot) && seen(bot.id, target === origin));
-      write('zone-end', { id: bot.id, from, target, recoveryMs: round(performance.now() - started) });
+      write('zone-end', { id: bot.id, from, target, pings:(bot.zonePings??0)-pingsBefore, recoveryMs: round(performance.now() - started) });
     }
   }
 

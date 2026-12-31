@@ -1,0 +1,263 @@
+-- Disposable visual projection. Only the render-only Monolith binding may
+-- create this representation. The stock inventory box lives on the worker.
+local model = [[dynamics\devices\dev_rukzak\dev_rukzak]]
+local max_rows = 8
+local max_frame = 2048
+
+local function token(value, size, pattern)
+    return type(value) == 'string' and #value == size and value:match(pattern) ~= nil
+end
+
+local function hex(value, size)
+    return token(value,size,'^[a-f0-9]+$')
+end
+
+local function uuid(value)
+    if type(value) ~= 'string' or #value ~= 36 then return false end
+    local a,b,c,d,e = value:match('^([a-f0-9]+)%-([a-f0-9]+)%-(4[a-f0-9]+)%-([89ab][a-f0-9]+)%-([a-f0-9]+)$')
+    return a and #a == 8 and #b == 4 and #c == 4 and #d == 4 and #e == 12
+end
+
+local function map(value)
+    return type(value) == 'string' and #value <= 64 and value:match('^[a-z0-9_]+$') ~= nil
+end
+
+local function fields(line)
+    local result = {}
+    for word in line:gmatch('[^ ]+') do result[#result+1] = word end
+    if table.concat(result,' ') == line then return result end
+end
+
+local function integer(value)
+    if type(value) ~= 'string' or #value > 16 or not value:match('^%d+$') then return end
+    local number = tonumber(value)
+    if number and number <= 9007199254740991 and number % 1 == 0 then return number end
+end
+
+local function coordinate(value)
+    if type(value) == 'string' and #value <= 32 and value:match('^[%d.eE+%-]+$') then
+        local number = tonumber(value)
+        if number and math.abs(number) <= 100000 then return number end
+    end
+end
+
+local function same_scope(a,b)
+    return a and b and a.generation == b.generation and a.worldId == b.worldId
+        and a.characterId == b.characterId and a.level == b.level
+end
+
+local function scope_from(header)
+    if header and uuid(header[2]) and hex(header[3],32) and uuid(header[4]) and map(header[5]) then
+        return {generation=header[2],worldId=header[3],characterId=header[4],level=header[5]}
+    end
+end
+
+-- The normal bridge writes both the generation header and stash-session row.
+-- A stale sidecar or a scene for another character cannot supply this scope.
+function scene_scope(text, current_map, pinned)
+    if type(text) ~= 'string' or #text > 65536 or text:sub(-5) ~= '\nEND\n' then return end
+    local key = text:match('^([^ ]+) %d+ %d+ %d+ %d+\n')
+    local scope
+    for line in text:gmatch('[^\n]+') do
+        if line:sub(1,14) == 'stash-session ' then
+            local row = fields(line)
+            if scope or not row or #row ~= 5 or row[2] ~= key or row[5] ~= current_map then return end
+            scope = scope_from(row)
+            if not scope then return end
+        end
+    end
+    if scope then
+        if not pinned or same_scope(scope,pinned) then return scope end
+    elseif pinned and key == pinned.generation and current_map == pinned.level then
+        return scope_from({false,pinned.generation,pinned.worldId,pinned.characterId,pinned.level})
+    end
+end
+
+local function parse(text,run,scope,now)
+    if type(text) ~= 'string' or #text > max_frame or text:sub(-5) ~= '\nEND\n'
+        or type(now) ~= 'number' then return end
+    local lines = {}
+    for line in text:gmatch('([^\n]*)\n') do lines[#lines+1] = line end
+    local header = fields(lines[1] or '')
+    if not header or (#header ~= 8 and not (#header == 9 and header[9] == 'missing'))
+        or header[1] ~= 'ZM_STASH_VIEW_1'
+        or header[6] ~= run or not same_scope(scope_from(header),scope) then return end
+    local sequence, deadline = integer(header[7]), integer(header[8])
+    if not sequence or sequence == 0 or not deadline or deadline < now or deadline > now + 4 then return end
+    if #lines < 2 or #lines > max_rows + 2 then return end
+    local rows, seen = {}, {}
+    for index=2,#lines-1 do
+        local row = fields(lines[index])
+        if not row or #row ~= 6 or row[1] ~= 'box' or not uuid(row[2]) or seen[row[2]] then return end
+        local revision,x,y,z = integer(row[3]),coordinate(row[4]),coordinate(row[5]),coordinate(row[6])
+        if not revision or not x or not y or not z then return end
+        seen[row[2]] = true
+        rows[#rows+1] = {id=row[2],revision=revision,x=x,y=y,z=z}
+    end
+    return sequence,rows,header[9] == 'missing'
+end
+
+local function same_anchor(a,b)
+    return a.x == b.x and a.y == b.y and a.z == b.z
+end
+
+local function readback(proxy,row)
+    assert(proxy:get_physics_shell() == nil and proxy:get_collidable() == false
+        and proxy:get_obstacle() == false and proxy:get_cam_collide() == false
+        and proxy:get_use_ph_shapes() == false and proxy:get_toplevel_parent() == nil
+        and proxy:get_visible() == true and proxy:get_model() == model, 'unsafe stock visual')
+    proxy:force_update_xform(false)
+    local p = proxy:get_transform().c
+    assert(math.abs(p.x-row.x)<0.025 and math.abs(p.y-row.y)<0.025 and math.abs(p.z-row.z)<0.025,
+        'visual anchor mismatch')
+    return {id=row.id,revision=row.revision,x=p.x,y=p.y,z=p.z}
+end
+
+local function clear_native_space(row)
+    local found = false
+    level.iterate_nearest(vector():set(row.x,row.y,row.z),0.5,function(object)
+        if object and object:section() == 'inv_backpack' then found = true; return true end
+        return false
+    end)
+    assert(not found,'local backpack at projected anchor')
+end
+
+local function prepare(visual)
+    if type(level.add_visual_attachment) ~= 'function' or type(level.get_attachment) ~= 'function'
+        or type(level.remove_attachment) ~= 'function' or type(level.iterate_nearest) ~= 'function'
+        or not game or type(game.prefetch_model) ~= 'function' then return false end
+    local ini = system_ini()
+    if not ini:section_exist('inv_backpack') then return false end
+    local stock = ini:r_string('inv_backpack','visual')
+    if type(stock) ~= 'string' or stock:lower():gsub('/','\\') ~= model .. '.ogf' then return false end
+    if not getFS():exist('$game_meshes$',visual .. '.ogf') then return false,'mesh-unavailable' end
+    if visual ~= model then return false end
+    game.prefetch_model(model)
+    return true
+end
+
+function new(run)
+    assert(hex(run,32),'invalid disposable projection run')
+    local roots, marker, seen = {}, {}, {}
+    local current, highest, previous, mounted, blocked, retired
+    local prepared = false
+
+    local function name(id)
+        return 'zonem_stash_view_' .. run .. '_' .. id:gsub('%-','')
+    end
+
+    local function remove(id)
+        local proxy = level.get_attachment(name(id))
+        if proxy and proxy.userdata == marker then
+            proxy:set_visible(false)
+            level.remove_attachment(proxy)
+            assert(level.get_attachment(name(id)) == nil,'visual root survived teardown')
+        end
+        roots[id] = nil
+    end
+
+    local function clear()
+        mounted = nil
+        local ok = true
+        for id in pairs(roots) do if not pcall(remove,id) then ok = false end end
+        return ok
+    end
+
+    local function result(status,rows)
+        return {status=status,sequence=highest or 0,rows=rows or {}}
+    end
+
+    local function withdraw(status)
+        if not clear() then return result('blocked') end
+        return result(status)
+    end
+
+    local function reset()
+        if current then retired = current.generation end
+        current = nil
+        prepared = false
+        return withdraw('clear')
+    end
+
+    local function draw(rows, is_new)
+        if #rows > 0 and not prepared then
+            local ok,reason = prepare(model)
+            if not ok then return nil,reason end
+            prepared = true
+        end
+        local wanted, report, next_seen = {}, {}, {}
+        for _,row in ipairs(rows) do wanted[row.id] = true end
+        for id in pairs(roots) do if not wanted[id] then remove(id) end end
+        for _,row in ipairs(rows) do
+            local old = seen[row.id]
+            assert(not old or (row.revision >= old.revision and same_anchor(row,old)),'stash anchor or revision changed')
+            local proxy = level.get_attachment(name(row.id))
+            if is_new then clear_native_space(row) end
+            if not roots[row.id] then
+                assert(not proxy,'visual root name already occupied')
+                proxy = assert(level.add_visual_attachment(name(row.id),model),'stock render model contents unavailable')
+                local ok = pcall(function() proxy.userdata = marker; assert(proxy.userdata == marker) end)
+                if not ok then
+                    level.remove_attachment(proxy)
+                    error('visual root ownership unavailable')
+                end
+                roots[row.id] = true
+                local registered = level.get_attachment(name(row.id))
+                assert(registered and registered.userdata == marker,'visual root was not registered')
+                proxy:set_position(row.x,row.y,row.z)
+            end
+            assert(proxy and proxy.userdata == marker,'visual root ownership changed')
+            report[#report+1] = readback(proxy,row)
+            next_seen[row.id] = row
+        end
+        seen = next_seen
+        return report
+    end
+
+    local function update(text,scope,now)
+        if not scope then return reset() end
+        if scope.generation == retired then return withdraw('clear') end
+        if not same_scope(current,scope) then
+            if current and current.generation == scope.generation then
+                reset()
+                return result('blocked')
+            end
+            if current then retired = current.generation end
+            if not clear() then return result('blocked') end
+            current,seen = scope,{}
+        end
+        local sequence,rows,missing = parse(text,run,scope,now)
+        if not sequence then return withdraw('clear') end
+        if missing and #rows > 0 and sequence >= (highest or 0)
+            and (sequence ~= highest or text == previous) then
+            highest,previous = sequence,text
+            local ok,_,reason = pcall(prepare,model .. '_zonem_missing_' .. run)
+            return withdraw(ok and reason == 'mesh-unavailable' and reason or 'blocked')
+        end
+        if sequence == highest and text == previous and blocked then return withdraw(blocked) end
+        local repeated = sequence == highest and text == previous and mounted
+        if highest and sequence <= highest and not repeated then return withdraw('clear') end
+        highest,previous = sequence,text
+        local ok,report,reason = pcall(draw,rows,not repeated)
+        if not ok or not report then
+            blocked = ok and reason or 'blocked'
+            return withdraw(blocked)
+        end
+        blocked = nil
+        mounted = true
+        return result('ok',report)
+    end
+
+    local function aim_point(id)
+        local row = mounted and seen[id]
+        local proxy = row and level.get_attachment(name(id))
+        if not proxy or proxy.userdata ~= marker then return end
+        clear_native_space(row)
+        local position = readback(proxy,row)
+        local center = proxy:get_center()
+        if math.abs(center.x) > 0.75 or math.abs(center.y) > 0.75 or math.abs(center.z) > 0.75 then return end
+        return {x=position.x+center.x,y=position.y+center.y,z=position.z+center.z},name(id)
+    end
+
+    return {update=update,reset=reset,aim_point=aim_point}
+end
