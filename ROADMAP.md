@@ -52,6 +52,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Expose tick rate, visibility settings, live ban lists, health and audit reports, character persistence and [backup management](docs/backups.md). [Server settings](docs/dedicated.md)
 - [x] Accept an existing game in [server setup](docs/setup-worker.md), validate [multi-map provisioning](docs/provision-zones.md) and check [launcher install readiness](docs/launcher-ui.md).
 - [x] Configure the first four separately provisioned simulation maps with [verified stock portals](docs/map-verification.md).
+- [x] [Rehearse the reciprocal Darkscape route](docs/paired-route.md) against stock data and check paired client traces. Live contact beyond Cordon and Garbage still needs a three-worker run.
 - [x] Start native populations on 21 [stock surface maps](docs/catalogue.md), validate round-trip routes, and reserve occupied maps during bounded cold starts. [Lifecycle checks](test/zones.test.mjs)
 - [x] Add optional new-character [map rotation](docs/rotation.md) for Cordon and Garbage. Verify ordered admissions, prewarming, capacity checks and saved spawns with the dedicated server and an injected worker.
 - [x] Show compatibility and map, preflight credentials and automatically start fresh Cordon sessions from **Join server**. Check loopback TLS, two independent launcher installations and server restart recovery. [Playtest harness](harness/playtest.mjs)
