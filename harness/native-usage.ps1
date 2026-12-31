@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)][string]$Report,
     [ValidateRange(1, 86400)][int]$Seconds = 3600,
     [ValidateRange(1, 60)][int]$Interval = 5,
-    [string]$StopOnReport
+    [string]$StopOnReport,
+    [int]$ParentPid = 0
 )
 $ErrorActionPreference = 'Stop'
 if ($Roots.Count -gt 32) { throw 'Expected at most 32 distinct test roots.' }
@@ -44,6 +45,7 @@ try {
         }
         $writer.WriteLine(($row | ConvertTo-Json -Depth 4 -Compress))
         $writer.Flush()
+        if ($ParentPid -gt 0 -and -not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }
         if ($StopOnReport -and (Test-Path -LiteralPath $StopOnReport -PathType Leaf)) { break }
         if ($clock.Elapsed.TotalSeconds + $Interval -gt $Seconds) { break }
         Start-Sleep -Seconds $Interval

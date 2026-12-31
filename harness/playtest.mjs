@@ -336,6 +336,11 @@ function replicas(c) {
   }
 }
 try {
+  if (mixed && process.platform === 'win32') {
+    const { watchSoakStorage } = await import('./soak-storage.mjs');
+    result.storage = watchSoakStorage(control, report);
+    signal.throwIfAborted();
+  }
   if(values['mixed-protect']) {
     // Disposable fixture only. No item grants, account changes or production config.
     const cfg=join(root,'server.cfg');
@@ -643,6 +648,14 @@ try {
       })();
       return restarting;
     } : undefined;
+    let finishUsage;
+    if (process.platform === 'win32') {
+      const { sampleMixedUsage } = await import('./mixed-usage.mjs');
+      finishUsage = sampleMixedUsage({
+        roots:[...clients.map(c=>join(c.path,'Game')),values.worker,values.garbage].filter(Boolean),
+        report,seconds:mixedSeconds
+      });
+    }
     try {
       result.mixed=await runMixedSoak({plan:mixed,relay,server:host.server,localInvites:local,humans:clients,
         output:join(report,'mixed-soak.ndjson'),disposable:true,protectObservers:values['mixed-protect'],signal,durationMs:mixedSeconds*1000,restartServer,
@@ -650,6 +663,10 @@ try {
     } finally {
       // A late start on timeout still belongs to this test. Let outer cleanup see it.
       await restarting?.catch(()=>{});
+      if (finishUsage) {
+        try { result.nativeUsage = await finishUsage(); }
+        catch { result.nativeUsage = { unavailable:true }; }
+      }
     }
     await check('both native clients see only each other after synthetic clients leave',()=>
       host.server.stats().online===2 && both() && clients.every(c=>c.render?.objects.length===1));
@@ -1485,6 +1502,7 @@ try {
     const remaining = await listServers(descriptor);
     await check('graceful game shutdown unlists the server', () => remaining.length === 0);
   }
+  signal.throwIfAborted();
   result.ok = true;
 } catch (e) {
   result.error = e.message;

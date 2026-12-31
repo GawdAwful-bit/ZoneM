@@ -4,6 +4,7 @@ import { mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync } from 'node:fs
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
+import { sampleMixedUsage } from '../harness/mixed-usage.mjs';
 import { summarizeNativeUsage } from '../harness/native-usage.mjs';
 
 const sample={slot:0,pid:11,started:'2026-02-01T00:00:00Z',cpuMs:125,
@@ -28,6 +29,26 @@ test('invalid or ambiguous observations cannot produce utilization',async()=>{
     [row(0,{...sample,started:'wrong'})],[row(0,sample),row(1000,{...sample,cpuMs:10})]])
     await assert.rejects(summarizeNativeUsage(trace));
 });
+test('paired sampler refuses duplicate roots before creating a trace',()=>{
+  assert.throws(()=>sampleMixedUsage({roots:['test','TEST'],report:'.',seconds:60}),/Duplicate/);
+});
+
+test('paired sampler passes roots as data and stops promptly, even without any games',
+  {skip:process.platform!=='win32'}, async t=>{
+    const report=mkdtempSync(join(tmpdir(),'zonem-mixed-usage-'));
+    t.after(()=>rmSync(report,{recursive:true,force:true}));
+    const roots=['alpha \'$','bravo & guest','cordon','garbage'].map(name=>join(report,name));
+    for(const dir of roots){
+      mkdirSync(join(dir,'bin'),{recursive:true});
+      writeFileSync(join(dir,'bin','AnomalyDX11.exe'),'');
+    }
+    const end=sampleMixedUsage({roots,report,seconds:30});
+    const data=await end();
+    assert.equal(data.slots,4);
+    assert.deepEqual(data.workers,[]);
+    assert.throws(()=>sampleMixedUsage({roots,report,seconds:30}),/already exists/);
+  });
+
 test('Windows sampler ignores games outside its roots and will not overwrite an existing trace',
   {skip:process.platform!=='win32'},async t=>{
     const root=mkdtempSync(join(tmpdir(),'zonem-native-sampler-'));

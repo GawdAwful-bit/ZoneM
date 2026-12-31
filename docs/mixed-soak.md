@@ -24,6 +24,16 @@ A separate short run passed all 27 checks on Windows. Two disposable games used 
 
 After the crowd left, both real games saw only each other. They moved into Garbage separately, met there, split across maps and returned to the already running Cordon simulation on the same sessions. Both games exited cleanly. Rechecked CoP `M_CHANGE_LEVEL` handling, xrRazom's host transition in `xrr_net_level_change.cpp` and the pinned Monolith level changer. The [paired route comparison](paired-route.md) still applies. This verifies short-session travel and reconnection. It does not reproduce multi-hour play or explain the unprotected health loss above.
 
+### Windows process trace
+
+On Windows, the mixed phase launches the [process sampler](native-usage.md) through PowerShell 7. It writes `mixed-native.ndjson` in the run directory at three-second intervals. Slots 0 and 1 are the two games. Any supplied worker and Garbage worker follow, in that order. Process generations stay separate through server restarts. The parent report includes `nativeUsage`. If the sampler fails the report marks that evidence unavailable, and no memory conclusion can be drawn. Stop requests and the parent PID limit the sampler lifetime. Windows tests used paths with spaces, punctuation and no running game in those directories.
+
+### Windows free space during a run
+
+The Windows mixed playtest now watches the system, temporary and report volumes before launch and every second through the final assertions. It records minimum available bytes and cancels through the playtest's existing abort controller on a failed read or less than 8, 1 or 2 GiB free respectively. The controller belongs to this run. The monitor never searches for game processes, deletes files or changes Windows settings. A sudden pagefile allocation can still cross the threshold between samples. Run the [native capacity check](native-resources.md) as well.
+
+CoP's `xrEngine/Stats.cpp` and Monolith's counterpart sample allocator activity. xrRazom's `net/xrr_perf_probe.cpp` times zones with QPC. None of those checks covers a volume shared by multiple game processes. The harness samples that host resource outside the games. The storage and mixed-soak test suites passed 12 tests including cancellation under simulated pagefile growth, and a live Windows read returned both samples on all three paths.
+
 ## Wire into the disposable playtest
 
 Create the plan before provisioning. Keep the existing human invite import and controllers. Use the plan's comma-separated account list and set the shared relay cap to the total player count. The existing dedicated `maxPlayers` must also accommodate the total. Keep all listeners on `127.0.0.1` and use a fresh private server root and two disposable game directories.
