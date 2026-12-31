@@ -102,6 +102,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Pass [92 paired checks](docs/active-objects.md#two-client-patrol-result) with two real games in separate bandit and military firefights about 394 metres apart on the experimental worker.
 - [x] Compare [native PvP and xrRazom targeting](docs/ai-reference.md) and [actor proxies](docs/peer-actors.md). Feed accepted, expiring player positions to an opt-in [worker scheduler](docs/references.md#scheduling-distant-fights) with a separate engine log check in the [duel harness](harness/native-duel.mjs). Live validation pending.
 - [x] Verify [stock navigation vertex placement](docs/targeting.md#checking-native-navigation-and-enemy-selection) at two separate player locations in a real Cordon worker. Servers with pinned portal data derive both IDs on the host.
+- [x] Run the [per-player scheduler](docs/targeting.md#peer-scheduling-and-firearm-contacts) in two real games. Test stock firearm type and impulse on a separate isolated native worker. Repeat paired validation after the damage change.
 - [ ] Resolve inconsistent return fire across distant engagements and verify it repeatedly with real clients.
 - [ ] Expand individual player targeting to the full host population. Verify independent targeting, return fire, mutant attacks and damage received by the correct player. Preserve Anomaly's loot menu, tool requirements and item metadata.
 - [x] Preserve a native stalker corpse and its identity through a clean, full process restart using automatic [server world snapshots](docs/worker-saves.md). Reproduce with the [restart harness](harness/native-save.mjs).
@@ -160,6 +161,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Exercise transactional storage and withdrawal of owned items against an [isolated container ledger](docs/containers.md). Native stash interactions remain unwired.
 - [x] Test the [stash request adapter](docs/stash-world.md) with trusted sessions and a verified backpack. The player menu and server wiring remain open.
 - [x] Exercise an isolated [pending receipt journal](docs/receipt-journal.md) across process exit and commit retries. Worker recovery and native save coordination remain open.
+- [x] Exercise an opt-in [receipt journal in the simulation mailbox](docs/receipt-journal.md). Managed startup recovery and definitive negative replies remain open.
 - [ ] Implement the remaining native inventory integration for equipment, containers, pickups, drops and transfers. Race two clients for the same item and test disconnects mid-transfer.
 - [x] Gate PM damage on matching magazine evidence and exercise delayed observations, replay rejection and reloads. [Shot policy](docs/shot-policy.md)
 - [x] Require magazine evidence and compatible reserve counts across weapon sections. [Policy tests](test/scene.test.mjs)

@@ -142,3 +142,33 @@ test('native hits carry the target revision from capture, even when a newer snap
     lua.global.close();
   }
 });
+
+test('native gunfire uses the worker weapon config and firearm damage type', async t=>{
+  const lua=await Lua.create();
+  t.after(()=>lua.global.close());
+  const script=readFileSync(new URL('../dedicated/zonem_host.script',import.meta.url),'utf8');
+  lua.ctx.host=script+'\nreturn serve';
+  await lua.doString(`
+    local serve=assert(loadstring(host))()
+    local impact, calls=nil,0
+    db={actor={id=function() return 1 end, alive=function() return true end}}
+    local victim={id=function() return 2 end,name=function() return 'bandit' end,
+      section=function() return 'sim_default_bandit_0' end, alive=function() return true end,
+      death_time=function() return 0 end,is_stalker=function() return true end,
+      get_bone_id=function() return 7 end,hit=function(_,v) impact=v; calls=calls+1 end}
+    level={object_by_id=function(id) if id==2 then return victim end end}
+    local stock={hit_type='fire_wound',hit_power='0.45, 0.45',hit_impulse='20'}
+    ini_sys={section_exist=function(_,s) return s=='wpn_pm' end,
+      r_string_ex=function(_,s,k) assert(s=='wpn_pm'); return stock[k] end}
+    function vector() return {set=function(_,x,y,z) return {x=x,y=y,z=z} end} end
+    hit=setmetatable({wound=2,fire_wound=1},{__call=function() return {} end})
+    assert(serve('hit',victim,'wpn_pm',' 0 0 1')=='hit')
+    assert(impact.type==hit.fire_wound and impact.impulse==20 and impact.power==0.45)
+    assert(impact.draftsman==db.actor and impact.direction.z==1 and impact.bone=='bip01_spine')
+    stock.hit_type='wound'
+    assert(serve('hit',victim,'wpn_pm',' 0 0 1')=='none')
+    stock.hit_type='fire_wound'
+    stock.hit_impulse='-20'
+    assert(serve('hit',victim,'wpn_pm',' 0 0 1')=='none' and calls==1)
+  `);
+});

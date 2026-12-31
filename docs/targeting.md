@@ -67,3 +67,11 @@ The [duel harness](../harness/native-duel.mjs) accepts `--spawn PATH_TO_ALL_SPAW
 | Stock cross table | 137 | 430480 / 121319 | 444 / 451 | 47 / 0 | 8 / 0 |
 
 Both chosen NPCs were live throughout the recorded samples. Their sight queries were always false. Hits can come from other gunmen in each group. The native placement correction is verified for these starting positions. Return fire, movement between graph cells, multiple floors and cold restore still require testing.
+
+## Peer scheduling and firearm contacts
+
+The [original bullet path](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/ShootingObject.cpp#L510) and [Monolith](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/ShootingObject.cpp#L555) use firearm damage for bullets. [xrRazom](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom/core/xrr_hit_wire.h#L60-L70) retains the hit type, impulse and armor piercing for host application. ZoneM now checks the host weapon section for firearm damage and uses its impulse. The stock script hit binding has no ammunition-specific armor piercing field. The body still uses a torso approximation.
+
+With peer scheduling enabled and both cross-table IDs verified, the two fixed targets drew 2 and 0 group hits in the first 35-second trial. After the firearm change they drew 3 and 71. These targets never go down. These are counts of native events, not estimates of player survival. The private actor stayed at the same coordinates in both trials. Native acquisition varies across runs.
+
+In a separate paired run **before** the firearm change, the experimental worker logged peer scheduling and passed 92 checks with two real clients. They acknowledged seven and eight strikes and reached 94.5% and 5% health. This result is separate from the downloadable 0.6.1 playtest. Repeat the encounter with both real clients after the firearm change before recommending it for release.

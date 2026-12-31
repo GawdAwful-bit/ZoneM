@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { connectSimulation, trace } from '../src/simulation.mjs';
 import { openLoot } from '../src/loot.mjs';
+import { openReceiptJournal } from '../src/receipt-journal.mjs';
 
 const p = { level:'l01_escape', x:0, y:0, z:0, yaw:0, id:'alpha' };
 const ray = [0,1.55,0,0,0,1];
@@ -22,6 +23,145 @@ test('the host selects the first live body on a plausible player ray and respect
   assert.equal(trace({...p,yaw:Math.PI},ray,[a]),undefined);
   assert.equal(trace(p,ray,[{...a,kind:'m'}]),undefined);
   assert.equal(trace(p,[0,1.5,0,0,-0.24,0.97],[{...a,kind:'m'}]).id,'first');
+});
+
+function journalFixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'zonem-sim-journal-'));
+  const journal = openReceiptJournal(join(dir, 'journal.sqlite'), { worldId: '1'.repeat(32) });
+  const worker = { level: p.level, epoch: '3'.padStart(29, '0') };
+  const write = (name, line) => writeFileSync(join(dir, name), line + '\n');
+  const command = () => {
+    try { return readFileSync(join(dir, 'commands.txt'), 'utf8').trim(); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+  };
+  let seq = 0, sim;
+  const populate = () => write('population-out.txt', `${++seq}\nn body 0 0 2 0 0 s stalker actors/model -\nEND`);
+  const connect = (receiptJournal = journal, workerEpoch = worker.epoch) => {
+    sim = connectSimulation(dir, p.level, { receiptJournal, workerEpoch });
+    return sim;
+  };
+  t.after(() => {
+    sim?.close();
+    journal.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  write('worker-epoch.txt', worker.epoch);
+  return { connect, journal, worker, command, populate, write };
+}
+
+async function untilJournal(label, condition, timeout = 3000) {
+  const deadline = performance.now() + timeout;
+  do {
+    if (condition()) return;
+    await sleep(20);
+  } while (performance.now() < deadline);
+  assert.fail(`Timed out waiting for ${label}`);
+}
+
+test('journaled claim fences the mailbox through ambiguous replies and timeout, then retries original credit', {
+  timeout: 14000,
+}, async (t) => {
+  const { connect, journal, command, populate, write } = journalFixture(t);
+  let reservations = 0, replyFailures = 0, allowReserve = false, allowRecord = false, allowCredit = false;
+  const sim = connect({ ...journal,
+    reserve(intent) {
+      reservations++;
+      if (!allowReserve) throw Error('test journal busy at reserve');
+      return journal.reserve(intent);
+    },
+    recordReply(worker, result) {
+      if (!allowRecord) { replyFailures++; throw Error('test journal busy at reply'); }
+      return journal.recordReply(worker, result);
+    },
+  });
+  const original = randomUUID();
+  const other = { ...p, id: 'bravo' };
+  const inspect = { id: 'body', type: 'loot', seq: 1 };
+  const claim = { ...inspect, type: 'claim', token: 'i-77-1', seq: 2 };
+  const credits = [];
+  const recordLoot = Object.assign((grant) => {
+    credits.push(grant);
+    return allowCredit ? 'queued' : undefined;
+  }, { characterId: original });
+
+  populate();
+  await untilJournal('worker population', () => sim.ready());
+  sim.loot(p, inspect, performance.now());
+  await untilJournal('first inspect', () => command() === '1 inspect body -');
+  write('results.txt', '1 list i-77-1,ammo_9x18_fmj,1,1,7');
+  await untilJournal('authorized list', () => sim.inspectState(p, performance.now(), false)?.rows?.length);
+  sim.loot(p, claim, performance.now(), undefined, () => assert.fail('claim lacks a trusted character'));
+  assert.equal(sim.inspectState(p, performance.now(), false).outcome.accepted, false);
+  sim.loot(p, { ...claim, seq: 3 }, performance.now(), undefined, recordLoot);
+  await untilJournal('reservation failure', () => reservations > 0);
+  assert.equal(command(), '1 inspect body -');
+  assert.deepEqual(journal.list(), []);
+  allowReserve = true;
+  await untilJournal('journaled claim dispatch', () => command()?.includes(' claim '));
+  const [saved] = journal.list();
+  const claimCommand = command();
+  assert.equal(saved.characterId, original);
+  assert.equal(saved.confirmed, false);
+  assert.equal(claimCommand, `${saved.sequence} claim body i-77-1`);
+  write('results.txt', `${saved.sequence} error`);
+  sim.leave(p.id);
+  await sleep(5150);
+
+  populate();
+  await untilJournal('refreshed population', () => sim.ready());
+  sim.loot(other, inspect, performance.now());
+  await sleep(100);
+  assert.equal(command(), claimCommand);
+  assert.deepEqual(credits, []);
+  write('results.txt', `${saved.sequence} none`);
+  await sleep(100);
+  assert.equal(command(), claimCommand);
+  write('results.txt', `${saved.sequence} item ammo_9x18_fmj 1 1 7`);
+  await untilJournal('reply recording failure', () => replyFailures > 0);
+  assert.equal(command(), claimCommand);
+  assert.equal(journal.list()[0].confirmed, false);
+  sim.leave(other.id);
+  populate();
+  await sleep(110);
+  sim.loot(other, { ...inspect, seq: 2 }, performance.now());
+  allowRecord = true;
+  await untilJournal('durable reply and independent credit attempt', () => credits.length > 0);
+  assert.deepEqual(journal.list(), [{ ...saved, confirmed: true }]);
+  await untilJournal('worker mailbox released', () => command() === `${saved.sequence + 1} inspect body -`);
+  write('results.txt', `${saved.sequence + 1} none`);
+  allowCredit = true;
+  await untilJournal('recorded credit applied', () => journal.list().length === 0);
+  assert.ok(credits.length >= 2);
+  for (const grant of credits) assert.deepEqual(grant, saved.grant);
+  assert.deepEqual(sim.collect(p.id), []);
+  assert.equal(sim.inspectState(other, performance.now(), false)?.outcome, undefined);
+});
+
+test('same-epoch reattachment preserves an unresolved reply and fences the on-disk sequence', async (t) => {
+  const { connect, journal, worker, command, populate, write } = journalFixture(t);
+  const grant = { id: randomUUID(), section: 'bandage', count: 1, condition: 1, ammo: 0 };
+  const intent = { worker, characterId: randomUUID(), grant, sequence: 19, target: 'body', token: 'i-77-1' };
+  journal.reserve(intent);
+  write('commands.txt', '19 claim body i-77-1');
+  assert.throws(() => connect(journal, '5'.padStart(29, '0')), /epoch changed/);
+  let sim = connect();
+  const inspect = { id: 'body', type: 'loot', seq: 1 };
+  populate();
+  await untilJournal('worker population', () => sim.ready());
+  sim.loot(p, inspect, performance.now());
+  write('results.txt', '20 item bandage 1 1 0');
+  await sleep(150);
+  assert.equal(command(), '19 claim body i-77-1');
+  write('results.txt', '19 item bandage 1 1 0');
+  await untilJournal('retained claim confirmation', () => journal.list()[0].confirmed);
+  await untilJournal('next inspection', () => command() === '20 inspect body -');
+  sim.close();
+  sim = connect();
+  populate();
+  await untilJournal('reattached population', () => sim.ready());
+  sim.loot(p, inspect, performance.now());
+  await untilJournal('on-disk inspection sequence fence', () => command() === '21 inspect body -');
+  assert.deepEqual(journal.list(), [{ ...intent, confirmed: true }]);
 });
 
 test('competing claims serialize through one private worker and only the first player receives its response', async (t) => {

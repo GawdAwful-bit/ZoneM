@@ -839,7 +839,7 @@ end
 
 local zm_hurt_bones = {"bip01_spine", "bip01_spine1", "bip01_pelvis", "bip01"}
 
-local function apply_hit(npc, amount, ray)
+local function apply_hit(npc, amount, ray, impulse)
     if type(amount) ~= "number" or amount ~= amount or amount <= 0 or amount > 10 then return false end
     local ok, queued = pcall(function()
         local target, actor = zm_death_target(npc)
@@ -866,11 +866,11 @@ local function apply_hit(npc, amount, ray)
         if not x or not y or not z or math.abs(x*x+y*y+z*z-1)>0.025 then return false end
         local direction=vector():set(x,y,z)
         local impact = hit()
-        impact.type = hit.wound
+        impact.type = hit.fire_wound
         impact.power = amount
         impact.direction = direction
         impact.draftsman = actor
-        impact.impulse = 0
+        impact.impulse = impulse
         impact.bone = bone
         target:hit(impact)
         return true
@@ -912,7 +912,10 @@ local function serve(verb,npc,weapon,ray)
     elseif verb=='hit' and npc:alive() and weapon:match('^wpn_[%w_]+$') and ini_sys:section_exist(weapon) then
         local power=ini_sys:r_string_ex(weapon,'hit_power')
         local value=power and tonumber(power:match('^[%d%.]+'))
-        if value and value>0 and value<=10 and apply_hit(npc,value,ray) then return 'hit' end
+        local kind=ini_sys:r_string_ex(weapon,'hit_type')
+        local impulse=tonumber(ini_sys:r_string_ex(weapon,'hit_impulse'))
+        if kind=='fire_wound' and impulse and impulse>=0 and impulse<math.huge and
+            value and value>0 and value<=10 and apply_hit(npc,value,ray,impulse) then return 'hit' end
     end
     return 'none'
 end

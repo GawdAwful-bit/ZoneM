@@ -188,7 +188,7 @@ export function createCorpseAuthority({
     const command = { seq, verb, target, ...(item && { token: item.token }) };
     operation.writing = true;
     try {
-      if (write(command) !== true) return 'retry';
+      if (write(command, item) !== true) return 'retry';
     } finally {
       operation.writing = false;
     }

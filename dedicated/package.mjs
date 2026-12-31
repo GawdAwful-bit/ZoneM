@@ -26,7 +26,7 @@ writeFileSync(
     .replaceAll("'../master/", "'./master/"),
 );
 writeFileSync(resolve(out,'worker.mjs'),readFileSync(resolve(root,'dedicated/worker.mjs'),'utf8')
-  .replace("'../src/maps.mjs'", "'./src/maps.mjs'")
+  .replaceAll("'../src/", "'./src/")
   .replace("'../launcher/controller.mjs'", "'./controller.mjs'"));
 writeFileSync(resolve(out,'provision-zones.mjs'),readFileSync(resolve(root,'dedicated/provision-zones.mjs'),'utf8')
   .replaceAll("'../src/","'./src/"));
@@ -73,6 +73,7 @@ for (const file of [
   'zones.mjs',
   'travel.mjs',
   'portals.mjs',
+  'receipt-journal.mjs',
   'simulation.mjs',
   'scene.mjs',
   'shot-policy.mjs',

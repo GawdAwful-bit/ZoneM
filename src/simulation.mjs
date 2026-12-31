@@ -2,7 +2,9 @@ import { createCorpseAuthority, parseWorkerResult } from './corpses.mjs';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
+import { types } from 'node:util';
 import { createPopulation, populationLevel } from './population.mjs';
+import { isReceiptCharacterId } from './receipt-journal.mjs';
 
 const distance = (a, b) => Math.hypot(a.x-b.x, a.y-b.y, a.z-b.z);
 const id = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -10,6 +12,7 @@ const strikeLifetimeMs = 2000;
 const resultTimeoutMs = 5000;
 const maxReceiptBacklog = 64;
 const receiptRetryMs = [100, 200, 400, 800, 1000];
+const blockedMailbox = (error) => ['EBUSY','EPERM','EACCES'].includes(error.code);
 
 function transientReceiptError(error) {
   // Node SQLite exposes the extended result code; the low byte is the primary code.
@@ -50,7 +53,31 @@ export function trace(pose, ray, rows, geometry) {
   return victim;
 }
 
-export function connectSimulation(dir,level = populationLevel,{npcCombat=false,registry}={}) {
+export function connectSimulation(dir,level = populationLevel,{npcCombat=false,registry,receiptJournal,workerEpoch}={}) {
+  if ((receiptJournal === undefined) !== (workerEpoch === undefined))
+    throw new TypeError('A native receipt journal requires its worker epoch');
+  const receiptWorker = receiptJournal === undefined ? undefined : { level, epoch: workerEpoch };
+  const commandFile = join(dir, 'commands.txt');
+  function checkReceiptEpoch() {
+    if (receiptWorker && readFileSync(join(dir, 'worker-epoch.txt'), 'utf8') !== workerEpoch + '\n')
+      throw Error('Native receipt worker epoch changed');
+  }
+  checkReceiptEpoch();
+  let recovered, unpublished, seq = 0;
+  if (receiptWorker) {
+    const unresolved = receiptJournal.list(receiptWorker).find((entry) => !entry.confirmed);
+    if (unresolved) recovered = { seq: unresolved.sequence, receipt: unresolved.grant.id };
+    seq = receiptJournal.lastSequence(receiptWorker);
+    // Reattaching to the same worker also fences previously sent non-claim commands.
+    try {
+      const current = readFileSync(commandFile, 'utf8');
+      const currentSequence = Number(/^([1-9]\d*) [^\r\n]+\n$/.exec(current)?.[1]);
+      if (!Number.isSafeInteger(currentSequence)) throw Error('Invalid native command sequence');
+      seq = Math.max(seq, currentSequence);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
   const workerHandle = registry?.attach(level);
   const population = createPopulation(level, registry ? {
     project: (rows) => registry.project(workerHandle, rows),
@@ -104,11 +131,21 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
     if (index < 0) return;
     const job = receiptWrites[index];
     try {
-      job.op.recordLoot(job.grant);
+      if (job.op.durable) {
+        const status = receiptJournal.apply(job.op.receipt, (characterId, grant) => {
+          if (characterId !== job.op.characterId) throw Error('Native receipt claimant changed');
+          return job.op.recordLoot(grant);
+        });
+        if (status === undefined) throw Error('Native receipt is unavailable for credit');
+      } else {
+        job.op.recordLoot(job.grant);
+      }
     } catch (error) {
-      if (transientReceiptError(error)) {
+      if (job.op.durable || transientReceiptError(error)) {
         // The worker already consumed the item. Keep the original receipt in
         // the bounded backlog even if its viewer has disconnected.
+        if (job.attempt === 0 && !transientReceiptError(error))
+          console.error('Anomaly loot receipt credit failed', error?.code ?? error.message);
         job.nextAt = now + receiptRetryMs[job.attempt];
         job.attempt = Math.min(job.attempt + 1, receiptRetryMs.length - 1);
         return;
@@ -157,7 +194,7 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
     corpses.leave(viewer);
     viewer.bodyAuthority = undefined;
   }
-  let seq = 0, active, lastRead = -Infinity;
+  let active, lastRead = -Infinity;
   function read(name) {
     try { return readFileSync(join(dir, name), 'utf8'); }
     catch (error) {
@@ -243,13 +280,78 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
       if (entry.strikes.length>16) entry.strikes.shift();
     }
   }
+  function confirmMailbox(entry, result, now) {
+    const parsed = parseWorkerResult('claim', result);
+    if (parsed?.seq !== entry.seq || parsed.kind !== 'item' || now < (entry.retryAt ?? 0)) return;
+    try {
+      const saved = receiptJournal.recordReply(receiptWorker, result);
+      if (!saved?.confirmed || saved.grant.id !== entry.receipt)
+        throw Error('Could not confirm the reserved native receipt');
+      return saved;
+    } catch (error) {
+      if (entry.retryAt === undefined)
+        console.error('Anomaly loot reply journal write failed', error?.code ?? error.message);
+      entry.retryAt = now + receiptRetryMs.at(-1);
+    }
+  }
+  function publishCommand(item, command, expected, next, now) {
+    const direction = item.ray?.slice(3).map((value) => value.toFixed(6)) ?? [];
+    writeFileSync(commandFile+'.tmp',[next,item.verb,item.target,item.weapon,...direction,...(item.key?[item.key]:[])].join(' ')+'\n');
+    if (item.durable) {
+      seq = next;
+      try {
+        receiptJournal.reserve({ worker: receiptWorker, sequence: next, characterId: item.characterId,
+          target: command.target, token: command.token, grant: { ...expected, id: item.receipt } });
+      } catch (error) {
+        // No publish was attempted, even if the journal write outcome is uncertain.
+        unpublished = { seq: next, receipt: item.receipt };
+        pending.unshift(item);
+        throw error;
+      }
+      active = { ...item, seq: next, sentAt: now };
+    }
+    try {
+      renameSync(commandFile+'.tmp',commandFile);
+    } catch (error) {
+      if (item.durable) {
+        if (!blockedMailbox(error)) {
+          // Preserve the claim and invalidate its token as sent if publication is uncertain.
+          console.error('Anomaly loot claim publication is uncertain', error?.code ?? error.message);
+          return true;
+        }
+        // A local file-sharing/access rejection leaves the destination intact.
+        unpublished = { seq: next, receipt: item.receipt };
+        active = undefined;
+      }
+      throw error;
+    }
+    return true;
+  }
   function tick(now) {
     if (now - lastRead < 50) return;
     lastRead = now;
+    checkReceiptEpoch();
     targetTick(now);
     const raw = read('population-out.txt');
     if (raw) population.ingest(raw,now);
-    if (active) {
+    if (recovered) {
+      const result = read('results.txt');
+      if (confirmMailbox(recovered, result, now)) recovered = undefined;
+    }
+    if (active?.durable) {
+      const result = read('results.txt');
+      const saved = confirmMailbox(active, result, now);
+      if (saved) {
+        corpses.complete(active.ticket, result, now);
+        receiptWrites.push({ op: active, nextAt: now, attempt: 0 });
+        active = undefined;
+      } else if (!active.overdue && now - active.sentAt >= resultTimeoutMs) {
+        // The worker might still reply. Keep this one-slot mailbox fenced.
+        corpses.expire(now);
+        active.overdue = true;
+        console.error('Anomaly loot claim is awaiting a definitive worker reply');
+      }
+    } else if (active) {
       const result = read('results.txt');
       const parsed = parseWorkerResult(active.verb, result);
       if (now - active.sentAt >= resultTimeoutMs) {
@@ -267,7 +369,11 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
       }
     }
     persistReceipt(now);
-    while (!active && pending.length) {
+    if (unpublished) {
+      receiptJournal.discardUnpublished(receiptWorker, unpublished.seq, unpublished.receipt);
+      unpublished = undefined;
+    }
+    while (!active && !recovered && pending.length) {
       const item = pending.shift();
       if (now - item.at > 1500) {settle(item,false); continue;}
       const row = population.get(item.target,now);
@@ -283,19 +389,15 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
         pending.unshift(item);
         break;
       }
-      const file = join(dir,'commands.txt');
       const next = seq+1;
       try {
         let fenced = false;
-        const send=()=>{
+        const send=(command, expected)=>{
           if (registry && !matchesAuthority(population.get(item.target,now), item.authority)) {
             fenced = true;
             return false;
           }
-          const direction = item.ray?.slice(3).map((value) => value.toFixed(6)) ?? [];
-          writeFileSync(file+'.tmp',[next,item.verb,item.target,item.weapon,...direction,...(item.key?[item.key]:[])].join(' ')+'\n');
-          renameSync(file+'.tmp',file);
-          return true;
+          return publishCommand(item, command, expected, next, now);
         };
         const sent = item.ticket ? corpses.dispatch(item.ticket,next,now,send) === 'sent' : send();
         if (!sent) {
@@ -304,9 +406,9 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
           continue;
         }
       } catch (error) {
-        if (!['EBUSY','EPERM','EACCES'].includes(error.code)) throw error;
+        if (!blockedMailbox(error)) throw error;
         // Windows can briefly lock the file while Monolith is reading it.
-        pending.unshift(item);
+        if (pending[0] !== item) pending.unshift(item);
         break;
       }
       seq = next;
@@ -364,6 +466,15 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
       const claim=action.type==='claim';
       const op={verb:claim?'claim':'inspect',weapon:claim?action.token:'-',action:action.seq,viewer,
         recordLoot,receipt:randomUUID(),target:action.id,player:pose.id,at:now};
+      if (claim && receiptWorker) {
+        const characterId = recordLoot?.characterId;
+        if (typeof recordLoot !== 'function' || !isReceiptCharacterId(characterId) ||
+            types.isAsyncFunction(recordLoot) || types.isGeneratorFunction(recordLoot)) {
+          settle(op, false);
+          return;
+        }
+        Object.assign(op, { durable: true, characterId });
+      }
       if (registry) {
         const row = population.get(action.id,now);
         const authority = viewer.bodyAuthority;

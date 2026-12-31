@@ -49,6 +49,7 @@ const { values } = parseArgs({
     combat: { type: 'boolean', default: false },
     worker: { type: 'string' },
     patrols: { type: 'string' },
+    spawn: { type: 'string' },
     garbage: { type: 'string' },
     duplicate: { type: 'boolean', default: false },
     simultaneous: { type: 'boolean', default: false },
@@ -66,6 +67,7 @@ if (values.simultaneous && (!values.garbage || values.returning))
   throw Error('Use --simultaneous with --worker and --garbage for a cold map load');
 if (values.garbage && (!values.worker || values.combat || values.mutant || values.internet))
   throw Error('Use --garbage with --worker and private test identities');
+if (values.spawn && !values.patrols) throw Error('Use --spawn ALL_SPAWN with --patrols');
 if (values.patrols) {
   if(!values.dual || !values.native || !values.worker || values.internet || values.mutant || values.ballistic)
     throw Error('Use --patrols STOPPED_CHECKPOINT with private --native --dual --worker GAME --geometry DIR');
@@ -301,7 +303,7 @@ try {
       workerGame = provisionWorker(values.worker,join(report,'patrol-worker'));
       result.fixture = copyFixture(values.patrols,workerGame);
     }
-    worker = await startWorker(workerGame,{persist:!!values.patrols});
+    worker = await startWorker(workerGame,{persist:!!values.patrols,spawnPath:values.spawn});
     simulation = connectSimulation(worker.dir,'l01_escape',{npcCombat:values.incoming,registry:storyWorld.registry});
     console.log('Host simulation PID', worker.child.pid);
     if (values.native)
