@@ -12,6 +12,8 @@ persistCharacters=true
 geometryDir=
 # Optional Garbage level.ai and level.cform, stock routes and client asset manifest.
 garbageGeometryDir=
+# Optional player capsule checks on enabled levels with local geometry. Values are off, audit, and enforce.
+playerClearance=off
 portalDir=
 packManifest=
 # Write health.json and player audit events to the local server log.

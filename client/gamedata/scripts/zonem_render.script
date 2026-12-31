@@ -1,7 +1,7 @@
 -- World-space Monolith attachments. No ALife objects.
 local model = "actors\\stalker_neutral\\stalker_neutral_1"
 -- Stock cycles referenced by stalker_neutral_1.ogf.
-local function model_for(p)
+local function default_model_for(p)
     if not p.flags then return model end
     if math.floor(p.flags/2)%2==1 then return [[actors\stalker_neutral\stalker_neutral_2]] end
     if (p.id:byte(-1) or 0)%2==0 then return [[actors\stalker_neutral\stalker_neutral_1_mask]] end
@@ -12,6 +12,22 @@ local interpolation_ms = 100
 local stop_ms = 260
 local snap_distance_squared = 25
 local tracks, scene_equipment = {}, {}
+-- Stock actor_visual entries verified to use the replica skeleton and motion sets.
+local outfit_models = {
+    novice_outfit = model,
+    novice_outfit_camo = model,
+    novice_outfit_tourist = model,
+    stalker_outfit = [[actors\stalker_neutral\stalker_neutral_2]],
+    nbc_outfit = [[actors\stalker_neutral\stalker_neutral_2_gp5]],
+}
+local outfit_assets = {}
+
+local function outfit_model(id)
+    local scene = scene_equipment[id]
+    local asset = scene and outfit_models[scene.outfit]
+    if asset and outfit_assets[asset] then return asset end
+end
+
 local gun_child = "zonem_held_gun"
 -- Stock world models and offsets. All three weapon sections use the right
 -- finger pair (hand_dependence=1 in their stock INIs).
@@ -256,6 +272,17 @@ local function drop(id)
     tracks[id] = nil
 end
 
+local function player_body(object, p, previous)
+    local fallback, asset = default_model_for(p), outfit_model(p.id)
+    if asset and asset ~= fallback then
+        local ok, body = pcall(object.add_attachment, object, "body", asset)
+        if ok and body then return body, asset end
+        outfit_assets[asset] = false
+    end
+    if previous == fallback then return object:get_attachment("body"), fallback end
+    return object:add_attachment("body", fallback), fallback
+end
+
 local function create(p)
     -- Monolith assigns a physics shell to a level root. Keep that shell off
     -- the human skeleton so physics cannot override the animation bones.
@@ -267,9 +294,9 @@ local function create(p)
     object:set_ph_contact_callback(no_contact)
     object:set_position(p.x, p.y, p.z)
     object:set_rotation(math.deg(p.yaw), 0, 0)
-    local body = object:add_attachment("body", model_for(p))
+    local body, asset = player_body(object, p)
     body:play_motion(motions.idle, false, 1)
-    return object, body
+    return object, body, asset
 end
 
 local function set_gait(object, t, gait)
@@ -336,6 +363,24 @@ end
 
 local function valid_peer_id(id)
     return type(id) == "string" and #id > 0 and #id <= 64 and id:match("^[%w_%.%-]+$")
+end
+
+function outfit(id, section)
+    if not valid_peer_id(id) then return false end
+    local asset = type(section) == "string" and outfit_models[section]
+    local scene = scene_equipment[id]
+    if not asset then
+        if scene then scene.outfit = nil end
+        return false
+    end
+    if outfit_assets[asset] == nil then
+        local ok, found = pcall(function() return getFS():exist("$game_meshes$", asset .. ".ogf") end)
+        outfit_assets[asset] = ok and not not found
+    end
+    scene = scene or {}
+    scene.outfit = section
+    scene_equipment[id] = scene
+    return outfit_assets[asset]
 end
 
 function wounded(id, down, now)
@@ -471,6 +516,23 @@ local function update_target(object, t, p, now)
     end
 end
 
+local function replace_player_body(object, t, p, now)
+    local asset = outfit_model(p.id) or default_model_for(p)
+    -- Keep one-shots and staged reloads on the original skeleton until they finish.
+    if t.model == asset or t.recover or (t.wound_phase and t.wound_phase ~= "wounded") then return end
+    local body, active = player_body(object, p, t.model)
+    if active == t.model then return end
+    body:play_motion(motions.idle, false, 1)
+    t.model, t.held, t.idle_only, t.clip = active, nil, nil, motions.idle
+    if t.wound_phase == "wounded" then
+        play_wound(body, t, "wounded", now)
+    else
+        sync_held(t, body, t.weapon)
+        set_gait(object, t, t.gait)
+    end
+    return body
+end
+
 -- Resolve by name on every frame. Engine userdata can expire during a level load.
 function accept(peers, now)
     local keep = {}
@@ -479,10 +541,11 @@ function accept(peers, now)
         local t = tracks[p.id]
         local object = level.get_attachment(key(p.id))
         local body = object and object:get_attachment("body")
-        if not t or not body or model_for(t.target)~=model_for(p) then
+        if not t or not body then
             drop(p.id)
-            object, body = create(p)
-            t = {current=p, target=p, sample_at=now, gait="idle", clip=motions.idle}
+            local asset
+            object, body, asset = create(p)
+            t = {current=p, target=p, sample_at=now, gait="idle", clip=motions.idle, model=asset}
             tracks[p.id] = t
             local scene = scene_equipment[p.id]
             local weapon, attack, aim = pose_combat(p)
@@ -491,18 +554,21 @@ function accept(peers, now)
             player_combat(body, t, weapon, attack, aim)
             player_reload(body, t, nil, now)
             set_gait(object, t, "idle")
-        -- Pose rows may be reused while their scene metadata advances.
-        elseif t.target ~= p or now < t.sample_at or
-            (attack_serial(p.attack) and p.attack > (t.attack or -1)) or
-            (p.held ~= nil and held_section(p.held) ~= t.weapon) or (type(p.aim) == "boolean" and p.aim ~= t.aim) then
-            local weapon, attack, aim = pose_combat(p)
-            if now < t.sample_at then clear_reaction(t) end
-            player_combat(body, t, weapon, attack, aim, now >= t.sample_at and now or nil, p.flags)
-            update_target(object, t, p, now)
-            set_gait(object, t, t.gait)
-        elseif not t.wound_phase and t.weapon and (not t.held or not t.held.disabled and not body:get_attachment(gun_child)) then
-            sync_held(t, body, t.weapon)
-            set_gait(object, t, t.gait)
+        else
+            body = replace_player_body(object, t, p, now) or body
+            -- Pose rows may be reused while their scene metadata advances.
+            if t.target ~= p or now < t.sample_at or
+                (attack_serial(p.attack) and p.attack > (t.attack or -1)) or
+                (p.held ~= nil and held_section(p.held) ~= t.weapon) or (type(p.aim) == "boolean" and p.aim ~= t.aim) then
+                local weapon, attack, aim = pose_combat(p)
+                if now < t.sample_at then clear_reaction(t) end
+                player_combat(body, t, weapon, attack, aim, now >= t.sample_at and now or nil, p.flags)
+                update_target(object, t, p, now)
+                set_gait(object, t, t.gait)
+            elseif not t.wound_phase and t.weapon and (not t.held or not t.held.disabled and not body:get_attachment(gun_child)) then
+                sync_held(t, body, t.weapon)
+                set_gait(object, t, t.gait)
+            end
         end
     end
     for id in pairs(tracks) do
@@ -537,6 +603,7 @@ function clear()
     for id in pairs(tracks) do drop(id) end
     for id in pairs(population) do drop_population(id) end
     scene_equipment = {}
+    outfit_assets = {}
     validated_models = {}
 end
 
@@ -983,6 +1050,19 @@ function inspect_held()
                 end)
                 if ok then rows[#rows+1] = row end
             end
+        end
+    end
+    table.sort(rows)
+    return rows
+end
+
+function inspect_outfits()
+    local rows = {}
+    for id, track in pairs(tracks) do
+        local object = level.get_attachment(key(id))
+        if object and object:get_attachment("body") then
+            local scene = scene_equipment[id]
+            rows[#rows+1] = string.format("%s %s %s", id, scene and scene.outfit or "-", track.model)
         end
     end
     table.sort(rows)

@@ -7,10 +7,11 @@ const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 
 // Native observations belong to one running game. A restarted Anomaly game
 // generates its own ALife IDs, so these must never be written as character gear.
-export function createScene(cordonGeometry, simulation, saveVitals, ground) {
+export function createScene(cordonGeometry, simulation, saveVitals, ground, treatment) {
   const drops = new Map((ground?.list()??[]).map(row=>[row.id,{...row,source:'-'}]));
   const sessions = new Map();
 
+  const outfits=new Set(['novice_outfit','novice_outfit_camo','novice_outfit_tourist','stalker_outfit','nbc_outfit']);
   const aidKits = new Set(['medkit','medkit_army','medkit_scientic']);
   function available(ally,player,now,geometry) {
     const pose=player.pose;
@@ -50,6 +51,7 @@ export function createScene(cordonGeometry, simulation, saveVitals, ground) {
     player.pose = pose;
     player.at = now;
     player.hp = inventory.hp;
+    player.outfit=(pose.flags&2) && outfits.has(inventory.outfit)?inventory.outfit:undefined;
     player.reload=inventory.reload===true;
     player.aim=inventory.aim===true && !player.reload;
     player.weapon = /^wpn_[a-z0-9_]{1,59}$/.test(inventory.weapon) ? inventory.weapon : undefined;
@@ -77,7 +79,8 @@ export function createScene(cordonGeometry, simulation, saveVitals, ground) {
       else if(action.type==='aid') {
         const ally=sessions.get(action.id);
         if(!available(ally,player,now,geometry) || player.aid || ally.reservation?.expires>now ||
-            !aidKits.has(action.section) || count<1 || count!==aidCount(action.section))continue;
+            !aidKits.has(action.section) || count<1 || count!==aidCount(action.section) ||
+            (treatment && !treatment.available(id,action.section,count)))continue;
         // Only one rescuer may start a native medkit transfer at a time.
         const offer={target:action.id,seq:action.seq,token:randomUUID(),section:action.section,count,expires:now+5000};
         player.aid=ally.reservation=offer;
@@ -86,6 +89,7 @@ export function createScene(cordonGeometry, simulation, saveVitals, ground) {
         const ally=sessions.get(action.id);
         if(!offer || offer.token!==action.token || offer.target!==action.id || ally?.reservation!==offer ||
             !available(ally,player,now,geometry) || aidCount(offer.section)!==offer.count-1)continue;
+        if(treatment && !treatment.assist(id,offer.target,offer.section,offer.token))continue;
         player.aid=undefined;
         heal(ally,1);
       }
@@ -131,7 +135,7 @@ export function createScene(cordonGeometry, simulation, saveVitals, ground) {
     const peers = [];
     for (const [peer, remote] of sessions) {
       if (id !== peer && remote.pose?.level === pose.level && now - remote.at <= 3000 && distance(pose, remote.pose) <= 100)
-        peers.push({ id: peer, hp: remote.down ? 0 : remote.hp, shots: remote.shots, ...(remote.aim && {aim:true}), ...(remote.reload && !remote.down && {reload:true}), weapon: remote.down ? undefined : remote.weapon });
+        peers.push({ id: peer, ...(remote.outfit && {outfit:remote.outfit}), hp: remote.down ? 0 : remote.hp, shots: remote.shots, ...(remote.aim && {aim:true}), ...(remote.reload && !remote.down && {reload:true}), weapon: remote.down ? undefined : remote.weapon });
       if (peers.length >= 47) break;
     }
     const nearby = [], own = [];

@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync, constants, copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync,
-  openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync,
+  openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -209,19 +209,112 @@ async function resumeSave(saves, manifest, level) {
   try {
     const saved = readSaveManifest(manifest, level);
     if (!saved) return;
-    const actual = await fingerprint(join(saves, saved.stem + '.scop'));
-    if (actual.size !== saved.size || actual.sha256 !== saved.sha256) throw Error('Native save checksum mismatch.');
-    const companion = join(saves, saved.stem + '.scoc');
-    if (saved.companion !== null) {
-      const sidecar = await fingerprint(companion);
-      if (sidecar.size !== saved.companion?.size || sidecar.sha256 !== saved.companion?.sha256)
-        throw Error('Script save checksum mismatch.');
-    } else if (entry(companion)) {
-      throw Error('Unexpected script save beside the verified native save.');
-    }
+    await verifyGeneration(saves, saved);
     return saved;
   } catch (error) {
     throw Error(`Cannot resume worker from ${manifest}: ${error.message}`, { cause: error });
+  }
+}
+
+async function verifyGeneration(saves, saved) {
+  const actual = await fingerprint(join(saves, saved.stem + '.scop'));
+  if (actual.size !== saved.size || actual.sha256 !== saved.sha256) throw Error('Native save checksum mismatch.');
+  const companion = join(saves, saved.stem + '.scoc');
+  if (saved.companion !== null) {
+    const sidecar = await fingerprint(companion);
+    if (sidecar.size !== saved.companion.size || sidecar.sha256 !== saved.companion.sha256)
+      throw Error('Script save checksum mismatch.');
+  } else if (entry(companion)) {
+    throw Error('Unexpected script save beside the verified native save.');
+  }
+}
+
+function acquireWorkerLock(lock) {
+  try {
+    closeSync(openSync(lock, 'wx', 0o600));
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    throw Object.assign(Error(
+      `Worker is locked: ${lock}. The previous server or native process may still be running. ` +
+      'Leave the lock in place and use worker.mjs recover-save to copy committed saves to a fresh worker.',
+      { cause: error },
+    ), { code: 'EEXIST' });
+  }
+}
+
+function containsDirectory(root, path) {
+  const suffix = relative(root, path);
+  return !isAbsolute(suffix) && suffix !== '..' && !suffix.startsWith('..' + sep);
+}
+
+function lockIdentity(path) {
+  const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!info?.isFile()) throw Error(`Expected a regular worker lock at ${path}`);
+  return [info.dev, info.ino, info.birthtimeNs].join(':');
+}
+
+// Leave the old lock, live mailboxes, and unfinished generations untouched.
+export async function recoverWorkerSave(sourceRoot, freshRoot, { level = 'l01_escape' } = {}) {
+  if (!startLocations.has(level)) throw Error('Unsupported worker level');
+  const source = realpathSync(resolve(sourceRoot));
+  const fresh = realpathSync(resolve(freshRoot));
+  if (containsDirectory(source, fresh) || containsDirectory(fresh, source))
+    throw Error('Use separate source and destination worker directories.');
+  requireFile(join(source, marker));
+  requireFile(join(fresh, marker));
+  gameLayout(fresh);
+  const sourceLock = join(source, lockName);
+  const sourceIdentity = lockIdentity(sourceLock);
+  const sourceApp = join(source, 'appdata');
+  const sourceSaves = join(sourceApp, 'zonem_saves');
+  if (!entry(sourceApp)?.isDirectory() || !entry(sourceSaves)?.isDirectory())
+    throw Error('The locked worker has no real native save directory.');
+  const name = `zonem-${level}.json`;
+  const manifest = join(sourceSaves, name);
+  const saved = readSaveManifest(manifest, level);
+  if (!saved) throw Error(`The locked worker has no committed save for ${level}.`);
+
+  const app = join(fresh, 'appdata');
+  const lock = join(fresh, lockName);
+  acquireWorkerLock(lock);
+  let staging, createdApp = false, installed = false;
+  try {
+    if (entry(app)) throw Error('Recover into a freshly provisioned worker without an appdata directory.');
+    staging = mkdtempSync(join(fresh, '.zonem-recovery-'));
+    const stagedSaves = join(staging, 'zonem_saves');
+    mkdirSync(stagedSaves, { mode: 0o700 });
+    for (const generation of [saved, saved.previous].filter(Boolean)) {
+      const companion = join(sourceSaves, generation.stem + '.scoc');
+      if (generation.companion === null && entry(companion))
+        throw Error('Unexpected script save beside the verified native save.');
+      for (const ext of generation.companion ? ['.scop', '.scoc'] : ['.scop']) {
+        const from = join(sourceSaves, generation.stem + ext);
+        requireFile(from);
+        const expected = ext === '.scop' ? generation : generation.companion;
+        if (entry(from).size !== expected.size) throw Error(`Committed save size mismatch: ${from}`);
+        copyFileSync(from, join(stagedSaves, generation.stem + ext), constants.COPYFILE_EXCL);
+      }
+      await verifyGeneration(stagedSaves, generation);
+    }
+    if (lockIdentity(sourceLock) !== sourceIdentity ||
+      JSON.stringify(readSaveManifest(manifest, level)) !== JSON.stringify(saved))
+      throw Error('The source worker changed its committed save during recovery. Retry after it stops.');
+    writeSaveJson(join(stagedSaves, name), saved);
+    mkdirSync(app, { mode: 0o700 });
+    createdApp = true;
+    renameSync(stagedSaves, join(app, 'zonem_saves'));
+    installed = true;
+    return { directory: fresh, level, stem: saved.stem, previous: saved.previous?.stem ?? null };
+  } finally {
+    try {
+      try {
+        if (staging) rmSync(staging, { recursive: true, force: true });
+      } finally {
+        if (createdApp && !installed) rmdirSync(app);
+      }
+    } finally {
+      unlinkSync(lock);
+    }
   }
 }
 
@@ -285,7 +378,7 @@ export async function startWorker(root, { level = 'l01_escape', persist = false 
   gameLayout(game);
   if (!entry(join(game, 'bin'))?.isDirectory()) throw Error('Expected a real worker bin directory.');
   const lock = join(game, lockName);
-  closeSync(openSync(lock, 'wx', 0o600));
+  acquireWorkerLock(lock);
   let boot, child, dir, saves, manifest, journal, current;
   let overlay;
   const cleanup = () => {
@@ -532,9 +625,13 @@ export async function startWorker(root, { level = 'l01_escape', persist = false 
 if (import.meta.main) {
   const [command, source, destination, ...extra] = process.argv.slice(2);
   try {
-    if (command !== 'setup' || !source || !destination || extra.length)
-      throw Error('Usage: node worker.mjs setup <sourceGame> <destination>');
-    console.log(`Worker game created at ${provisionWorker(source, destination)}`);
+    if (command === 'setup' && source && destination && !extra.length) {
+      console.log(`Worker game created at ${provisionWorker(source, destination)}`);
+    } else if (command === 'recover-save' && source && destination && extra.length <= 1) {
+      console.log(JSON.stringify(await recoverWorkerSave(source, destination, { level: extra[0] }), null, 2));
+    } else {
+      throw Error('Usage: node worker.mjs setup <sourceGame> <destination> | recover-save <lockedWorker> <freshWorker> [level]');
+    }
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

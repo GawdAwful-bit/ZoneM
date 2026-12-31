@@ -104,6 +104,7 @@ export function loadConfig(directory) {
     database: 'data/world.sqlite',
     geometryDir: '',
     garbageGeometryDir: '',
+    playerClearance: 'off',
     portalDir: '',
     packManifest: '',
     simulationGame: '',
@@ -135,6 +136,8 @@ export function loadConfig(directory) {
   }
   for (const key of ['name', 'host', 'accounts', 'database', 'log'])
     if (!config[key]) throw Error(`${key} cannot be empty`);
+  if (!['off', 'audit', 'enforce'].includes(config.playerClearance))
+    throw Error('playerClearance must be off, audit, or enforce');
   for (const [key, min, max] of [
     ['port', 1, 65535],
     ['maxPlayers', 1, 10000],
@@ -293,13 +296,51 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     throw Error('Additional workers require portalDir and a configured Cordon/Garbage pair');
   if(enabled.length>2 && new Set(enabled.map(level=>workers[level].toLowerCase())).size!==enabled.length)
     throw Error('Each zone requires a separate worker directory');
+  const manageSimulation = config.simulationGame && !simulation;
+  const clearanceLevels = new Set(manageSimulation && config.garbageGame ? enabled :
+    zones?.levels ?? (zones ? ['l01_escape', 'l02_garbage'] : ['l01_escape']));
+  const clearanceCounters = new Map();
+  async function loadZoneGeometry(dir, level) {
+    const { loadGeometry } = await import('../src/geometry.mjs');
+    if (config.playerClearance === 'off' || !clearanceLevels.has(level)) return loadGeometry(dir, level);
+    const { createClearance } = await import('../src/clearance.mjs');
+    const enforce = config.playerClearance === 'enforce';
+    return loadGeometry(dir, level, {
+      createPlayerMoveCheck(mesh) {
+        const { sweep } = createClearance(mesh, level);
+        const counts = { checks: 0, wouldReject: 0, rejected: 0 };
+        clearanceCounters.set(level, counts);
+        return (from, to, options) => {
+          const { clear } = sweep(from, to, options);
+          counts.checks++;
+          if (!clear) {
+            if (enforce) counts.rejected++;
+            else counts.wouldReject++;
+          }
+          return clear || !enforce;
+        };
+      },
+    });
+  }
+  function reportClearance() {
+    for (const [level, counts] of clearanceCounters) {
+      if (!counts.checks) continue;
+      const { checks, wouldReject, rejected } = counts;
+      try {
+        log(`Player clearance mode=${config.playerClearance} level=${level} checks=${checks} wouldReject=${wouldReject} rejected=${rejected}`);
+      } catch {
+        console.warn('Could not write player clearance counts to server log.');
+      }
+      counts.checks = counts.wouldReject = counts.rejected = 0;
+    }
+  }
   const extraGeometry={};
   for(const [level,dir] of [['l03_agroprom',config.agropromGeometryDir],['k01_darkscape',config.darkscapeGeometryDir]]){
-    if(dir)extraGeometry[level]=(await import('../src/geometry.mjs')).loadGeometry(dir,level);
+    if(dir)extraGeometry[level]=await loadZoneGeometry(dir,level);
   }
   for(const level of Object.keys(config.additionalWorkers)){
     const dir=resolve(config.portalDir,'levels',level);
-    if(existsSync(dir))extraGeometry[level]=(await import('../src/geometry.mjs')).loadGeometry(dir,level);
+    if(existsSync(dir))extraGeometry[level]=await loadZoneGeometry(dir,level);
   }
   let packs,portals;
   if(config.packManifest) {
@@ -327,14 +368,15 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     }
   }
   const garbageGeometry = config.garbageGeometryDir
-    ? (await import('../src/geometry.mjs')).loadGeometry(config.garbageGeometryDir,'l02_garbage')
+    ? await loadZoneGeometry(config.garbageGeometryDir, 'l02_garbage')
     : undefined;
   const geometry = config.geometryDir
-    ? await (await import('../src/geometry.mjs')).loadGeometry(config.geometryDir)
+    ? await loadZoneGeometry(config.geometryDir, 'l01_escape')
     : undefined;
+  if (config.playerClearance !== 'off' && !clearanceCounters.size)
+    throw Error('playerClearance requires geometry for at least one enabled level');
   if (config.garbageGame && (!config.simulationGame || config.garbageGame === config.simulationGame))
     throw Error('Garbage requires a separate worker directory alongside simulationGame');
-  const manageSimulation = config.simulationGame && !simulation;
   const rotation = createStockRotation({
     order: config.mapRotation,
     levels: manageSimulation && config.garbageGame ? enabled : zones?.levels ?? ['l01_escape'],
@@ -344,7 +386,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
   const releaseRotationZones = () => {
     for (const release of heldRotationZones.splice(0)) release();
   };
-  let managed,
+  let storyWorld, managed,
     shuttingDown = false,
     onFailure;
   async function warmRotation(manager) {
@@ -361,12 +403,19 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     const { startWorker } = await import('./worker.mjs');
     const { connectSimulation } = await import('../src/simulation.mjs');
     const { createZones } = await import('../src/zones.mjs');
+    const { openStoryWorld } = await import('../src/migration.mjs');
     managed = createZones({enabled,maxResident:config.maxZoneWorkers,
       async start(level) {
         const path = workers[level];
         if (!path) throw Error('No worker installed for ' + level);
         const worker = await startWorker(path, { level,persist:config.persistSimulation });
-        const instance = connectSimulation(worker.dir, level, {npcCombat:config.npcCombat});
+        let instance;
+        try {
+          instance=connectSimulation(worker.dir,level,{npcCombat:config.npcCombat,registry:storyWorld.registry});
+        } catch(error) {
+          await worker.stop();
+          throw error;
+        }
         let closing = false, snapshotTimer;
         async function stop() {
           closing = true;
@@ -420,6 +469,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     process.once('SIGINT', cancel);
     process.once('SIGTERM', cancel);
     try {
+      storyWorld=openStoryWorld(config.database);
       await managed.ensure('l01_escape');
       if (rotation) {
         if (shuttingDown) throw Error('Map rotation startup cancelled');
@@ -429,7 +479,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
       if (config.garbageGame) zones = managed;
     } catch (error) {
       releaseRotationZones();
-      await managed.stop();
+      try { await managed.stop() } finally { storyWorld?.close() }
       throw error;
     } finally {
       process.off('SIGINT', cancel);
@@ -471,10 +521,16 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
   }).catch(async (error) => {
     shuttingDown = true;
     releaseRotationZones();
-    await managed?.stop();
+    try { await managed?.stop() } finally { storyWorld?.close() }
     throw error;
   });
   log(`${config.name} listening on ${config.host}:${server.port}`);
+  let clearanceTimer;
+  if (clearanceCounters.size) {
+    log(`Player clearance mode=${config.playerClearance} levels=${[...clearanceCounters.keys()].join(',')}`);
+    clearanceTimer = setInterval(reportClearance, healthIntervalMs);
+    clearanceTimer.unref();
+  }
   let admin;
   let stopping = false,
     banTimer,
@@ -582,6 +638,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     shuttingDown = true;
     clearTimeout(banTimer);
     clearInterval(healthTimer);
+    clearInterval(clearanceTimer);
     clearInterval(timer);
     let closeFailed = false;
     try {
@@ -589,6 +646,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     } catch {
       closeFailed = true;
     }
+    reportClearance();
     releaseRotationZones();
     if (managed) {
       try {
@@ -597,6 +655,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
         closeFailed = true;
       }
     }
+    try { storyWorld?.close() } catch { closeFailed=true }
     if (config.operatorReports) reportHealth('stopped');
     if (master) {
       await heartbeat;

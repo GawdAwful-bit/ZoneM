@@ -1,0 +1,100 @@
+// Authored stock Anomaly 1.5.3 actor section and story IDs. See docs/story-catalogue.md.
+const byHome = {
+  k00_marsh: [
+    "guid_marsh_mlr",
+    "mar_base_owl_stalker_trader",
+    "mar_base_stalker_barmen",
+    "mar_base_stalker_tech",
+    "mar_smart_terrain_base_doctor",
+    "mar_smart_terrain_base_stalker_leader_marsh",
+    "mar_smart_terrain_doc_doctor",
+  ],
+  k01_darkscape: [
+    "dasc_tech_mlr",
+    "dasc_trade_mlr",
+  ],
+  k02_trucks_cemetery: [
+    "trucks_cemetery_bandit_mechanic",
+    "trucks_cemetery_bandit_trader",
+  ],
+  l01_escape: [
+    "army_south_mechan_mlr",
+    "devushka",
+    "esc_2_12_stalker_fanat",
+    "esc_2_12_stalker_wolf",
+    "esc_3_16_military_trader",
+    "esc_main_base_trader_mlr",
+    "esc_smart_terrain_5_7_loner_mechanic_stalker",
+  ],
+  l02_garbage: [
+    "baraholka_trader",
+    "baraholka_trader_night",
+    "hunter_gar_trader",
+  ],
+  l03_agroprom: [
+    "agr_1_6_barman_army_mlr",
+    "agr_1_6_medic_army_mlr",
+    "agr_smart_terrain_1_6_army_mechanic_stalker",
+    "agr_smart_terrain_1_6_army_trader_stalker",
+    "agr_smart_terrain_1_6_near_2_military_colonel_kovalski",
+  ],
+  l04_darkvalley: [
+    "bandit_main_base_medic_mlr",
+    "guid_dv_mal_mlr",
+    "val_smart_terrain_7_3_bandit_mechanic_stalker",
+    "val_smart_terrain_7_4_bandit_trader_stalker",
+    "zat_b7_bandit_boss_sultan",
+  ],
+  l05_bar: [
+    "bar_arena_guard",
+    "bar_arena_manager",
+    "bar_dolg_general_petrenko_stalker",
+    "bar_dolg_general_zoneguard_stalker",
+    "bar_dolg_leader",
+    "bar_dolg_medic",
+    "bar_duty_security_squad_leader",
+    "bar_informator_mlr",
+    "bar_visitors_barman_stalker_trader",
+    "bar_visitors_garik_stalker_guard",
+    "bar_visitors_stalker_mechanic",
+    "bar_visitors_zhorik_stalker_guard2",
+    "bar_zastava_2_commander",
+    "guid_bar_stalker_navigator",
+  ],
+  l07_military: [
+    "mil_freedom_guid",
+    "mil_freedom_medic",
+    "mil_smart_terrain_7_10_freedom_trader_stalker",
+    "mil_smart_terrain_7_7_freedom_bodyguard2_stalker",
+    "mil_smart_terrain_7_7_freedom_bodyguard_stalker",
+    "mil_smart_terrain_7_7_freedom_leader_stalker",
+    "mil_smart_terrain_7_7_freedom_mechanic_stalker",
+  ],
+  l08_yantar: [
+    "mechanic_army_yan_mlr",
+    "yan_merc_01",
+    "yan_merc_02",
+    "yan_merc_03",
+    "yan_povar_army_mlr",
+    "yan_stalker_sakharov",
+  ],
+  l09_deadcity: [
+    "cit_killers_merc_barman_mlr",
+    "cit_killers_merc_mechanic_stalker",
+    "cit_killers_merc_medic_stalker",
+    "cit_killers_merc_trader_stalker",
+    "ds_killer_guide_main_base",
+  ],
+  l10_red_forest: [
+    "red_greh_tech",
+    "red_greh_trader",
+  ],
+  l11_pripyat: [
+    "lider_monolith_haron",
+    "pri_monolith_monolith_mechanic_stalker",
+    "pri_monolith_monolith_trader_stalker",
+  ],
+};
+
+export const stockCatalogue = Object.freeze(Object.entries(byHome).flatMap(([home, sections]) =>
+  sections.map((section) => Object.freeze({ home, section, scriptStoryId: section }))));

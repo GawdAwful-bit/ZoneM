@@ -66,6 +66,9 @@ for (const file of [
   'depletion.mjs',
   'ground.mjs',
   'loadout.mjs',
+  'migration.mjs',
+  'story-catalogue.mjs',
+  'medical.mjs',
   'containers.mjs',
   'zones.mjs',
   'travel.mjs',
@@ -75,6 +78,7 @@ for (const file of [
   'shot-policy.mjs',
   'corpses.mjs',
   'geometry.mjs',
+  'clearance.mjs',
 ])
   cpSync(resolve(root, 'src', file), resolve(out, 'src', file));
 mkdirSync(resolve(out, 'master'), { recursive: true });

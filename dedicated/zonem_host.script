@@ -285,7 +285,35 @@ local function held_weapon(npc)
     if section and #section<=63 and section:match('^wpn_[a-z0-9_]+$') and item:is_weapon() then return section end
 end
 
-local function worker_sample(engine_id)
+local function worker_story_token(sim, id, section)
+    if not sim then return end
+    local se = sim:object(id)
+    if not se or se.id ~= id or se:section_name() ~= section then return end
+
+    -- Monolith exposes the saved CSE story ID and its reverse lookup.
+    local native = se.m_story_id
+    local native_token = '-'
+    if worker_number(native, 4294967294) and native >= 0 and native % 1 == 0 and native ~= 65535
+        and sim.story_object then
+        local resolved = sim:story_object(native)
+        if resolved and resolved.id == id then native_token = string.format('%.0f', native) end
+    end
+
+    -- Stock Anomaly also registers authored spawn/section story strings in Lua.
+    local script_token = '-'
+    if type(get_object_story_id) == 'function' and type(get_story_object_id) == 'function' then
+        local story = get_object_story_id(id)
+        if type(story) == 'string' and #story <= 80 and story ~= '-' and story ~= 'actor'
+            and story:match('^[A-Za-z0-9_.%-]+$') and get_story_object_id(story) == id then
+            script_token = story
+        end
+    end
+    if native_token ~= '-' or script_token ~= '-' then
+        return ' story=' .. native_token .. ':' .. script_token
+    end
+end
+
+local function worker_sample(sim, engine_id)
     local npc = level.object_by_id(engine_id)
     local key = npc and worker_resolve_id(npc)
     if not key then return end
@@ -325,10 +353,12 @@ local function worker_sample(engine_id)
             record.melee=valid and active
         end
     end
+    local story_ok, story = pcall(worker_story_token, sim, engine_id, record.section)
     return {
         key = key, x = p.x, y = p.y, z = p.z, yaw = record.yaw or 0,
         hp = math.max(0, math.min(1, hp)), kind = record.kind, section = record.section,
         model = record.model, target = target, held = held, impact = record.impact, attack = record.attack,
+        story = story_ok and story or nil,
     }
 end
 
@@ -376,8 +406,9 @@ local function worker_step(now)
         if worker_engine_id(id) then candidates[id] = true end
     end
     for id in pairs(worker_ALife_online) do candidates[id] = true end
+    local sim = alife and alife()
     for id in pairs(candidates) do
-        local ok, row = pcall(worker_sample, id)
+        local ok, row = pcall(worker_sample, sim, id)
         if ok and row then
             rows[#rows + 1] = row
             identities[id] = row.key
@@ -389,8 +420,16 @@ local function worker_step(now)
     local lines = { string.format('%.0f', next_seq) }
     for _, row in ipairs(rows) do
         local target = row.target == actor_id and 'actor' or identities[row.target] or '-'
-        lines[#lines + 1] = string.format('n %s %.4f %.4f %.4f %.8f %.5f %s %s %s %s',
-            row.key, row.x, row.y, row.z, row.yaw, row.hp, row.kind, row.section, row.model, target) .. (row.held and (' '..(row.impact or 0)..':'..(row.attack or 0)..':'..row.held) or row.attack and (' '..(row.impact or 0)..':'..row.attack) or row.impact and (' '..row.impact) or '')
+        local line = string.format('n %s %.4f %.4f %.4f %.8f %.5f %s %s %s %s',
+            row.key, row.x, row.y, row.z, row.yaw, row.hp, row.kind, row.section, row.model, target)
+        if row.held then
+            line = line .. ' ' .. (row.impact or 0) .. ':' .. (row.attack or 0) .. ':' .. row.held
+        elseif row.attack then
+            line = line .. ' ' .. (row.impact or 0) .. ':' .. row.attack
+        elseif row.impact then
+            line = line .. ' ' .. row.impact
+        end
+        lines[#lines + 1] = line .. (row.story or '')
     end
     if not worker_publish(lines) then return false end
     worker_seq = next_seq
@@ -587,9 +626,40 @@ end
 local function body_items(npc)
     local state, current = corpse_state(npc, true)
     if not state then return {} end
-    if state.kind == 'stalker' then return corpse_native_items(current, state) end
-    local loot = corpse_mutant_loot(current, state, true)
-    return corpse_sync_parts(loot or {}, state)
+    local rows
+    if state.kind == 'stalker' then
+        rows = corpse_native_items(current, state)
+    else
+        rows = corpse_sync_parts(corpse_mutant_loot(current, state, true) or {}, state)
+    end
+    for i = #rows, 1, -1 do
+        local row = rows[i]
+        if row.section == 'medkit' or row.section == 'medkit_army' or row.section == 'medkit_scientic' then
+            local record = state.kind == 'stalker' and state.tokens[row.token]
+            local item = record and level.object_by_id(record.id)
+            local ok, uses
+            if item and item:section() == record.section and corpse_owned(item, state.id) then
+                ok, uses = pcall(function() return item:get_remaining_uses() end)
+            end
+            if ok and (uses == 1 or uses == 2) then
+                -- Bind the token to the same payload the server compares at claim.
+                if record.doses and (record.doses ~= uses or record.condition ~= row.condition) then
+                    state.tokens[record.token] = nil
+                    record.token = corpse_token('i', record.id)
+                    state.tokens[record.token] = record
+                    row.token = record.token
+                end
+                record.doses, record.condition = uses, row.condition
+                row.ammo = uses
+            else
+                if record then
+                    state.tokens[record.token], state.native[record.id] = nil, nil
+                end
+                table.remove(rows, i)
+            end
+        end
+    end
+    return rows
 end
 
 local function corpse_release_native(state, record)
@@ -637,6 +707,28 @@ local function body_release(npc, token)
     local state, current = corpse_state(npc, false)
     local record = state and state.tokens[token]
     if not record then return nil end
+    if record.section == 'medkit' or record.section == 'medkit_army' or record.section == 'medkit_scientic' then
+        if state.kind ~= 'stalker' or record.busy or record.spent or not record.doses then return nil end
+        local item = level.object_by_id(record.id)
+        local server = item and item:section() == record.section and corpse_owned(item, state.id)
+        local row, ok, uses
+        if server then
+            row = corpse_native_row(item, token)
+            ok, uses = pcall(function() return item:get_remaining_uses() end)
+        end
+        if not ok or uses ~= record.doses or row.condition ~= record.condition then
+            state.tokens[token], state.native[record.id] = nil, nil
+            return nil
+        end
+        row.ammo = uses
+        record.busy = true
+        local accepted, released = pcall(alife_release, server)
+        record.busy = false
+        if not accepted or released ~= true then return nil end
+        record.spent = true
+        state.tokens[token] = nil
+        return row
+    end
     if state.kind == 'stalker' then return corpse_release_native(state, record) end
     return corpse_release_part(current, state, token)
 end
@@ -715,10 +807,12 @@ local function serve(verb,npc,weapon,ray)
         local rows={}
         for _,row in ipairs(body_items(npc)) do
             local class=ini_sys:r_string_ex(row.section,'class')
+            local medical=row.section=='medkit' or row.section=='medkit_army' or row.section=='medkit_scientic'
             if (class=='II_FOOD' or class=='II_ATTCH' or class=='AMMO_S') and
                 not ini_sys:r_bool_ex(row.section,'quest_item') and row.ammo<=100 and
                 (class~='AMMO_S' or row.ammo>0) and
-                (row.condition==1 or utils_item.is_degradable(nil,row.section)) then
+                ((medical and class=='II_FOOD' and (row.ammo==1 or row.ammo==2)) or
+                 (not medical and (row.condition==1 or utils_item.is_degradable(nil,row.section)))) then
                 if verb=='inspect' then
                     rows[#rows+1]=table.concat({row.token,row.section,row.count,row.condition,row.ammo},',')
                     if #rows>=64 then break end

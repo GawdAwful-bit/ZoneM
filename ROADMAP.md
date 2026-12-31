@@ -38,12 +38,13 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Accept an existing game in [server setup](docs/setup-worker.md), validate [multi-map provisioning](docs/provision-zones.md) and check [launcher install readiness](docs/launcher-ui.md).
 - [x] Configure the first four separately provisioned simulation maps with [verified stock portals](docs/map-verification.md).
 - [x] Start native populations on 21 [stock surface maps](docs/catalogue.md), validate round-trip routes, and reserve occupied maps during bounded cold starts. [Lifecycle checks](test/zones.test.mjs)
-- [ ] Add optional map rotation.
+- [x] Add optional new-character [map rotation](docs/rotation.md) for Cordon and Garbage. Verify ordered admissions, prewarming, capacity checks and saved spawns with the dedicated server and an injected worker.
 - [x] Show compatibility and map, preflight credentials and automatically start fresh Cordon sessions from **Join server**. Check loopback TLS, two independent launcher installations and server restart recovery. [Playtest harness](harness/playtest.mjs)
 - [x] Return a server manifest for the pinned game, engine, optional geometry and module schemas. Verify the supported game files before launch. [Content tests](test/content.test.mjs)
 - [x] Resolve and verify optional server-selected [sound and texture packs](docs/packs.md) from local files. Test preflight, dependency resolution and safe cleanup.
 - [x] Exercise failed downloads, stale partial imports and retries with [installer fixtures](test/installer.test.mjs). Reject [incompatible builds](test/playtest.test.mjs) before launch. Keep game archives, credentials, settings and saves out of distribution.
 - [x] Run two independent archive imports with the packaged bridges and server core on one PC. Both fresh DX11 clients passed all 19 [paired checks](docs/pair-setup.md#verified-package-run).
+- [x] Exercise the [offline Windows update and rollback](docs/update-rehearsal.md), including signature rejection, a locked executable and preservation of profile and invite fixtures.
 - [ ] Verify two clean PCs joining a separately installed server through the launcher without editing files or using developer tools.
 
 ## 1C. Official browser and persistent identities · v0.3 playtest
@@ -88,6 +89,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Verify [four stock routes and two live workers](docs/map-verification.md) with map-specific geometry, clean shutdown and continued simulation without players.
 - [x] Add optional Agroprom and Darkscape host directories. Start each map separately and verify a native population frame. [Zone lifecycle tests](test/zones.test.mjs)
 - [x] Check stock graph and collision data for [24 surface maps and 71 directed routes](docs/geometry-catalogue.md) offline. Live transitions still need separate verification.
+- [x] Enforce single-map publication and reject stale combat and loot commands for [audited stock story actors](docs/migration.md) using persistent ownership and native story evidence.
 - [ ] Unify the underlying ALife worlds before relying on cross-map NPC identity, squad migration, story state or durable corpses. Extend portal coverage and geometry checks to the remaining maps.
 - [x] Trace the pinned engine startup and [check native build prerequisites and graphics imports](docs/engine.md).
 - [x] Compile a [pinned Monolith DX11 baseline and measure live graphics dependencies](docs/native-engine.md).
@@ -102,6 +104,8 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Replicate player health, PM fire events and downed state. Exercise Anomaly's before-death callback and verify revival on the teammate's actual health bar. Verify short reconnect recovery in [scene tests](test/scene.test.mjs).
 - [x] Share a dropped box of 9×18 FMJ through Anomaly's backpack and pickup callbacks. Verify both reserve counts in the [two-game harness](harness/playtest.mjs).
 - [x] Verify a [contested transfer over delayed TCP](docs/loot.md) after forced disconnect recovery and a server restart.
+- [x] Restart the dedicated server with a dropped box unclaimed, transfer it once and verify both players’ FMJ reserves after restarting both native games. [Harness](docs/loadout.md)
+- [x] Verify both Anomaly backpack placement paths, native menu transfers and matching object IDs on a [disposable live client](docs/stash-probe.md).
 - [ ] Exercise lethal player damage and interrupted contested transfers. Synchronize existing camps and stashes through native interactions.
 
 - [x] Queue confirmed NPC loot for the authenticated character in SQLite and deduplicate completed deliveries. [Receipts and boundaries](docs/loot.md) and [reconnect tests](test/limits.test.mjs).
@@ -114,6 +118,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Verify Anomaly’s wounded pose, named Use prompt and a one-dose transfer from an actual two-use medkit in two games. Confirm missing-kit feedback, observed full health and a single selected recipient. [Player interaction](docs/playtest.md#playing-together) and [targeting tests](test/live-client.test.mjs).
 - [x] Record decreasing native stock against tracked server grants and verify partial ammunition, full depletion, duplicate requests and ownership conflicts in [depletion tests](test/depletion.test.mjs). Count observations still depend on the client.
 - [x] Restore the [starter PM](docs/loadout.md) on a fresh game after firing, reloading and transferring rounds. Verify one pickup after owner disconnect and server restart in SQLite tests.
+- [x] Deduct a [native medkit use](docs/medical.md) and restore the remaining dose after server and game restarts. Verify that the recipient retains zero kits.
 - [ ] Reconcile use, loss and consumption of all native gear against server ownership. Keep personal game saves out of the multiplayer lifecycle.
 - [x] Inspect real corpse contents and contest one selected stock item in two games with a single acknowledged receipt. [Loot checks](docs/loot.md)
 - [x] Exercise transactional storage and withdrawal of owned items against an [isolated container ledger](docs/containers.md). Native stash interactions remain unwired.
@@ -134,7 +139,8 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Restrict local status and moderation channels to their assigned commands. Exercise role forgery and owner-only commands in [operator tests](test/admin.test.mjs).
 - [x] Add an optional [bounded server supervisor](docs/supervisor.md) and verify clean stop and restart behavior with [process tests](test/supervisor.test.mjs).
 - [x] Recover two authenticated bridge clients after an abrupt dedicated server exit and verify persistent IDs and positions. [Supervisor integration](harness/supervised.mjs)
-- [ ] Test real delegated OS accounts and supervised recovery with live players.
+- [x] Verify [supervised recovery with two live Monolith players](docs/game-supervised.md) following a forced dedicated process exit.
+- [ ] Test delegated OS accounts and recovery when the worker itself is lost.
 - [x] Add [versioned lifecycle events and private module settings](docs/modules.md) on main after 0.4. Verify a [separate example](examples/visits.mjs) upgrading from schema 1 to 2, stable character IDs, observer rollback and failure reports on a [dedicated server](test/dedicated.test.mjs). The signed 0.4 playtest remains unchanged.
 
 ## 6. Scale and release · active

@@ -252,13 +252,15 @@ function parseCollision(bytes, level) {
   return { allows, clearShot: (a,b) => allows(a,b,120,0), stats: { vertexCount, triangleCount, wallTriangles: walls.length } };
 }
 
-export function loadGeometry(folder, level = 'l01_escape') {
+export function loadGeometry(folder, level = 'l01_escape', { createPlayerMoveCheck } = {}) {
   if (typeof level !== 'string' || !LEVEL_NAME.test(level)) throw Error('Invalid geometry level name');
   const graph = parseLevelGraph(readFileSync(join(folder, 'level.ai')));
-  const collision = parseCollision(readFileSync(join(folder, 'level.cform')), level);
+  const mesh = readFileSync(join(folder, 'level.cform'));
+  const collision = parseCollision(mesh, level);
   return {
     allows: collision.allows,
     clearShot: collision.clearShot,
+    ...(createPlayerMoveCheck && { allowsPlayerMove: createPlayerMoveCheck(mesh, level) }),
     nearestNode: graph.nearest,
     stats: {
       nodes: graph.count, cellSize: graph.cellSize, directedLinks: graph.directedLinks,

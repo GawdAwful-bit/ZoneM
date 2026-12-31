@@ -82,7 +82,16 @@ export async function startServer({
     world.saveVitals(p.characterId,hp,recoverAt);
     p.vitals={hp,recoverAt};
   }
-  const scene = playtest ? createScene(geometryFor, zones?.simulation ?? simulation,persistVitals,persistCharacters?world?.ground:undefined) : undefined;
+  const treatment=persistCharacters && world ? {
+    available:(id,section,count)=>players.get(id)?.firstAid?.available(section,count),
+    assist(id,target,section,token){
+      const patient=players.get(target);
+      if(!patient?.characterId || !players.get(id)?.firstAid?.assist(patient.characterId,section,token))return false;
+      patient.vitals={hp:1,recoverAt:null};
+      return true;
+    },
+  } : undefined;
+  const scene = playtest ? createScene(geometryFor, zones?.simulation ?? simulation,persistVitals,persistCharacters?world?.ground:undefined,treatment) : undefined;
   const players = new Map(),
     connections = new Set();
   const resumes = new Map();
@@ -271,7 +280,8 @@ export async function startServer({
             downUntil=now+Math.max(0,player.vitals.recoverAt-Date.now());
           if(m.liveWorld===true) {
             if(m.pm===true)player.ammunition=world.ammunition(player.characterId);
-            player.gear=world.liveInventory(player.characterId,player.run,player.ammunition);
+            if(m.pm===true)player.firstAid=world.firstAid(player.characterId);
+            player.gear=world.liveInventory(player.characterId,player.run,player.ammunition,player.firstAid);
             player.awaitVitals=!!player.vitals;
           }
         }
@@ -294,7 +304,7 @@ export async function startServer({
           spawn,
           characterId: player.characterId,
           worldId: world?.worldId,
-          ...(player.ammunition && {pm:player.ammunition.initial}),
+          ...(player.ammunition && {pm:player.ammunition.initial,kits:player.firstAid.initial}),
           ...(player.awaitVitals && {vitals:{hp:player.vitals.hp,down:downUntil!==undefined}}),
           restored: !!character?.spawn,
         });
@@ -383,10 +393,12 @@ export async function startServer({
         const frame = scene.update(player.pose, m, now, recipient ?
           grant => {
             const result=world.confirmLoot(player.characterId,grant);
+            if(Object.hasOwn(player.firstAid?.initial??{},grant.section))player.firstAid.credited();
             if(grant.section==='ammo_9x18_fmj')player.ammunition?.credited(performance.now());
             return result;
           } : undefined,player.ammunition);
         if (frame) {
+          if(!frame.aid)player.firstAid?.observe(m.inventory.kits);
           if(player.gear){
             player.gear.observe(m.inventory.stock);
             frame.rewards=player.gear.next();

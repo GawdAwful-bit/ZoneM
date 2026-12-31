@@ -19,7 +19,7 @@ function Get-ConfiguredPort {
     }
 
     $allowed = @('name', 'host', 'port', 'maxPlayers', 'enabledModules', 'accounts', 'database', 'log', 'tlsCert', 'tlsKey', 'public', 'allowProfiles', 'directory', 'description', 'tags', 'region', 'passwordFile',
-        'tickRate', 'visibilityRadius', 'maxVisible', 'persistCharacters', 'operatorReports', 'bannedFile', 'geometryDir', 'garbageGeometryDir', 'portalDir', 'packManifest', 'simulationGame', 'garbageGame', 'mapRotation', 'additionalMaps', 'workerRoot', 'maxZoneWorkers', 'agropromGame', 'darkscapeGame', 'agropromGeometryDir', 'darkscapeGeometryDir', 'localAdmin', 'persistSimulation', 'snapshotSeconds', 'npcCombat', 'nativeCheckpoints')
+        'tickRate', 'visibilityRadius', 'maxVisible', 'persistCharacters', 'operatorReports', 'bannedFile', 'geometryDir', 'garbageGeometryDir', 'playerClearance', 'portalDir', 'packManifest', 'simulationGame', 'garbageGame', 'mapRotation', 'additionalMaps', 'workerRoot', 'maxZoneWorkers', 'agropromGame', 'darkscapeGame', 'agropromGeometryDir', 'darkscapeGeometryDir', 'localAdmin', 'persistSimulation', 'snapshotSeconds', 'npcCombat', 'nativeCheckpoints')
     $settings = [System.Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
     $utf8 = [System.Text.UTF8Encoding]::new($false, $true)
     try {
@@ -57,6 +57,9 @@ function Get-ConfiguredPort {
         if ($invalid.Count -or @($modules | Sort-Object -Unique).Count -ne $modules.Count) {
             throw 'server.cfg enabledModules must contain distinct supported module names.'
         }
+    }
+    if ($settings.ContainsKey('playerClearance') -and $settings['playerClearance'] -cnotin @('off', 'audit', 'enforce')) {
+        throw 'server.cfg playerClearance must be off, audit, or enforce.'
     }
     if ([bool]$settings['tlsCert'] -ne [bool]$settings['tlsKey']) {
         throw 'server.cfg must set tlsCert and tlsKey together.'

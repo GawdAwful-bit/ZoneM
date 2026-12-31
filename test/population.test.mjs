@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { Lua } from 'wasmoon-lua5.1';
+import { openMigration } from '../src/migration.mjs';
 import { createPopulation } from '../src/population.mjs';
 
 const cordon = { level: 'l01_escape', x: 0, y: 0, z: 0 };
@@ -14,6 +18,9 @@ const mutant = {
 const row = ({ id, x, y, z, yaw, hp, kind, section, model, target }) =>
   `n ${id} ${x} ${y} ${z} ${yaw} ${hp} ${kind} ${section} ${model} ${target}`;
 const frame = (seq, ...rows) => [seq, ...rows.map(row), 'END', ''].join('\n');
+const taggedFrame = (seq, ...lines) => [seq, ...lines, 'END', ''].join('\n');
+const wolf = { ...stalker, section: 'esc_2_12_stalker_wolf' };
+const fanatic = { ...stalker, id: 'fanatic', section: 'esc_2_12_stalker_fanat' };
 
 test('late Cordon viewers see the current host snapshot and get returns its exact row', () => {
   const pop = createPopulation();
@@ -158,5 +165,183 @@ test('armed host samples carry stock weapons and independent shot and wound coun
   for(const [unit,events] of [[mutant,'0:2:wpn_pm'],[stalker,'0:0:bad'],[{...stalker,hp:0},'1:1:wpn_pm']]){
     pop.ingest(sample(unit,events),0);
     assert.equal(pop.get(unit.id,0),undefined);
+  }
+});
+
+test('story evidence is optional after the legacy events and stays on the server lookup', () => {
+  const pop = createPopulation();
+  assert.equal(pop.ingest(taggedFrame(1, `${row(wolf)} story=-:${wolf.section}`,
+    `${row(fanatic)} 3:4:wpn_bm16 story=4294967294:${fanatic.section}`, row(mutant)), 0), true);
+  assert.deepEqual(pop.get(wolf.id, 0), { ...wolf, scriptStoryId: wolf.section });
+  assert.deepEqual(pop.get(fanatic.id, 0), { ...fanatic, impact: 3, attack: 4, held: 'wpn_bm16',
+    nativeStoryId: 4294967294, scriptStoryId: fanatic.section });
+  assert.deepEqual(pop.view(cordon, 0), [mutant, fanatic, wolf].map((unit) => unit === fanatic
+    ? { ...unit, impact: 3, attack: 4, held: 'wpn_bm16' } : unit));
+  assert.equal(pop.ingest(taggedFrame(2, `${row(wolf)} story=0:-`), 1), true);
+  assert.deepEqual(pop.get(wolf.id, 1), { ...wolf, nativeStoryId: 0 });
+  assert.equal(pop.ingest(frame(3, wolf), 2), true);
+  assert.deepEqual(pop.get(wolf.id, 2), wolf);
+});
+
+test('invalid raw frames never call projection or renew the current snapshot', () => {
+  let calls = 0;
+  const pop = createPopulation(cordon.level, { project(rows) {
+    calls++;
+    assert.ok(Object.isFrozen(rows) && rows.every(Object.isFrozen));
+    return rows;
+  } });
+  const line = `${row(wolf)} story=-:${wolf.section}`;
+  assert.equal(pop.ingest(taggedFrame(1, line), 100), true);
+  for (const bad of ['story=-:-', 'story=65535:-', 'story=4294967295:-', 'story=4294967296:-', 'story=00:-',
+    'story=-1:-', 'story=-:actor', 'story=7:a/b', 'story=-:x\r', 'story=-:x\0', `story=-:${'x'.repeat(81)}`,
+    'story=-:x 7', 'story=-:x story=5:-', 'story=1:'])
+    assert.equal(pop.ingest(taggedFrame(2, line, `${row(fanatic)} ${bad}`), 101), false, bad);
+  assert.equal(pop.ingest(taggedFrame(2, line).slice(0, -1), 101), false);
+  assert.equal(pop.ingest(taggedFrame(2, line, line), 101), false);
+  assert.equal(pop.ingest(taggedFrame(2, line, row({ ...mutant, target: 'missing' })), 101), false);
+  assert.equal(pop.ingest(taggedFrame(1, line), 4999), false);
+  assert.equal(pop.ingest(taggedFrame(2, line), 99), false);
+  assert.equal(calls, 1);
+  assert.equal(pop.ready(5100), false);
+  assert.equal(pop.ingest(taggedFrame(2, line), 5100), true);
+  assert.equal(calls, 2);
+});
+
+test('invalid projection output leaves the accepted frame and sequence intact', () => {
+  let transform = (rows) => rows;
+  const pop = createPopulation(cordon.level, { project: (rows) => transform(rows) });
+  assert.equal(pop.ingest(frame(1, stalker), 100), true);
+  const previous = pop.get(stalker.id, 100);
+  for (const bad of [() => false, ([a]) => [a, a], ([a]) => [null, a],
+    ([a]) => [{ ...a, x: Infinity }], ([a]) => [{ ...a, id: 'made-up' }],
+    ([a]) => [{ ...a, target: 'actor' }], ([, b]) => [b]]) {
+    transform = bad;
+    assert.equal(pop.ingest(frame(2, stalker, mutant), 101), false);
+    assert.equal(pop.get(stalker.id, 101), previous);
+  }
+  transform = () => [];
+  assert.equal(pop.ingest(frame(2, stalker), 101), true);
+  assert.equal(pop.ready(101), true);
+  assert.equal(pop.get(stalker.id, 101), undefined);
+});
+
+test('registry projection fences cached story rows and their scene target edges', (t) => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const registry = openMigration(db, [wolf, fanatic].map(({ section }) => ({
+    home: cordon.level, section, scriptStoryId: section,
+  })));
+  function populate(level) {
+    const handle = registry.attach(level);
+    let projected;
+    const population = createPopulation(level, {
+      project: (rows) => (projected = registry.project(handle, rows)),
+      isCurrent: (entry) => registry.isCurrent(handle, entry),
+    });
+    return { handle, population, projected: () => projected };
+  }
+  const source = populate(cordon.level), destination = populate('l02_garbage');
+  const data = (seq) => taggedFrame(seq, `${row(wolf)} story=-:${wolf.section}`, row(mutant));
+  assert.equal(destination.population.ingest(data(1), 0), true);
+  assert.equal(destination.population.get(wolf.id, 0), undefined);
+  assert.equal(destination.population.get(mutant.id, 0).target, '-');
+  assert.equal(source.population.ingest(data(1), 0), true);
+  const lookup = source.population.get(wolf.id, 0);
+  assert.equal(lookup, source.projected()[0]);
+  assert.equal(lookup.storyKey, `story:s:${wolf.section}`);
+  assert.deepEqual(source.population.view(cordon, 0), [mutant, wolf]);
+
+  const lease = registry.beginTransfer(source.handle, lookup.storyKey, lookup.migrationRevision, 'l02_garbage');
+  assert.equal(source.population.get(wolf.id, 1), undefined);
+  assert.deepEqual(source.population.view(cordon, 1), [{ ...mutant, target: '-' }]);
+  assert.equal(registry.commitTransfer(destination.handle, lease.id), true);
+  assert.equal(destination.population.get(wolf.id, 1), undefined);
+  assert.equal(destination.population.ingest(data(2), 2), true);
+  assert.equal(destination.population.get(wolf.id, 2).migrationRevision, 2);
+  assert.equal(source.population.ingest(taggedFrame(2, row(fanatic)), 2), true);
+  assert.equal(source.population.get(fanatic.id, 2), undefined);
+});
+
+test('mocked Monolith worker writes only reverse-verified story evidence', async () => {
+  const lua = await Lua.create();
+  try {
+    lua.ctx.source = readFileSync(new URL('../dedicated/zonem_host.script', import.meta.url), 'utf8');
+    const output = await lua.doString(String.raw`
+      local now, files, callbacks = 0, {['zonem/worker-level.txt']='l01_escape\n'}, {}
+      local objects, records, script_ids, script_objects, native_objects = {}, {}, {}, {}, {}
+      local sim = {switch_distance=function() return 2000 end,
+        object=function(_,id) return records[id] end,
+        story_object=function(_,id) return native_objects[id] end}
+      function alife() return sim end
+      function get_object_story_id(id) return script_ids[id] end
+      function get_story_object_id(name) return script_objects[name] end
+      function time_global() return now end
+      function RegisterScriptCallback(name, fn) callbacks[name] = fn end
+      function getFS() return {update_path=function(_,_,name) return name end} end
+      ini_sys = {r_float_ex=function() return 2000 end}
+      io.open = function(name, mode)
+        if mode == 'rb' then
+          if not files[name] then return nil end
+          return {read=function() return files[name] end, close=function() return true end}
+        end
+        return {write=function(_,...) files[name]=table.concat({...}); return true end, close=function() return true end}
+      end
+      db = {actor={id=function() return 1 end}, storage={}}
+      level = {name=function() return 'l01_escape' end, object_by_id=function(id) return objects[id] end}
+      local function stalker(id, section, native, script, reverse, native_reverse, server_section)
+        db.storage[id]={}
+        objects[id]={id=function() return id end, name=function() return 'replacement_name_'..id end,
+          section=function() return section end, is_stalker=function() return true end,
+          position=function() return {x=id,y=0,z=0} end, direction=function() end,
+          alive=function() return true end, health=1, get_visual_name=function() return 'actors/stalker' end}
+        records[id]={id=id, m_story_id=native, section_name=function() return server_section or section end}
+        if script then script_ids[id]=script; script_objects[script]=reverse end
+        if native_reverse then native_objects[native]=records[native_reverse] or {id=native_reverse} end
+      end
+      stalker(2,'esc_2_12_stalker_wolf',4294967295,'esc_2_12_stalker_wolf',2)
+      stalker(3,'esc_2_12_stalker_fanat',65535,'esc_2_12_stalker_fanat',3)
+      stalker(4,'devushka',4294967295,'devushka',4)
+      stalker(5,'test_native',70000,nil,nil,5)
+      stalker(6,'test_both',70001,'test_both',6,6)
+      stalker(7,'test_stale',70002,'test_stale',99,99)
+      stalker(8,'test_mismatch',70003,'test_mismatch',8,8,'other_section')
+      stalker(9,'test_bad_token',70004,'bad:token',9)
+      stalker(10,'test_no_cse',70005,'test_no_cse',10,10)
+      records[10] = nil
+      assert(loadstring(source))()
+      on_game_start()
+      local function tick()
+        now = now + 250
+        callbacks.actor_on_update()
+        assert(not files['zonem/worker-error.txt'], files['zonem/worker-error.txt'])
+        return assert(files['zonem/population-out.txt'])
+      end
+      local first = tick()
+      script_ids[2] = 'test_wrong_wolf'
+      return first .. 'NEXT\n' .. tick()
+    `);
+    const [first, second] = output.split('NEXT\n');
+    const pop = createPopulation();
+    assert.equal(pop.ingest(first, 100), true);
+    const rows = new Map(pop.view(cordon, 100).map(({ id, section }) => [section, pop.get(id, 100)]));
+    assert.equal(rows.size, 9);
+    for (const section of [wolf.section, fanatic.section, 'devushka']) {
+      assert.equal(rows.get(section).scriptStoryId, section);
+      assert.equal(rows.get(section).nativeStoryId, undefined);
+    }
+    assert.equal(rows.get('test_native').nativeStoryId, 70000);
+    assert.equal(rows.get('test_native').scriptStoryId, undefined);
+    assert.equal(rows.get('test_both').nativeStoryId, 70001);
+    assert.equal(rows.get('test_both').scriptStoryId, 'test_both');
+    for (const section of ['test_stale', 'test_mismatch', 'test_bad_token', 'test_no_cse']) {
+      assert.equal(rows.get(section).nativeStoryId, undefined);
+      assert.equal(rows.get(section).scriptStoryId, undefined);
+    }
+    const original = rows.get(wolf.section);
+    assert.equal(pop.ingest(second, 350), true);
+    assert.equal(pop.get(original.id, 350).scriptStoryId, undefined);
+    assert.equal(pop.get(original.id, 350).section, wolf.section);
+  } finally {
+    lua.global.close();
   }
 });

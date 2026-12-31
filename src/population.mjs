@@ -8,15 +8,29 @@ const maxFrameChars = 2 * 1024 * 1024;
 
 const idToken = /^[A-Za-z0-9_.:-]{1,96}$/;
 const sectionToken = /^[A-Za-z0-9_.-]{1,96}$/;
+const storyToken = /^story=(-|0|[1-9][0-9]{0,9}):([A-Za-z0-9_.-]{1,80})$/;
 const numberToken = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 const visualPath = /^[A-Za-z0-9_-]+(?:[\\/][A-Za-z0-9_-]+)*(?:\.ogf)?$/i;
 const cell = (value) => Math.floor(value / radius);
 const cellKey = (x, z) => `${x}:${z}`;
 const validPoint = (pose) => pose && [pose.x, pose.y, pose.z].every(Number.isFinite);
 const validId = (id) => idToken.test(id) && id !== '-' && id !== 'actor';
+const hasTarget = ({ target }, rows) => target === '-' || target === 'actor' || rows.has(target);
+const observedFields = ['x', 'y', 'z', 'yaw', 'hp', 'kind', 'section', 'model', 'impact', 'attack', 'held'];
+const authorityFields = ['nativeStoryId', 'scriptStoryId', 'storyKey', 'migrationRevision'];
 
 function parseRow(line) {
   const fields = line.split(/[ \t]+/);
+  let nativeStoryId, scriptStoryId;
+  if (fields.length > 11 && fields.at(-1).startsWith('story=')) {
+    const story = storyToken.exec(fields.pop());
+    if (!story || (story[1] === '-' && story[2] === '-') || story[2] === 'actor') return;
+    if (story[1] !== '-') {
+      nativeStoryId = Number(story[1]);
+      if (nativeStoryId === 65535 || nativeStoryId >= 0xffffffff) return;
+    }
+    if (story[2] !== '-') scriptStoryId = story[2];
+  }
   if (fields.length !== 11 && fields.length !== 12) return;
   const [prefix, id, sx, sy, sz, syaw, shp, kind, section, model, target, events] = fields;
   if (events!==undefined && !/^(?:[1-9][0-9]{0,9}|(?:0|[1-9][0-9]{0,9}):(?:[1-9][0-9]{0,9}|(?:0|[1-9][0-9]{0,9}):wpn_[a-z0-9_]{1,59}))$/.test(events)) return;
@@ -29,10 +43,13 @@ function parseRow(line) {
   if (!numbers.every((value) => numberToken.test(value))) return;
   const [x, y, z, yaw, hp] = numbers.map(Number);
   if (![x, y, z, yaw, hp].every(Number.isFinite) || Math.abs(yaw) > Math.PI + 0.000001 || hp < 0 || hp > 1) return;
-  return Object.freeze({ id, x, y, z, yaw, hp, kind, section, model, target, ...(+hit && {impact:Number(hit)}), ...(+attack && {attack:Number(attack)}), ...(held && {held}) });
+  return Object.freeze({ id, x, y, z, yaw, hp, kind, section, model, target, ...(+hit && {impact:Number(hit)}), ...(+attack && {attack:Number(attack)}), ...(held && {held}),
+    ...(nativeStoryId !== undefined && { nativeStoryId }), ...(scriptStoryId !== undefined && { scriptStoryId }) });
 }
 
-export function createPopulation(level = populationLevel) {
+export function createPopulation(level = populationLevel, { project, isCurrent } = {}) {
+  if ((project !== undefined && typeof project !== 'function') || (isCurrent !== undefined && typeof isCurrent !== 'function'))
+    throw new TypeError('Population projection and freshness checks must be functions');
   let current;
 
   function ingest(text, now) {
@@ -43,17 +60,34 @@ export function createPopulation(level = populationLevel) {
     const seq = Number(lines[0]);
     if (!Number.isSafeInteger(seq) || (current && seq <= current.seq)) return false;
 
-    const byId = new Map(), cells = new Map();
+    const observed = new Map();
     for (let i = 1; i < lines.length - 2; i++) {
       const row = parseRow(lines[i]);
-      if (!row || byId.has(row.id)) return false;
-      byId.set(row.id, row);
+      if (!row || observed.has(row.id)) return false;
+      observed.set(row.id, row);
+    }
+    for (const row of observed.values()) if (!hasTarget(row, observed)) return false;
+
+    let byId = observed;
+    if (project) {
+      const projected = project(Object.freeze([...observed.values()]));
+      if (!Array.isArray(projected) || projected.length > observed.size) return false;
+      byId = new Map();
+      for (const row of projected) {
+        const original = observed.get(row?.id);
+        if (!original || byId.has(row.id) || (row.target !== '-' && row.target !== original.target) ||
+            observedFields.some((field) => original[field] !== row[field])) return false;
+        byId.set(row.id, row);
+      }
+      for (const row of byId.values()) if (!hasTarget(row, byId)) return false;
+    }
+
+    const cells = new Map();
+    for (const row of byId.values()) {
+      Object.freeze(row);
       const key = cellKey(cell(row.x), cell(row.z));
       if (!cells.has(key)) cells.set(key, []);
       cells.get(key).push(row);
-    }
-    for (const { target } of byId.values()) {
-      if (target !== '-' && target !== 'actor' && !byId.has(target)) return false;
     }
 
     current = { seq, at: now, byId, cells };
@@ -75,16 +109,24 @@ export function createPopulation(level = populationLevel) {
         visited.add(bucket);
         for (const row of bucket) {
           const distance = (row.x - pose.x) ** 2 + (row.y - pose.y) ** 2 + (row.z - pose.z) ** 2;
-          if (distance <= radiusSquared) nearby.push({ row, distance });
+          if (distance <= radiusSquared && (!isCurrent || isCurrent(row))) nearby.push({ row, distance });
         }
       }
     }
     nearby.sort((a, b) => a.distance - b.distance || (a.row.id < b.row.id ? -1 : a.row.id > b.row.id ? 1 : 0));
-    return nearby.slice(0, maxVisible).map(({ row }) => row);
+    return nearby.slice(0, maxVisible).map(({ row }) => {
+      const target = isCurrent && row.target !== '-' && row.target !== 'actor' && !get(row.target, now) ? '-' : row.target;
+      if (target === row.target && !authorityFields.some((field) => Object.hasOwn(row, field))) return row;
+      // The scene can be serialized to a client. Keep identity evidence and
+      // the registry's exact projected object on the authority lookup path.
+      const { nativeStoryId, scriptStoryId, storyKey, migrationRevision, ...visible } = row;
+      return Object.freeze({ ...visible, target });
+    });
   }
 
   function get(id, now) {
-    return ready(now) ? current.byId.get(id) : undefined;
+    const row = ready(now) ? current.byId.get(id) : undefined;
+    if (row && (!isCurrent || isCurrent(row))) return row;
   }
 
   return { ingest, view, get, ready };

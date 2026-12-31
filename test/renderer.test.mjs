@@ -10,7 +10,7 @@ async function withRenderer(checks) {
     lua.ctx.source = source;
     await lua.doString(String.raw`
       local objects, reject_motion = {}, nil
-      local reject_gun, reject_grip, reject_spine
+      local reject_gun, reject_grip, reject_spine, reject_outfit_asset, reject_outfit_mount
       local key = 'zonem_player_peer'
       local idle, walk, run = 'idle_0_idle_1', 'norm_walk_fwd_0', 'norm_run_fwd_0'
       local unarmed = {[idle]=true,[walk]=true,[run]=true,cr_idle_0_1=true,cr_walk_fwd_0=true}
@@ -19,6 +19,12 @@ async function withRenderer(checks) {
       local ak74 = [[dynamics\weapons\wpn_ak74\wpn_ak74]]
       local bm16 = [[dynamics\weapons\wpn_bm16\wpn_bm16]]
       local gun_models = {[pm]=true,[ak74]=true,[bm16]=true}
+      local novice = [[actors\stalker_neutral\stalker_neutral_1]]
+      local novice_mask = [[actors\stalker_neutral\stalker_neutral_1_mask]]
+      local sunrise = [[actors\stalker_neutral\stalker_neutral_2]]
+      local nbc = [[actors\stalker_neutral\stalker_neutral_2_gp5]]
+      local body_models = {[novice]=true,[novice_mask]=true,[sunrise]=true,[nbc]=true}
+      local checks_by_asset = {}
       local bandit = [[actors\stalker_bandit\stalker_bandit1a]]
       local dog = [[monsters\dog\dog_brown]]
       local zero_motion
@@ -56,8 +62,9 @@ async function withRenderer(checks) {
           exist=function(_,root,asset)
             assert(root=='$game_meshes$' and asset:sub(-4)=='.ogf')
             local model=asset:sub(1,-5)
-            assert(gun_models[model] or model==bandit or model==dog)
-            return model~=reject_gun
+            assert(gun_models[model] or body_models[model] or model==bandit or model==dog)
+            checks_by_asset[model]=(checks_by_asset[model] or 0)+1
+            return model~=reject_gun and model~=reject_outfit_asset
           end,
         }
       end
@@ -82,14 +89,11 @@ async function withRenderer(checks) {
               return self.body
             end,
             add_attachment=function(self, child, asset)
-              assert(child=='body' and (
-                asset==[[actors\stalker_neutral\stalker_neutral_1]]
-                or asset==[[actors\stalker_neutral\stalker_neutral_1_mask]]
-                or asset==[[actors\stalker_neutral\stalker_neutral_2]]
-                or asset==bandit or asset==dog
-              ))
+              assert(child=='body' and (body_models[asset] or asset==bandit or asset==dog))
+              if asset==reject_outfit_mount then error('outfit mount failed') end
+              if self.body then self.body.gun=nil end
               self.body = {
-                calls={}, gun_creates=0,
+                asset=asset, calls={}, gun_creates=0,
                 get_visible=attachment_visible,
                 force_update_xform=function(_,recursive) assert(recursive==false) end,
                 get_transform=function()
@@ -716,4 +720,102 @@ test('crouched Protecta reload closes early and yields to a weapon change or wou
   equip('peer','wpn_protecta',2,false,1550,false)
   frame(2517)
   assert(combat_row('peer','peer')[6]=='wounded_idle_0' and not body.gun)
+`));
+
+test('a verified outfit replaces only the body and preserves the interpolated pose and held weapon', () => withRenderer(`
+  assert(outfit('peer','novice_outfit_camo'))
+  local first=peer_row(0,true,5,2,'wpn_pm')
+  accept(first,0)
+  local root=objects[key]
+  local original=root.body
+  assert(original.asset==novice and original.gun.model==pm)
+  assert(inspect_outfits()[1]=='peer novice_outfit_camo '..novice)
+  local second=peer_row(1,true,5,2,'wpn_pm')
+  accept(second,100)
+  frame(140)
+  near(root.x,0.4)
+  assert(outfit('peer','nbc_outfit'))
+  accept(second,140)
+  assert(objects[key]==root and root.body~=original and root.body.asset==nbc)
+  assert(not original.gun and root.body.gun.model==pm and root.body.gun.parent==0)
+  assert(combat_row('peer','peer')[6]=='norm_torso_1_aim_3')
+  near(root.x,0.4)
+  frame(200)
+  near(root.x,1)
+  local body=root.body
+  assert(outfit('peer','nbc_outfit'))
+  accept(second,200)
+  assert(root.body==body and body.gun_creates==1 and checks_by_asset[nbc]==1)
+  equip('peer','wpn_pm',5,true,210)
+  assert(body.calls[#body.calls][1]=='norm_torso_1_aim_3')
+  equip('peer','wpn_pm',6,true,220)
+  assert(body.calls[#body.calls][1]=='norm_torso_1_attack_0')
+`));
+
+test('unknown, missing and rejected outfits fall back to the existing appearance', () => withRenderer(`
+  local row=pose(0,0,0,0,nil,2)
+  accept(row,0)
+  local root=objects[key]
+  assert(root.body.asset==sunrise)
+  assert(not outfit('peer','actors/stalker_neutral/stalker_neutral_2_gp5'))
+  assert(not outfit('peer','scientific_outfit'))
+  accept(row,25)
+  assert(root.body.asset==sunrise and not checks_by_asset[nbc])
+  reject_outfit_asset=nbc
+  assert(not outfit('peer','nbc_outfit'))
+  accept(row,50)
+  assert(root.body.asset==sunrise and checks_by_asset[nbc]==1)
+  assert(outfit('peer','novice_outfit'))
+  reject_outfit_mount=novice
+  accept(row,75)
+  assert(root.body.asset==sunrise and not outfit('peer','novice_outfit'))
+  reject_outfit_mount=nil
+  reject_outfit_asset=nil
+  clear()
+  assert(outfit('peer','nbc_outfit'))
+  accept(row,100)
+  assert(objects[key].body.asset==nbc)
+  assert(not outfit('peer',nil))
+  accept(row,125)
+  assert(objects[key].body.asset==sunrise)
+  assert(outfit('peer','novice_outfit_tourist'))
+  accept(row,150)
+  assert(objects[key].body.asset==novice)
+  accept({},175)
+  accept(row,200)
+  assert(objects[key].body.asset==sunrise)
+`));
+
+test('outfit changes wait through reload and wound transitions, then keep the grounded aid pose', () => withRenderer(`
+  stock_weapon_configs()
+  local row=peer_row(0,true,1,0,'wpn_mp153')
+  accept(row,0)
+  local root=objects[key]
+  equip('peer','wpn_mp153',1,false,100,true)
+  frame(633)
+  assert(outfit('peer','stalker_outfit'))
+  local original=root.body
+  accept(row,700)
+  assert(root.body==original and combat_row('peer','peer')[6]=='norm_torso_9_reload_1')
+  equip('peer','wpn_mp153',1,true,750,false)
+  accept(row,800)
+  assert(root.body==original and combat_row('peer','peer')[6]=='norm_torso_9_reload_2')
+  frame(1050)
+  accept(row,1050)
+  assert(root.body.asset==sunrise and combat_row('peer','peer')[6]=='norm_torso_9_aim_0')
+  wounded('peer',true,1100)
+  assert(outfit('peer','nbc_outfit'))
+  accept(row,1200)
+  assert(root.body.asset==sunrise and combat_row('peer','peer')[6]=='idle_to_wounded_0')
+  frame(2117)
+  accept(row,2117)
+  assert(root.body.asset==nbc and not root.body.gun and aid_point('peer'))
+  assert(combat_row('peer','peer')[6]=='wounded_idle_0')
+  wounded('peer',false,2200)
+  assert(not outfit('peer','-'))
+  accept(row,2300)
+  assert(root.body.asset==nbc and not aid_point('peer'))
+  frame(4233)
+  accept(row,4233)
+  assert(root.body.asset==novice_mask and root.body.gun)
 `));

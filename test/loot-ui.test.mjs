@@ -309,3 +309,13 @@ test('mutant claims recheck stock knife eligibility and report deterministic cla
   assert(loot.resolved('corpse-1',new,'z-part',false) and module.GUI.caption.text=='Loot unavailable')
   assert(#module.GUI.slots==1 and module.GUI.slots[1].token=='z-part')
 `));
+
+test('medkit selection shows actual remaining doses',()=>withLoot(`
+  local loot=start()
+  assert(loot.open(body(10),{row('half','medkit',1,1),row('full','medkit',1,2)}))
+  local w=assert(module.GUI)
+  click(1)
+  assert(w.caption.text=='T:name_medkit x1 | 1 use',w.caption.text)
+  click(2)
+  assert(w.caption.text=='T:name_medkit x1 | 2 uses',w.caption.text)
+`));

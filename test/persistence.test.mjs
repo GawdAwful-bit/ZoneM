@@ -245,3 +245,34 @@ test('only the approved active magazine and a fresh frame can drive PM damage',t
     assert.equal(w.loadouts.get(p.characterId).loaded,7);
   }finally{db.close()}
 });
+
+test('a confirmed native medkit grants exactly its remaining uses with one delivery across a fresh join',t=>{
+  const db=new DatabaseSync(temp(t));
+  try{
+    const world=openWorld(db),id=world.character('scout').id;
+    world.checkpoint([{...session('scout'),characterId:id}]);
+    const aid=world.firstAid(id),empty=aid.initial;
+    aid.observe({...empty,medkit:1});
+    assert.equal(aid.ready(),false);
+    aid.observe(empty);
+    const item={id:randomUUID(),section:'medkit',count:1,condition:1,ammo:1};
+    world.confirmLoot(id,item);
+    aid.credited();
+    aid.observe(empty);
+    assert.equal(world.medical.get(id).medkit,1,'in-flight grant was not spent');
+    assert.equal(aid.available('medkit',1),false);
+    const incoming=world.firstAid(id);
+    const gear=world.liveInventory(id,randomUUID(),world.ammunition(id),incoming);
+    assert.equal(incoming.initial.medkit,1);
+    incoming.observe(incoming.initial);
+    assert.equal(incoming.available('medkit',1),true);
+    assert.deepEqual(gear.next(),[]);
+    assert.deepEqual(gear.track(),[]);
+    incoming.observe(empty);
+    world.confirmLoot(id,item);
+    assert.equal(world.firstAid(id).initial.medkit,0);
+    assert.deepEqual(world.loot.pending(id),[]);
+    assert.throws(()=>world.confirmLoot(id,{...item,id:randomUUID(),ammo:3}));
+    assert.deepEqual(world.loot.pending(id),[]);
+  }finally{db.close()}
+});

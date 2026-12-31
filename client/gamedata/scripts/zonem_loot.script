@@ -295,7 +295,10 @@ function start(is_current, send)
         selected[row.token] = not selected[row.token] and true or nil
         local name = ini_sys:r_string_ex(row.section, "inv_name") or row.section
         local details = {game.translate_string(name) .. " x" .. row.count}
-        if row.ammo ~= nil then details[#details + 1] = row.ammo .. " rounds" end
+        if row.ammo and (row.ammo>0 or row.section:match('^wpn_')) then
+            local kit=row.section=='medkit' or row.section=='medkit_army' or row.section=='medkit_scientic'
+            details[#details + 1]=row.ammo..(kit and (row.ammo==1 and " use" or " uses") or " rounds")
+        end
         if row.condition ~= nil then details[#details + 1] = string.format("%.0f%% condition", row.condition * 100) end
         window:Status(table.concat(details, " | "))
     end

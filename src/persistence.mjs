@@ -1,3 +1,4 @@
+import {openMedical} from './medical.mjs';
 import {openLoadouts} from './loadout.mjs';
 import {openGround} from './ground.mjs';
 import {surfaceLevels} from './maps.mjs';
@@ -85,6 +86,8 @@ export function openWorld(db) {
     putVitals.run(id,hp,recoverAt);
   }
 
+  const medical=openMedical(db);
+  const kitSections=new Set(['medkit','medkit_army','medkit_scientic']);
   const ground=openGround(db);
   const loadouts=openLoadouts(db);
   const loot=openLoot(db);
@@ -110,6 +113,33 @@ export function openWorld(db) {
     FROM inventory_items i LEFT JOIN inventory_consumption c ON c.item_id=i.id
     WHERE i.owner=? AND i.section=? AND NOT EXISTS(SELECT 1 FROM pm_loadout_credits p WHERE p.source='loot' AND p.id=i.id)`);
   const ackRestored=db.prepare('UPDATE loot_receipts SET acknowledged=1 WHERE character_id=? AND section=? AND acknowledged=0');
+  function firstAid(characterId) {
+    let waiting=medical.get(characterId);
+    const initial=waiting;
+    return {
+      initial,
+      observe(counts) {
+        if(waiting) {
+          if(!counts || [...kitSections].some(k=>counts[k]!==waiting[k]))return;
+          for(const section of kitSections)ackRestored.run(characterId,section);
+          waiting=undefined;
+          return;
+        }
+        medical.observeDecrease(characterId,counts);
+      },
+      credited(){waiting=medical.get(characterId)},
+      ready(){return !waiting},
+      available(section,count){return !waiting && medical.get(characterId)[section]===count},
+      assist(patient,section,token){
+        if(waiting)return false;
+        try { return !medical.aid(characterId,patient,section,token).replayed }
+        catch(error){
+          if(['DONOR_DOWNED','PATIENT_NOT_DOWNED','NO_MEDICAL_USES','AID_CONFLICT'].includes(error.code))return false;
+          throw error;
+        }
+      },
+    };
+  }
   function ammunition(characterId){
     for(const {id,rounds} of legacyAmmo.all(characterId,fmj))
       if(rounds>0)loadouts.credit(characterId,id,rounds);
@@ -145,7 +175,7 @@ export function openWorld(db) {
       }
     };
   }
-  function liveInventory(characterId,run,pm) {
+  function liveInventory(characterId,run,pm,aid) {
     let cursor='', restoring=true, holdings, offset=0;
     const pending=new Map(), seen=new Map();
     function acknowledge(ids) {
@@ -165,7 +195,7 @@ export function openWorld(db) {
         const page=inventory.page(characterId,cursor);
         for(const lot of page) {
           cursor=lot.id;
-          if(pm && lot.section===fmj) continue;
+          if((pm && lot.section===fmj) || (aid && kitSections.has(lot.section))) continue;
           if(run && projected.get(lot.id,characterId,run))continue;
           for(const row of inventory.depletion.remaining(lot))pending.set(row.id,{row,parent:lot.id});
         }
@@ -199,6 +229,7 @@ export function openWorld(db) {
       if(restoring || pending.size)return [];
       holdings??=new Map(balances.all(characterId).map(row=>[row.section,row.available]));
       if(pm)holdings.delete(fmj);
+      if(aid)for(const section of kitSections)holdings.delete(section);
       const names=[...holdings.keys()];
       if(names.length<=8)return names;
       const slice=names.slice(offset,offset+8);
@@ -214,6 +245,10 @@ export function openWorld(db) {
       confirming=grant.section;
       const {id,...item}=grant;
       inventory.grant(characterId,id,item);
+      if(kitSections.has(item.section)){
+        if(item.count!==1)throw Error('Expected one host kit per receipt');
+        medical.grant(characterId,item.section,item.ammo,id);
+      }
       if(item.section===fmj && item.ammo>0)loadouts.credit(characterId,id,item.ammo*item.count);
       db.exec('RELEASE native_item');
       return status;
@@ -222,5 +257,5 @@ export function openWorld(db) {
       throw error;
     } finally { confirming=undefined; }
   }
-  return { worldId, character, checkpoint, clock, ground, ammunition, loadouts, loot, confirmLoot, inventory, liveInventory, vitals, saveVitals };
+  return { worldId, character, checkpoint, clock, ground, medical, firstAid, ammunition, loadouts, loot, confirmLoot, inventory, liveInventory, vitals, saveVitals };
 }

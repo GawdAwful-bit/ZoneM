@@ -1,4 +1,4 @@
-ZoneM 0.5 Cordon playtest for Windows x64
+ZoneM 0.6 Cordon playtest for Windows x64
 
 1. Extract the whole ZIP to a new writable folder with 25 GiB free.
 2. Run ZoneM.exe. If Anomaly is missing, drop one of these onto the launcher.
@@ -12,12 +12,21 @@ ZoneM 0.5 Cordon playtest for Windows x64
    Private. The directory can be empty while private servers are running.
    Server passwords should be unique and used only for that game server.
 5. Select Join server. Allow time for the first content check. Use a matching
-   0.5 server. Your position is saved by default. Stay in Cordon.
-6. Press Z within 2.5 metres of a downed teammate to revive them. If alone,
-   press Z after 20 seconds. Drop 9x18 FMJ from the backpack for a friend.
-   Several named NPCs share movement and nonlethal damage. Random squads,
-   mutants, quests, stashes and other inventory remain local. No shared PvP.
-   Health and dropped items do not persist between sessions.
+   0.6 server. Use a private invite for an unlisted game.
+6. To help a wounded player, aim at them within 2.5 metres. Check the name
+   and press the displayed Use key. Confirm to spend one medkit use.
+   Without help, a downed player can press Z after 20 seconds.
+7. Use the ordinary backpack and pickup controls for standard 9x18 FMJ.
+   On a server with shared simulation, aim at a corpse and use the loot menu.
+   Keep your starting PM. Replacing it and switching ammunition types are
+   outside the tested loadout.
+
+This is an experimental playtest. Use disposable characters. Host-controlled
+NPCs require a configured server worker. NPC attacks on players are opt-in.
+Player position, health, PM wear, FMJ and tracked loot persist on the server.
+The full inventory, personal stashes, quests and story progression are still
+in development. Avoid saving or loading a personal game while connected.
+Only travel to maps supported by your host. There is no shared PvP.
 
 Refresh checks for signed ZoneM playtests on GitHub. Choose Update to install.
 Keep private invitations to yourself. They contain credentials and a game address.

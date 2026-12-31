@@ -34,8 +34,12 @@ export function trace(pose, ray, rows, geometry) {
   return victim;
 }
 
-export function connectSimulation(dir,level = populationLevel,{npcCombat=false}={}) {
-  const population = createPopulation(level);
+export function connectSimulation(dir,level = populationLevel,{npcCombat=false,registry}={}) {
+  const workerHandle = registry?.attach(level);
+  const population = createPopulation(level, registry ? {
+    project: (rows) => registry.project(workerHandle, rows),
+    isCurrent: (row) => registry.isCurrent(workerHandle, row),
+  } : undefined);
   const pending = [], rewards = new Map();
   const viewers = new Map();
   const corpses=createCorpseAuthority({
@@ -58,6 +62,18 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false}=
   }
   function settle(op,accepted) {
     if(op.verb==='claim') op.viewer.outcome={seq:op.action,token:op.weapon,accepted};
+  }
+  function authorityOf(row) {
+    return { target: row.id, storyKey: row.storyKey, migrationRevision: row.migrationRevision };
+  }
+  function matchesAuthority(row, authority) {
+    return row && authority && row.id === authority.target && row.storyKey === authority.storyKey &&
+      row.migrationRevision === authority.migrationRevision;
+  }
+  function forgetList(viewer, authority) {
+    if (viewer.bodyAuthority !== authority) return;
+    corpses.leave(viewer);
+    viewer.bodyAuthority = undefined;
   }
   let seq = 0, active, lastRead = -Infinity;
   function read(name) {
@@ -113,7 +129,10 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false}=
       const result = read('results.txt');
       const fields = result.trim().split(' ');
       if (result.endsWith('\n') && +fields[0] === active.seq) {
-        if(active.ticket) {
+        if (registry && active.verb === 'inspect' &&
+            !matchesAuthority(population.get(active.target,now), active.authority)) {
+          forgetList(active.viewer, active.authority);
+        } else if(active.ticket) {
           const reply=corpses.complete(active.ticket,result,now);
           if(reply?.kind==='item') {
             const {section,count,condition,ammo}=reply;
@@ -137,18 +156,31 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false}=
       const item = pending.shift();
       if (now - item.at > 1500) {settle(item,false); continue;}
       const row = population.get(item.target,now);
+      if (registry && !matchesAuthority(row, item.authority)) {
+        if (item.ticket) forgetList(item.viewer, item.authority);
+        settle(item,false);
+        continue;
+      }
       if (!row || (row.hp === 0) !== !!item.ticket) {settle(item,false); continue;}
       const file = join(dir,'commands.txt');
       const next = seq+1;
       try {
+        let fenced = false;
         const send=()=>{
+          if (registry && !matchesAuthority(population.get(item.target,now), item.authority)) {
+            fenced = true;
+            return false;
+          }
           writeFileSync(file+'.tmp',[next,item.verb,item.target,item.weapon,...(item.ray ?? []),...(item.key?[item.key]:[])].join(' ')+'\n');
           renameSync(file+'.tmp',file);
           return true;
         };
-        if(item.ticket){
-          if(corpses.dispatch(item.ticket,next,now,send)!=='sent'){ settle(item,false); continue; }
-        } else send();
+        const sent = item.ticket ? corpses.dispatch(item.ticket,next,now,send) === 'sent' : send();
+        if (!sent) {
+          if (item.ticket && fenced) forgetList(item.viewer, item.authority);
+          settle(item,false);
+          continue;
+        }
       } catch (error) {
         if (!['EBUSY','EPERM','EACCES'].includes(error.code)) throw error;
         // Windows can briefly lock the file while Monolith is reading it.
@@ -171,7 +203,11 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false}=
   },50);
   timer.unref();
   return {
-    close: () => clearInterval(timer),
+    ...(registry && { workerHandle }),
+    close() {
+      clearInterval(timer);
+      registry?.detach(workerHandle);
+    },
     ready: () => population.ready(performance.now()),
     view: (pose,now) => population.view(pose,now),
     defend(pose,now,down,ack) {
@@ -187,10 +223,17 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false}=
     shoot(pose,action,now,geometry) {
       if (pending.length >= 64 || !/^wpn_[a-z0-9_]{1,59}$/.test(action.id)) return;
       const target = trace(pose,action.ray,population.view(pose,now),geometry);
-      if (target) pending.push({verb:'hit',key:targets.get(pose.id)?.key,weapon:action.id,ray:action.ray.slice(3).map(v=>v.toFixed(6)),target:target.id,player:pose.id,at:now});
+      if (!target) return;
+      const row = registry && population.get(target.id, now);
+      if (registry && !row) return;
+      pending.push({verb:'hit',key:targets.get(pose.id)?.key,weapon:action.id,ray:action.ray.slice(3).map(v=>v.toFixed(6)),target:target.id,player:pose.id,at:now,
+        ...(row && { authority: authorityOf(row) })});
     },
     inspectState(pose,now,down,geometry,inventory) {
       const viewer=observe(pose,now,down,geometry,inventory);
+      const authority = viewer.bodyAuthority;
+      if (registry && authority && !matchesAuthority(population.get(authority.target,now), authority))
+        forgetList(viewer, authority);
       const list=corpses.snapshot(viewer,now);
       if(list || viewer.outcome) return {...(list && {target:list.target,revision:list.revision,request:viewer.request,rows:list.rows}),outcome:viewer.outcome};
     },
@@ -200,10 +243,27 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false}=
       const claim=action.type==='claim';
       const op={verb:claim?'claim':'inspect',weapon:claim?action.token:'-',action:action.seq,viewer,
         recordLoot,receipt:randomUUID(),target:action.id,player:pose.id,at:now};
+      if (registry) {
+        const row = population.get(action.id,now);
+        const authority = viewer.bodyAuthority;
+        if (claim && !matchesAuthority(row, authority)) {
+          if (authority?.target === action.id) forgetList(viewer, authority);
+          settle(op,false);
+          return;
+        }
+        if (!row) return;
+        op.authority = claim ? authority : authorityOf(row);
+      }
       if(pending.length<64) op.ticket=claim
         ? corpses.requestClaim(viewer,action.id,action.token,now)
         : corpses.requestList(viewer,action.id,now);
-      if(op.ticket) {if(!claim)viewer.request=action.seq; pending.push(op);}
+      if(op.ticket) {
+        if(!claim) {
+          viewer.request=action.seq;
+          if (registry) viewer.bodyAuthority = op.authority;
+        }
+        pending.push(op);
+      }
       else settle(op,false);
     },
     collect(player) {

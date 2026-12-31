@@ -30,6 +30,7 @@ const { values } = parseArgs({
     internet: { type: 'boolean', default: false },
     mutant: { type: 'boolean', default: false },
     bandit: {type:'boolean',default:false},
+    stash: {type:'boolean',default:false},
     gear: {type:'boolean',default:false},
     rejoin: {type:'boolean',default:false},
     lag: {type:'boolean',default:false},
@@ -51,6 +52,7 @@ const { values } = parseArgs({
     returning: { type: 'boolean', default: false },
     native: { type: 'boolean', default: false },
     geometry: { type: 'string' },
+    clearance: {type:'string'},
   },
 });
 if (!values.alpha || !values.bravo || !values.server)
@@ -65,6 +67,8 @@ if(values.family){
   if(!/^(dog|cat|boar|flesh|tushkano|bloodsucker|snork|pseudodog|chimera|burer|controller|gigant|zombie)$/.test(values.family))throw Error('Invalid mutant family');
   values.mutant=true;
 }
+if(values.stash && (!values.native || values.garbage || values.internet))
+  throw Error('Use --stash with a disposable private Cordon game');
 if(values.gear && (!values.native || !values.worker || values.garbage || values.internet))
   throw Error('Use --gear with --native and --worker in private Cordon');
 if(values.death)values.combat=true;
@@ -133,13 +137,16 @@ const { local } = provision(root, {
   port: String(port),
   bind: '127.0.0.1',
 });
+if(values.clearance && (!values.geometry || !['audit','enforce'].includes(values.clearance)))
+  throw Error('Use --clearance audit or enforce with --geometry pointing at Cordon');
 if (values.geometry) {
   const cfg = join(root, 'server.cfg');
   const path = realpathSync(values.geometry);
   if (/[\r\n]/.test(path)) throw Error('Invalid geometry path');
   writeFileSync(
     cfg,
-    readFileSync(cfg, 'utf8').replace(/^geometryDir=.*$/m, () => 'geometryDir=' + path),
+    readFileSync(cfg, 'utf8').replace(/^geometryDir=.*$/m, () => 'geometryDir=' + path)
+      .replace(/^playerClearance=.*$/m,()=> 'playerClearance='+(values.clearance??'off')),
   );
 }
 let master, descriptor;
@@ -416,6 +423,10 @@ try {
         if (!c.quitting) control.abort(Error('Unexpected game exit'));
       })
       .catch((err) => control.abort(err));
+    if(values.stash && c===clients[0]){
+      const {stageDisposableStashProbe}=await import('./stash-probe.mjs');
+      c.removeStash=stageDisposableStashProbe(join(c.path,'Game'),{disposable:true});
+    }
     c.task=c.launch();
   }
   if (values.returning) {
@@ -722,6 +733,13 @@ try {
         // A disposable starting character has no medkit. Supply the stock test fixture.
         await issue(a,'testkit');
         await check('test actor carries an actual medkit',hasKit,5000);
+        const {DatabaseSync}=await import('node:sqlite');
+        const {openMedical}=await import('../src/medical.mjs');
+        const db=new DatabaseSync(join(root,'data/world.sqlite'),{timeout:3000});
+        try {
+          if(a.native.inventory.kits.medkit!==2)throw Error('Unexpected fixture dose count');
+          openMedical(db).grant(a.welcome.characterId,'medkit',2,'paired-harness-kit');
+        } finally {db.close()}
       }
       await check('aid prompt names the target and shows the bound Use key',()=>{
         result.aidHint=readHint();
@@ -1090,6 +1108,7 @@ try {
     result.coldGear={};
     for(const [client,survivor] of [[b,a],[a,b]]){
       const expected={...client.native.inventory.pm,reserve:client.native.inventory.reserve};
+      const expectedDoses=client.native.inventory.kits.medkit;
       const before=client.welcomes;
       client.quitting=true;
       await issue(client,'quit');
@@ -1102,10 +1121,10 @@ try {
       client.task=client.launch();
       await check(client.id+' rejoins with the same magazine, reserve and wear and no extra box',()=>{
         const stock=client.native?.inventory, pm=stock?.pm;
-        result.coldGear[client.id]={expected,actual:{...pm,reserve:stock?.reserve}};
+        result.coldGear[client.id]={expected,expectedDoses,actualDoses:stock?.kits?.medkit,actual:{...pm,reserve:stock?.reserve}};
         return client.welcomes>before && client.welcome.characterId===client.firstWelcome.characterId &&
           client.scene?.drops?.length===0 && client.actor && both() && pm?.ready &&
-          pm.loaded===expected.loaded && stock.reserve===expected.reserve &&
+          stock.kits?.medkit===expectedDoses && pm.loaded===expected.loaded && stock.reserve===expected.reserve &&
           Math.abs(pm.condition-expected.condition)<0.0001;
       },130000);
     }
@@ -1148,6 +1167,11 @@ try {
       return true;
     },12000);
   }
+  if(values.stash){
+    const {runStashProbe}=await import('./stash-probe.mjs');
+    result.stash=await runStashProbe(a.dir,{signal:control.signal});
+    await check('native stash placement and bandage round trip',()=>!!result.stash);
+  }
   for (const c of [b, a]) {
     c.quitting = true;
     await issue(c, 'quit');
@@ -1176,7 +1200,20 @@ try {
   control.abort();
   await relay?.close();
   await Promise.allSettled(clients.map((c) => c.task));
+  for(const c of clients)c.removeStash?.();
   await stop();
+  if(values.clearance){
+    const log=readFileSync(join(root,'logs/server.log'),'utf8');
+    const totals={checks:0,wouldReject:0,rejected:0};
+    for(const [_,checks,audit,rejected] of log.matchAll(/Player clearance mode=\w+ level=l01_escape checks=(\d+) wouldReject=(\d+) rejected=(\d+)/g)){
+      totals.checks+=Number(checks);
+      totals.wouldReject+=Number(audit);
+      totals.rejected+=Number(rejected);
+    }
+    result.clearance=totals;
+    if(!totals.checks){result.ok=false;process.exitCode=1}
+    console.log('Capsule checks',JSON.stringify(totals));
+  }
   simulation?.close();
   await worker?.stop();
   await master?.close();
@@ -1200,7 +1237,7 @@ try {
         'replicas.txt',
         'replica.txt',
         'travel.txt',
-        'pm-restore.txt','aid-target.txt','aid-test.txt','aid-hint.txt','loot-test.txt','loot-status.txt','loot-wait.txt','animations.txt',
+        'pm-restore.txt','medical-restore.txt','outfits.txt','aid-target.txt','aid-test.txt','aid-hint.txt','loot-test.txt','loot-status.txt','loot-wait.txt','animations.txt',
         'aim.txt',
         'weapon-test.txt',
         'sky-target.txt',
@@ -1213,6 +1250,10 @@ try {
       }
       const { rmdirSync } = await import('node:fs');
       for (const file of readdirSync(c.dir)) {
+        if(values.stash && /^stash-probe-[0-9a-f-]{36}\.txt$/.test(file)){
+          copyFileSync(join(c.dir,file),join(report,file));
+          unlinkSync(join(c.dir,file));
+        }
         if (/^received-[a-f0-9-]{106}\.txt$/.test(file)) unlinkSync(join(c.dir,file));
       }
       if (!readdirSync(c.dir).length) rmdirSync(c.dir);

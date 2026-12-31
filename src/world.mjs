@@ -1,5 +1,5 @@
 // Change this identifier whenever the game content or mailbox contract changes.
-export const PLAYTEST = 'cordon-153-mt20261226-7';
+export const PLAYTEST = 'cordon-153-mt20261226-8';
 
 // Two floor positions checked in the live Rookie Village scenario.
 export function cordonSpawn(slot) {
@@ -91,6 +91,15 @@ export function move(player, m, now, geometry) {
   const distance = Math.hypot(p.x - m.x, p.y - m.y, p.z - m.z);
   if (distance > available) return 'TOO_FAST';
   if (distance > 0 && geometry && !geometry.allows(p, m)) return 'OBSTRUCTED';
+  if (geometry?.allowsPlayerMove) {
+    const crouched = (p.flags ?? 0) & 1;
+    const nextCrouched = (m.flags ?? p.flags ?? 0) & 1;
+    if ((distance > 0 || crouched !== nextCrouched) && !geometry.allowsPlayerMove(p, m, {
+      stance: crouched ? 'crouch' : 'standing',
+      endStance: nextCrouched ? 'crouch' : 'standing',
+      allowStep: true,
+    })) return 'OBSTRUCTED';
+  }
   player.credit = available - distance;
   player.movedAt = now;
   player.ack = m.seq;

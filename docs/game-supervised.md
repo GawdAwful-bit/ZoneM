@@ -23,3 +23,9 @@ The scenario exercises private launcher accounts, one map and one abrupt dedicat
 ```powershell
 node --test test/game-supervised.test.mjs test/supervised.test.mjs test/playtest.test.mjs
 ```
+
+## Windows live result
+
+With two fresh DX11 clients and a separate Cordon worker, the harness terminated the dedicated process after both characters moved. Both clients removed their offline peer, reauthenticated to the replacement without restarting, and showed exactly one peer each. The server restored both character IDs, the same world, clock epoch and checkpoint coordinates. The worker advanced from frame 394 to 428 and both games received shared entities again. The full run took 143 seconds including staging. This test keeps the worker outside the crashed process. Worker loss and Windows account isolation require separate checks.
+
+The first run found a 74 cm drift when the engine tried to find a free spot for an already placed actor. The bridge now avoids repositioning a stationary actor within one centimetre of its accepted checkpoint. The live rerun passed with the original eight-centimetre test tolerance.
