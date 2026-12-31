@@ -74,7 +74,40 @@ test('duel samples match both accepted target positions and require a complete f
   const frame='27 1 20 0 0\n2 0 0 377 5 1 1 1 wpn_pm\n512 0 0 501 22 1 0 1 -\nEND\n';
   const sample=parseDuelSample(frame,plan);
   assert.equal(sample.encounters[0].selected,1);
+  const focused=parseDuelSample(frame.replace('wpn_pm','1 0 1 -0.43 8.9 wpn_pm'),plan);
+  assert.deepEqual(focused.encounters[0], {...sample.encounters[0],hostile:1,remembered:0,clear:1,facing:-0.43,distance:8.9});
+  assert.equal(parseDuelSample(frame.replace('wpn_pm','1 0 1 NaN 8.9 wpn_pm'),plan),undefined);
   assert.equal(sample.encounters[1].gvid,22);
   assert.equal(parseDuelSample(frame.slice(0,-1),plan),undefined);
   assert.equal(parseDuelSample(frame,plan.reverse()),undefined);
+});
+
+test('sight probe returns stock visibility without counting unrelated objects', async t=>{
+  const {Lua}=await import('wasmoon-lua5.1');
+  const lua=await Lua.create();
+  t.after(()=>lua.global.close());
+  lua.ctx.source=readFileSync(new URL('../harness/duel-sight.script',import.meta.url),'utf8');
+  await lua.doString(`
+    function get_visible_value(n,w,dt,q,l,x) return x end
+    assert(loadstring(source))()
+    local a,b={id=function() return 1 end},{id=function() return 2 end}
+    assert(zonem_track(1,2)==0)
+    assert(get_visible_value(nil,nil,0,0,0,2)==2)
+    assert(get_visible_value(a,a,1,1,1,5)==5)
+    assert(get_visible_value(a,b,1,1,.5,-2)==-2)
+    assert(get_visible_value(a,b,1,1,.7,9)==9)
+    local calls,positive,light,value=zonem_track(1,2)
+    assert(calls==2 and positive==1 and light==.7 and value==9)
+    assert(zonem_track(1,5)==0)
+  `);
+});
+
+test('peer light trials require actual engine sampling on the scheduled worker',()=>{
+  const peer='ZoneM worker: peer schedule published';
+  const trace=peer+'\nZoneM worker: peer light sampling active';
+  const options={peers:true,light:true};
+  assert.throws(()=>checkSchedule(trace,{light:true}),/--peers/);
+  assert.equal(checkSchedule(peer,options).matched,false);
+  assert.equal(checkSchedule(trace,options).matched,true);
+  assert.equal(checkSchedule(trace,{peers:true}).matched,false);
 });

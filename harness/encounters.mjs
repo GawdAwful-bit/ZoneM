@@ -8,7 +8,25 @@ export function canStageGunmen(population,preflight=false){
   const actors=population.filter(isGunman);
   return actors.some((left,i)=>actors.some((right,j)=>j>i && distance(left,right)>=(preflight?2*groupRadius:minSeparation)));
 }
-function entryFor(actor,geometry,range) {
+const raised=(p,h)=>({x:p.x,y:p.y+h,z:p.z});
+
+// For the fixed patrol regression, prefer a visible patch of ground over
+// a keyhole. Sample reachable graph nodes around the patrol's current
+// position without moving, pinning or changing any native NPC.
+function exposureSamples(actor,geometry,group) {
+  const samples=[];
+  for(let i=0;i<8;i++){
+    const yaw=i*Math.PI/4;
+    const at=geometry.nearestNode({x:actor.x+1.5*Math.cos(yaw),y:actor.y,z:actor.z+1.5*Math.sin(yaw)},
+      {radius:0.65,maxVertical:0.65});
+    if(at && geometry.allowsMovement(actor,at)) samples.push(at);
+  }
+  return [...samples,...group.filter(other=>other!==actor && distance(actor,other)<groupRadius)];
+}
+
+function entryFor(actor,geometry,range,group) {
+  const samples=group && geometry.allowsMovement && exposureSamples(actor,geometry,group);
+  let best,score=-Infinity;
   // Preserve the original 15-degree choices, then fill the gaps around cover.
   for(let i=0;i<72;i++){
     // Approach in view first. Monolith heading zero faces +Z.
@@ -17,9 +35,15 @@ function entryFor(actor,geometry,range) {
     const angle=Math.PI/2+(actor.yaw??0)+offset;
     const node=geometry.nearestNode({x:actor.x+range*Math.cos(angle),y:actor.y,z:actor.z+range*Math.sin(angle)},
       {radius:0.75,maxVertical:0.9});
-    if(node && geometry.clearShot({...node,y:node.y+1.5},{...actor,y:actor.y+(actor.kind==='m'?0.45:1.25)}))
-      return {x:node.x,y:node.y,z:node.z};
+    if(!node || !geometry.clearShot(raised(node,1.5),raised(actor,actor.kind==='m'?0.45:1.25))) continue;
+    const entry={x:node.x,y:node.y,z:node.z};
+    if(!samples) return entry;
+    const torso=raised(entry,1.25), head=raised(entry,1.5);
+    const clear=p=>geometry.clearShot(raised(p,1.4),torso) && geometry.clearShot(raised(p,1.5),head);
+    const value=(clear(actor)?samples.length+1:0)+samples.filter(clear).length+Math.cos(offset)*0.45;
+    if(value>score) {best=entry;score=value}
   }
+  return best;
 }
 export function planEncounters(population,geometry,mode="mixed"){
   const gunmen=population.filter(isGunman)
@@ -33,11 +57,11 @@ export function planEncounters(population,geometry,mode="mixed"){
   const first=mode==="mutants"?mutants:gunmen;
   const second=mode==="patrols"?military:mode==="gunmen"?gunmen:mutants;
   for(const left of first){
-    const a=entryFor(left,geometry,left.kind==="m"?2:8);
+    const a=entryFor(left,geometry,left.kind==="m"?2:8,mode==="patrols"?gunmen:null);
     if(!a)continue;
     for(const right of second){
       if(distance(left,right)<minSeparation)continue;
-      const b=entryFor(right,geometry,right.kind==="m"?2:8);
+      const b=entryFor(right,geometry,right.kind==="m"?2:8,mode==="patrols"?military:null);
       if(b)return [group(left,a),group(right,b)];
     }
   }

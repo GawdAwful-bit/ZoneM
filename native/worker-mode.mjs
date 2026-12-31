@@ -195,11 +195,47 @@ void XRay::Engine::CalculateBonesThread()`],
     if (peerCount)
         ZoneMCalculatePeerBones(spatialsSnapshot, peerAnchors, peerCount);`],
   ],
+  ['src/Layers/xrRender/LightTrack.cpp']: [
+    ['void CROS_impl::update(IRenderable* O)', `// Called on the game thread for a live ZoneM target while steady rendering
+// is disabled. Reuse the engine's environment, occlusion and light sampling.
+bool ZoneMTrackLight(CObject* object)
+{
+    if (!object || object->getDestroy() || !object->renderable.visual)
+        return false;
+    CROS_impl* tracker = static_cast<CROS_impl*>(object->renderable_ROS());
+    if (!tracker)
+        return false;
+    tracker->update(object);
+    return true;
+}
+
+void CROS_impl::update(IRenderable* O)`],
+  ],
   ['src/xrGame/level_script.cpp']: [
     ["void CLevel::script_register(lua_State* L)", `extern bool ZoneMSchedulePeer(int, float, float, float);
+extern bool ZoneMTrackLight(CObject* object);
+
+static bool ZoneMUpdatePeerLight(u16 id)
+{
+    static const bool enabled = [] {
+        wchar_t value[2] = {};
+        return IsZoneMWorkerMode() &&
+            GetEnvironmentVariableW(L"ZONEM_WORKER_PEER_LIGHT", value, 2) == 1 && value[0] == L'1';
+    }();
+    if (!enabled || !g_pGameLevel || !g_pGameLevel->bReady || Device.dwPrecacheFrame)
+        return false;
+    if (!ZoneMTrackLight(Level().Objects.net_Find(id)))
+        return false;
+    static const bool announced = [] {
+        Log("* ZoneM worker: peer light sampling active");
+        return true;
+    }();
+    return announced;
+}
 
 void CLevel::script_register(lua_State* L)`],
-    ["def(\"get_start_time\", &get_start_time),", `def("zonem_schedule_peer", &ZoneMSchedulePeer),
+    ["def(\"get_start_time\", &get_start_time),", `def("zonem_update_peer_light", &ZoneMUpdatePeerLight),
+			def("zonem_schedule_peer", &ZoneMSchedulePeer),
 			def("get_start_time", &get_start_time),`],
   ],
   ['src/xrGame/CustomMonster.h']: [

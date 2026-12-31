@@ -71,3 +71,17 @@ test('a narrow visible approach between the original spokes still needs a clear 
   assert.ok(Math.abs(plan[1].entry.x-322.303)<0.01);
   assert.ok(Math.abs(Math.hypot(plan[1].entry.x-323,plan[1].entry.z)-8)<1e-6);
 });
+
+test('patrol staging prefers sustained sight across a walkable patch over one narrow gap',()=>{
+  const soldier={...stock[0],id:'e90_100',x:323,section:'sim_default_military_1',yaw:0};
+  const geometry={
+    ...graph,allowsMovement:()=>true,
+    clearShot:(a,b)=>a.x<300 || b.z<6 || Math.abs(a.x-323)<0.1,
+  };
+  const [left,right]=planEncounters([stock[0],soldier],geometry,'patrols');
+  assert.ok(left.entry.z>7.9);
+  assert.ok(right.entry.z<6 && right.entry.z>5);
+  const blocked={...geometry,allowsMovement:()=>false};
+  assert.ok(planEncounters([stock[0],soldier],blocked,'patrols')[1].entry.z>7.9);
+  assert.throws(()=>planEncounters([stock[0],soldier],{...geometry,clearShot:()=>false},'patrols'),/No separated/);
+});

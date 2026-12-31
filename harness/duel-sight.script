@@ -1,0 +1,25 @@
+-- Appended to the unmodified stock visual_memory_manager script only by
+-- the disposable duel fixture. Preserve the original result exactly.
+local stock_visible_value = get_visible_value
+local observed = {}
+function zonem_track(source, target)
+    local entry = observed[source]
+    if not entry or entry.target ~= target then
+        entry = {target=target, calls=0, positive=0, light=0, value=0}
+        observed[source] = entry
+    end
+    return entry.calls, entry.positive, entry.light, entry.value
+end
+
+function get_visible_value(npc, who, dt, quant, light, ...)
+    local value = stock_visible_value(npc, who, dt, quant, light, ...)
+    if npc and who and npc ~= 0 and who ~= 0 then
+        local entry = observed[npc:id()]
+        if entry and entry.target == who:id() then
+            entry.calls = entry.calls + 1
+            if value > 0 then entry.positive = entry.positive + 1 end
+            entry.light, entry.value = light, value
+        end
+    end
+    return value
+end

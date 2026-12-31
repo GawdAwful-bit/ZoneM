@@ -100,6 +100,10 @@ test('pinned Monolith patch preflights and applies in a disposable checkout', {
   assert.match(level, /slot < 1 \|\| slot > 8/);
   const patched = file => readFileSync(join(root, 'src/xrGame',file),'latin1');
   assert.match(patched('level_script.cpp'), /def\("zonem_schedule_peer", &ZoneMSchedulePeer\)/);
+  assert.match(patched('level_script.cpp'), /ZONEM_WORKER_PEER_LIGHT/);
+  assert.match(patched('level_script.cpp'), /ZoneMTrackLight\(Level\(\)\.Objects\.net_Find\(id\)\)/);
+  const tracker=patched('../Layers/xrRender/LightTrack.cpp');
+  assert.match(tracker,/object->getDestroy\(\)[\s\S]+tracker->update\(object\)/);
   assert.match(patched('Weapon.cpp'), /ZoneMPeerDistanceSquared\(H_Parent\(\) \? H_Parent\(\)->Position\(\)/);
   assert.match(patched('CustomMonster.cpp'), /peerScale < stock \? peerScale : stock/);
   assert.match(patched('ai/stalker/ai_stalker.cpp'), /interactive_motion\(\) \|\| inherited::AlwaysTheCrow\(\)/);

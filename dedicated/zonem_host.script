@@ -110,6 +110,16 @@ local function target_step(now)
     -- Older connectors omit the optional capability line and receive the
     -- original eight-field attacks.
     local batch=targets.update(peers,now,target_revision)
+    -- Steady renderer dispatch normally refreshes the light estimate that
+    -- Monolith uses for visual memory. Only sample our own live proxies.
+    if scheduled_peers and type(level.zonem_update_peer_light)=='function' then
+        for _,p in ipairs(peers) do
+            local s=targets.status(p.id)
+            if s and s.ready and s.engineId and targets.owns(s.engineId) then
+                level.zonem_update_peer_light(s.engineId)
+            end
+        end
+    end
     local debug=io.open(path('target-status.txt'),'wb')
     if debug then
         for _,p in ipairs(peers) do
@@ -434,6 +444,7 @@ local function observe_duel(seq, rows)
         local proxy=s and s.engineId and level.object_by_id(s.engineId)
         if not proxy or not s.ready then return end
         local sight,selected,online,gun=0,0,0,'-'
+        local hostile,remembered,clear,facing,distance=-1,-1,-1,0,-1
         for _,row in ipairs(rows) do
             if row.key==key then
                 local npc=level.object_by_id(tonumber(key:match('^e(%d+)_')))
@@ -442,13 +453,33 @@ local function observe_duel(seq, rows)
                     gun=row.held or '-'
                     selected=row.target==s.engineId and 1 or 0
                     sight=npc:see(proxy) and 1 or 0
+                    -- Diagnostic only. Do not change enemy selection or AI memory.
+                    pcall(function()
+                        hostile=npc:relation(proxy)>=game_object.enemy and 1 or 0
+                        local p,q=npc:position(),proxy:position()
+                        local x,y,z=q.x-p.x,q.y-p.y,q.z-p.z
+                        distance=math.sqrt(x*x+y*y+z*z)
+                        if distance>0.1 then
+                            local dir=npc:direction()
+                            facing=(dir.x*x+dir.y*y+dir.z*z)/distance
+                            local eye=vector():set(p.x,p.y+1.4,p.z)
+                            clear=level.ray_pick(eye,vector():set(x/distance,y/distance,z/distance),
+                                distance-0.08,rq_target.rqtStatic,rq_result(),npc) and 0 or 1
+                        end
+                        remembered=npc:memory_time(proxy)>0 and 1 or 0
+                    end)
                 end
                 break
             end
         end
         local q=proxy:position()
-        lines[#lines+1]=string.format('%.3f %.3f %.3f %d %d %d %d %d %s',
-            q.x,q.y,q.z,proxy:level_vertex_id(),proxy:game_vertex_id(),online,selected,sight,gun)
+        if visual_memory_manager and visual_memory_manager.zonem_track then
+            local calls,positive,light,value=visual_memory_manager.zonem_track(tonumber(key:match('^e(%d+)_')),s.engineId)
+            gun=string.format('%d %d %.6f %.6f %s',calls,positive,light,value,gun)
+        end
+        lines[#lines+1]=string.format('%.3f %.3f %.3f %d %d %d %d %d %d %d %d %.3f %.3f %s',
+            q.x,q.y,q.z,proxy:level_vertex_id(),proxy:game_vertex_id(),online,selected,sight,
+            hostile,remembered,clear,facing,distance,gun)
     end
     local f=io.open(path('duel-sample.txt'),'wb')
     if f then f:write(table.concat(lines,'\n'),'\nEND\n');f:close() end
