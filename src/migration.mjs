@@ -150,7 +150,13 @@ export function openMigration(db, catalogue) {
   function project(worker, rows) {
     if (!active(worker)) return [];
     const keys = rows.map(keyFor), counts = new Map();
-    for (const key of keys) if (key) counts.set(key, (counts.get(key) ?? 0) + 1);
+    // An inconsistent row still contests any audited aliases it names.
+    // Count each alias key once per row, even when both aliases agree.
+    for (const { nativeStoryId, scriptStoryId } of rows) {
+      const native = byNative.get(nativeStoryId), script = byScript.get(scriptStoryId);
+      if (native) counts.set(native, (counts.get(native) ?? 0) + 1);
+      if (script && script !== native) counts.set(script, (counts.get(script) ?? 0) + 1);
+    }
     const accepted = [];
     for (const [index, row] of rows.entries()) {
       const { nativeStoryId, scriptStoryId, storyKey: _key, migrationRevision: _revision, ...local } = row;

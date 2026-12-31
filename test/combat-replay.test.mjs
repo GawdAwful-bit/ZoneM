@@ -37,11 +37,29 @@ test('dispatch drops off-ray shots and worker-origin timing rejects stale strike
   assert.equal(strike.receivedAfterDelay, false);
 });
 
-test('corrected loot replies and bounded retries recover the original receipt after a temporary SQLite lock', async () => {
+test('a moving target can leave the captured ray before ammo confirmation or mailbox dispatch', async () => {
+  const { 'moving-target': result } = await runCombatReplay({ scenario: 'moving-target' });
+  assert.deepEqual(result.stillOnRay, {
+    confirmationMs: 0, workerReplyMs: 100, observedMs: 150, targetSamples: [{ ms: 0, x: 0 }],
+    atFire: 'stalker', atEnd: 'stalker', confirmedShots: 1, dispatched: true,
+  });
+  const crossed = {
+    targetSamples: [{ ms: 0, x: 0 }, { ms: 200, x: 0.4 }],
+    atFire: 'stalker', atEnd: null, confirmedShots: 1, dispatched: false,
+  };
+  assert.deepEqual(result.crossedBeforeConfirmation, {
+    ...crossed, confirmationMs: 250, workerReplyMs: 100, observedMs: 300,
+  });
+  assert.deepEqual(result.crossedWhileQueued, {
+    ...crossed, confirmationMs: 0, workerReplyMs: 200, observedMs: 250,
+  });
+});
+
+test('corrected loot replies and capped backoff recover the original receipt after a temporary SQLite lock', async () => {
   const { 'receipt-recovery': result } = await runCombatReplay({ scenario: 'receipt-recovery' });
   assert.equal(result.clearedSqliteLock.writeWasBlocked, true);
   assert.equal(result.clearedSqliteLock.attempts, 2);
   assert.equal(result.clearedSqliteLock.recovered, true);
   assert.deepEqual(result.correctedReply, { recovered: true, attempts: 1 });
-  assert.deepEqual(result.persistentSqliteLock, { recovered: false, attempts: 6, writeWasBlocked: true });
+  assert.deepEqual(result.persistentSqliteLock, { recovered: true, attempts: 7, writeWasBlocked: true });
 });

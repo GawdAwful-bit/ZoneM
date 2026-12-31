@@ -1,6 +1,6 @@
 import {stockCatalogue} from '../src/story-catalogue.mjs';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -61,8 +61,14 @@ test('native and script evidence resolve only audited aliases for the expected s
   assert.equal(registry.keyFor({ ...alias, section: 'sim_default_stalker_0' }), undefined);
   assert.equal(registry.keyFor({ section: alias.section, id: 70000 }), undefined);
   const g = registry.attach(garbage);
+  assert.deepEqual(registry.project(g, [{ ...alias, id: 'e5' }]).map(row => row.storyKey), [nativeKey]);
   assert.deepEqual(registry.project(g, [{ ...alias, id: 'e5', scriptStoryId: undefined },
     { ...alias, id: 'e6', nativeStoryId: undefined }]), []);
+  const contested = { ...alias, id: 'e6', scriptStoryId: wolf.scriptStoryId };
+  assert.deepEqual(registry.project(g, [{ ...alias, id: 'e5' }, contested]), []);
+  assert.deepEqual(registry.project(registry.attach(cordon), [
+    workerRow('e7'), { ...contested, id: 'e8', section: 'wrong_section' },
+  ]), []);
   for (const invalid of [65535, 0xffffffff, -1, '70000'])
     assert.throws(() => openMigration(db, [{ ...alias, nativeStoryId: invalid }]), /Invalid or repeated/);
   assert.throws(() => openMigration(db, [alias, { ...wolf, scriptStoryId: alias.scriptStoryId }]), /Invalid or repeated/);
@@ -219,29 +225,46 @@ function connectorFixture(t) {
 test('connector applies durable ownership to snapshots and detaches the exact worker', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'zonem-story-workers-'));
   const file = join(dir, 'world.sqlite');
+  const sourceDir = join(dir, 'cordon'), destinationDir = join(dir, 'garbage');
+  mkdirSync(sourceDir);
+  mkdirSync(destinationDir);
   const story = openStoryWorld(file);
-  const a = connectSimulation(dir, cordon, { registry: story.registry });
-  const b = connectSimulation(dir, garbage, { registry: story.registry });
-  const unguarded = connectSimulation(dir, garbage);
+  const a = connectSimulation(sourceDir, cordon, { registry: story.registry });
+  const b = connectSimulation(destinationDir, garbage, { registry: story.registry });
+  const unguarded = connectSimulation(destinationDir, garbage);
   t.after(() => {
     unguarded.close(); b.close(); a.close(); story.close();
     rmSync(dir, { recursive: true, force: true });
   });
   const otherPose = { ...pose, level: garbage };
-  const write = (seq) => writeFileSync(join(dir, 'population-out.txt'), wolfFrame(seq, 1));
-  write(1);
+  const write = (mailbox, frame) => writeFileSync(join(mailbox, 'population-out.txt'), frame);
+  write(sourceDir, wolfFrame(1, 1));
+  write(destinationDir, wolfFrame(1, 1));
   await until(() => a.ready() && b.ready() && unguarded.ready());
   const ids = (sim, player) => sim.view(player, performance.now()).map(({ id }) => id);
   assert.deepEqual(ids(a, pose), ['blocker', 'wolf']);
   assert.deepEqual(ids(b, otherPose), ['blocker']);
   assert.deepEqual(ids(unguarded, otherPose), ['blocker', 'wolf']);
 
+  const conflict = `n conflict 1 0 0 0 1 s ${section} actors/model - story=70000:${section}`;
+  const witness = 'n witness 0 0 0 0 1 s stalker actors/model wolf';
+  const contestedFrame = seq => wolfFrame(seq, 1).replace(blocker, `${witness}\n${conflict}`);
+  write(destinationDir, contestedFrame(2));
+  await until(() => ids(b, otherPose).includes('witness'));
+  assert.deepEqual(ids(a, pose), ['blocker', 'wolf']);
+
   const lease = story.registry.beginTransfer(a.workerHandle, key, 1, garbage);
   assert.deepEqual(ids(a, pose), ['blocker']);
   assert.equal(story.registry.commitTransfer(b.workerHandle, lease.id), true);
-  assert.deepEqual(ids(b, otherPose), ['blocker']);
-  write(2);
+  assert.deepEqual(ids(b, otherPose), ['witness']);
+  write(destinationDir, contestedFrame(3).replace('n witness 0', 'n witness 1'));
+  await until(() => b.view(otherPose, performance.now()).some(row => row.id === 'witness' && row.x === 1));
+  assert.deepEqual(ids(b, otherPose), ['witness']);
+  assert.equal(b.view(otherPose, performance.now())[0].target, '-');
+  assert.deepEqual(story.registry.inspect(key), { key, owner: garbage, revision: 2, lease: null });
+  write(destinationDir, wolfFrame(4, 1));
   await until(() => ids(b, otherPose).includes('wolf'));
+  assert.deepEqual(ids(a, pose), ['blocker']);
   b.close();
   b.close();
   assert.deepEqual(ids(b, otherPose), []);

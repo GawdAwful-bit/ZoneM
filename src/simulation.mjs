@@ -99,9 +99,11 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
     try {
       job.op.recordLoot(job.grant);
     } catch (error) {
-      const delay = receiptRetryMs[job.attempt++];
-      if (delay !== undefined && transientReceiptError(error)) {
-        job.nextAt = now + delay;
+      if (transientReceiptError(error)) {
+        // The worker already consumed the item. Keep the original receipt in
+        // the bounded backlog even if its viewer has disconnected.
+        job.nextAt = now + receiptRetryMs[job.attempt];
+        job.attempt = Math.min(job.attempt + 1, receiptRetryMs.length - 1);
         return;
       }
       receiptWrites.splice(index, 1);

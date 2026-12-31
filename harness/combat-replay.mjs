@@ -7,7 +7,7 @@ import { parseArgs } from 'node:util';
 import { openMigration } from '../src/migration.mjs';
 import { openWorld } from '../src/persistence.mjs';
 import { createScene } from '../src/scene.mjs';
-import { connectSimulation } from '../src/simulation.mjs';
+import { connectSimulation, trace } from '../src/simulation.mjs';
 import { createZones } from '../src/zones.mjs';
 
 const cordon = 'l01_escape';
@@ -378,6 +378,69 @@ async function shotLag() {
   return { onRayControlDispatched, expiredDispatched, offRayDispatched };
 }
 
+async function crossingShot({ confirmationMs, workerReplyMs }) {
+  return inReplay((replay) => {
+    const { origin, now, step } = replay;
+    const actor = pose('alpha');
+    const shooter = player(replay, actor);
+    const observer = player(replay, pose('bravo', { x: 1 }));
+    const shot = shotAt(actor, 2);
+    const corpse = row('blocker', { x: 1.5, hp: 0 });
+    origin.population(row('stalker', { x: -0.4, z: 4 }), corpse);
+    step();
+    shooter.update({ actions: [inspect('blocker')] });
+    step(150);
+    origin.population(row('stalker', { z: 4 }), corpse);
+    step();
+    const inspectCommand = '1 inspect blocker -';
+    assert.equal(origin.command(), inspectCommand);
+
+    const firingAt = now();
+    const reportedShots = () => observer.update().peers.find(({ id }) => id === actor.id)?.shots;
+    const aimedAt = () => trace(actor, shot.ray, origin.simulation.view(actor, now()))?.id ?? null;
+    const atFire = aimedAt();
+    assert.equal(atFire, 'stalker');
+    shooter.update({ rounds: confirmationMs ? 8 : 7, actions: [shot] });
+    assert.equal(reportedShots(), confirmationMs ? 0 : 1);
+    const targetSamples = [{ ms: 0, x: 0 }];
+
+    const until = Math.max(confirmationMs, workerReplyMs);
+    for (let elapsed = 50; elapsed <= until; elapsed += 50) {
+      if (elapsed % 200 === 0) {
+        const x = elapsed * 0.002; // 2 m/s across the unchanged +Z ray.
+        origin.population(row('stalker', { x, z: 4 }), corpse);
+        targetSamples.push({ ms: elapsed, x });
+      }
+      if (elapsed === workerReplyMs) origin.reply('1 none');
+      step();
+      if (elapsed === confirmationMs) shooter.update({ rounds: 7 });
+    }
+    step();
+    const confirmedShots = reportedShots();
+    assert.equal(confirmedShots, 1, 'Each path must confirm one consumed round');
+    const live = origin.simulation.view(actor, now()).find(({ id }) => id === 'stalker');
+    assert.equal(live?.x, targetSamples.at(-1).x, 'The latest crossing sample must be visible');
+    const command = origin.command();
+    const dispatched = command !== inspectCommand;
+    if (dispatched) assert.match(command, /^2 hit stalker wpn_pm 0\.000000 0\.000000 1\.000000(?: [a-f0-9]{32})?$/);
+    return { confirmationMs, workerReplyMs, observedMs: now() - firingAt, targetSamples, atFire,
+      atEnd: aimedAt(), confirmedShots, dispatched };
+  });
+}
+
+async function movingTarget() {
+  const stillOnRay = await crossingShot({ confirmationMs: 0, workerReplyMs: 100 });
+  const crossedBeforeConfirmation = await crossingShot({ confirmationMs: 250, workerReplyMs: 100 });
+  const crossedWhileQueued = await crossingShot({ confirmationMs: 0, workerReplyMs: 200 });
+  assert.equal(stillOnRay.atEnd, 'stalker');
+  assert.equal(stillOnRay.dispatched, true);
+  for (const result of [crossedBeforeConfirmation, crossedWhileQueued]) {
+    assert.equal(result.atEnd, null);
+    assert.equal(result.dispatched, false);
+  }
+  return { stillOnRay, crossedBeforeConfirmation, crossedWhileQueued };
+}
+
 async function strikeLag() {
   return inReplay(({ origin, now, step }) => {
     const actor = pose('alpha');
@@ -447,8 +510,7 @@ async function recoverReceipt(mode) {
         }
         writeWasBlocked = attemptedIds.length > 0 && world.loot.pending(characterId).length === 0;
         assert.equal(writeWasBlocked, true);
-        if (mode === 'persistent-lock') assert.deepEqual(diagnostics, ['Anomaly loot receipt could not be persisted ERR_SQLITE_ERROR']);
-        else assert.deepEqual(diagnostics, []);
+        assert.deepEqual(diagnostics, []);
       } finally {
         lock.close();
       }
@@ -458,9 +520,9 @@ async function recoverReceipt(mode) {
       assert.equal(attemptedIds.length, 0);
       origin.reply(completeReply);
     }
-    step(300);
+    step(mode === 'persistent-lock' ? 1100 : 300);
     const receipts = world.loot.pending(characterId);
-    assert.equal(receipts.length, mode === 'persistent-lock' ? 0 : 1);
+    assert.equal(receipts.length, 1);
     assert.equal(origin.command(), `2 claim stalker ${token}`);
     assert.equal(new Set(attemptedIds).size, 1);
     if (receipts.length) {
@@ -486,6 +548,7 @@ const cases = new Map([
   ['routing-and-travel', routingAndTravel],
   ['story-fence', storyFence],
   ['shot-lag', shotLag],
+  ['moving-target', movingTarget],
   ['strike-lag', strikeLag],
   ['receipt-recovery', receiptRecovery],
 ]);

@@ -115,6 +115,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Verify [squad inventory](docs/squad-inventory.md#live-result) through a native checkpoint and restart for two stock stalkers with loaded weapons. Repeat with an offline three-stalker squad in Rostok and verify each magazine count.
 - [x] [Relocate a tagged stock squad](docs/squad-world.md#activating-a-relocated-squad) in one native world. Verify offline in Garbage, live when the actor follows and offline again when the actor returns to Cordon.
 - [x] Compare [independent Cordon populations](docs/world-diff.md#independent-cordon-captures) by verified story identity and report ambiguous claims without pairing ordinary NPCs by local ID.
+- [x] Suppress conflicting [native and scripted story aliases](docs/world-reference.md) and stale references in the same worker frame. Verify recovery on a clean frame.
 - [ ] Unify the underlying ALife worlds before relying on cross-map NPC identity, squad migration, story state or durable corpses. Extend portal coverage and geometry checks to the remaining maps.
 - [x] Trace the pinned engine startup and [check native build prerequisites and graphics imports](docs/engine.md).
 - [x] Compile a [pinned Monolith DX11 baseline and measure live graphics dependencies](docs/native-engine.md).
@@ -136,6 +137,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Restart the dedicated server with a dropped box unclaimed, transfer it once and verify both players’ FMJ reserves after restarting both native games. [Harness](docs/loadout.md)
 - [x] Verify both Anomaly backpack placement paths, native menu transfers and matching object IDs on a [disposable live client](docs/stash-probe.md).
 - [x] Verify [stash placement and recovery](docs/stash-world.md) using a live worker and two simulated player identities. Replaying placement after a cold restart preserves the same stash and spends one backpack in total. Player interactions remain open.
+- [x] Recover a [confirmed loot transfer](docs/transfer-reference.md) after a long SQLite write lock and claimant disconnect. Replay the original receipt once. Process loss remains open.
 - [ ] Exercise lethal player damage and interrupted contested transfers. Synchronize existing camps and stashes through native interactions.
 
 - [x] Queue confirmed NPC loot for the authenticated character in SQLite and deduplicate completed deliveries. [Receipts and boundaries](docs/loot.md) and [reconnect tests](test/limits.test.mjs).
@@ -156,6 +158,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Gate PM damage on matching magazine evidence and exercise delayed observations, replay rejection and reloads. [Shot policy](docs/shot-policy.md)
 - [x] Require magazine evidence and compatible reserve counts across weapon sections. [Policy tests](test/scene.test.mjs)
 - [x] Check [static shot obstruction](docs/geometry.md) through floors, roofs and slopes in both directions, and preserve the movement checks. Validate indexing on all 24 surface maps.
+- [x] Reproduce the moving-target miss at both magazine confirmation and delayed dispatch with the [shot timing harness](docs/shot-timing.md).
 - [ ] Validate weapon use, ammunition, damage, hazards, healing, death and corpse state on the server. Test simultaneous hits and latency compensation.
 - [ ] Synchronize world interactions, dialogue and baseline progression. Test conflicts and resynchronization after a client reload.
 

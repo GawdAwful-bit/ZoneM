@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { connectSimulation, trace } from '../src/simulation.mjs';
+import { openLoot } from '../src/loot.mjs';
 
 const p = { level:'l01_escape', x:0, y:0, z:0, yaw:0, id:'alpha' };
 const ray = [0,1.55,0,0,0,1];
@@ -73,4 +76,75 @@ test('competing claims serialize through one private worker and only the first p
   assert.deepEqual(sim.collect('alpha'),[]);
   assert.deepEqual(sim.collect('bravo'),[]);
   assert.equal(command(),'3 claim body i-77-1');
+});
+
+test('a busy database keeps a disconnected claimant’s confirmed item until the original receipt commits', {
+  timeout: 12000,
+}, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'zonem-transfer-'));
+  const path = join(directory, 'world.sqlite');
+  const db = new DatabaseSync(path);
+  const other = new DatabaseSync(path);
+  const sim = connectSimulation(directory);
+  t.after(() => {
+    sim.close();
+    other.close();
+    db.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  db.exec('PRAGMA journal_mode = WAL; CREATE TABLE characters (character_id TEXT PRIMARY KEY)');
+  const original = randomUUID(), replacement = randomUUID();
+  const character = db.prepare('INSERT INTO characters VALUES (?)');
+  character.run(original);
+  character.run(replacement);
+  const loot = openLoot(db);
+  const attempts = [];
+  const recordLoot = (grant) => {
+    attempts.push(grant);
+    return loot.enqueue(original, grant);
+  };
+  async function until(label, done) {
+    for (let i = 0; i < 285; i++) {
+      if (done()) return;
+      await sleep(20);
+    }
+    assert.fail('Timed out waiting for ' + label);
+  }
+  const command = () => {
+    try { return readFileSync(join(directory, 'commands.txt'), 'utf8'); }
+    catch (error) {
+      if (error.code === 'ENOENT') return '';
+      throw error;
+    }
+  };
+  const reply = (line) => writeFileSync(join(directory, 'results.txt'), line + '\n');
+  writeFileSync(join(directory, 'population-out.txt'), '1\nn body 0 0 2 0 0 s stalker actors/model -\nEND\n');
+  await until('worker population', () => sim.ready());
+  sim.loot(p, { id: 'body', type: 'loot', seq: 1 }, performance.now());
+  await until('inspection command', () => command() === '1 inspect body -\n');
+  reply('1 list i-77-1,bandage,1,0.9,0');
+  await until('the authorized loot list', () => sim.inspectState(p, performance.now(), false)?.rows?.length);
+  sim.loot(p, { id: 'body', type: 'claim', seq: 2, token: 'i-77-1' }, performance.now(), undefined, recordLoot);
+  await until('native claim command', () => command() === '2 claim body i-77-1\n');
+
+  other.exec('BEGIN IMMEDIATE');
+  sim.leave(p.id);
+  const reconnected = { ...p };
+  sim.inspectState(reconnected, performance.now(), false);
+  reply('2 item bandage 1 0.9 0');
+  // The previous policy dropped the receipt on the sixth write failure.
+  await until('a receipt retry beyond the previous limit', () => attempts.length >= 7);
+  assert.deepEqual(loot.pending(original), []);
+  assert.deepEqual(loot.pending(replacement), []);
+  assert.equal(command(), '2 claim body i-77-1\n');
+  other.exec('ROLLBACK');
+
+  await until('the receipt for the original character', () => loot.pending(original).length);
+  const [grant] = attempts;
+  assert.ok(attempts.every((attempt) => attempt === grant));
+  assert.deepEqual(loot.pending(original), [grant]);
+  assert.deepEqual(loot.pending(replacement), []);
+  assert.equal(sim.inspectState(reconnected, performance.now(), false), undefined);
+  assert.deepEqual(sim.collect(p.id), []);
+  assert.equal(command(), '2 claim body i-77-1\n');
 });
