@@ -1,9 +1,19 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { measureMotion } from '../harness/motion-pacing.mjs';
+import { compareWorkerCadence, measureMotion } from '../harness/motion-pacing.mjs';
 
 const renderer = readFileSync(new URL('../client/gamedata/scripts/zonem_render.script', import.meta.url), 'utf8');
+
+test('active worker publication reduces stalls on ordered round trips with no increase in scene requests',async()=>{
+  const {160:active,200:idle}=await compareWorkerCadence(renderer);
+  assert.equal(active.cases,24);
+  assert.equal(active.requests,idle.requests);
+  assert.ok(active.writes>idle.writes && active.writes<=1.52*idle.writes);
+  assert.ok(active.stalls<idle.stalls*0.65 && active.worstStallMs<idle.worstStallMs);
+  assert.ok(active.slowMs<idle.slowMs && active.p95LagMs+50<idle.p95LagMs);
+  assert.equal(active.worstOvershoot+active.worstBackwards+active.missedStops,0);
+});
 
 // Measured with the same trace on cb9a446. An unchanged renderer
 // fails the burst pause budgets even when its latency and endpoint checks pass.

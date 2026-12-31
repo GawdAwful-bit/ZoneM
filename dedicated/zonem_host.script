@@ -498,7 +498,12 @@ end
 
 local function worker_step(now)
     if not worker_in_zone() or not worker_number(now, 9007199254740991) then return false end
-    if worker_last_write and now >= worker_last_write and now - worker_last_write < 200 then return false end
+    -- Match two 80 ms update passes only while an active combat peer can
+    -- receive a scene. Keep the idle budget and the slow ALife scan unchanged.
+    local watching = not combat_paused and target_rows and #target_rows > 0 and
+        now >= target_time and now - target_time <= 1600
+    local interval = watching and 160 or 200
+    if worker_last_write and now >= worker_last_write and now - worker_last_write < interval then return false end
     worker_last_write = now
     worker_init_sequence()
     if not worker_callbacks and RegisterScriptCallback then

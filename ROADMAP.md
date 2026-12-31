@@ -90,6 +90,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 
 ## 3. Shared world simulation · active
 
+- [x] [Sample walking NPCs more often during combat sessions](docs/motion-pacing.md#occupied-worker-cadence). Keep idle sampling unchanged and verify that the client request rate stays constant. Measure the higher worker cost live before release.
 - [x] [Recover motion after delayed walking samples](docs/motion-pacing.md). On the fixed burst replay, paused frames fell from 40 to 31 for an NPC and from 117 to 91 for a player. Live frame pacing remains unverified.
 - [x] Smooth NPC and mutant movement between distinct poses. [Replay and real-client walk](docs/npc-cadence.md) cover jitter, turns, stops and scene polling.
 - [x] Measure [scene bandwidth](docs/scene-load.md) with 64 synthetic clients and 160 NPCs. Test negotiated NPC rows on the development branch.
@@ -167,6 +168,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Add an opt-in [worker startup trace](docs/renderer-worker.md) that distinguishes initialization, level resource uploads, frame updates and steady rendering. Check the trace against synthetic logs and pinned engine sources.
 - [x] [Trace a native worker through startup and shutdown](docs/renderer-worker.md#verification). Recovered a saved death on retry. The first recovery crashed after loading the level and needs further reproduction.
 - [x] Add an opt-in [DX11 capability probe comparison](docs/worker-dx11-probe.md) and a separate [scene dispatch comparison](docs/renderer-skip.md). Control and bypass passed live combat and checkpoint restore. Bypass removed one 62 ms device check. Full device creation is still required.
+- [x] [Compile and verify the worker artifact](https://github.com/GawdAwful-bit/ZoneM/actions/runs/52946289163) with the optional software renderer. Launch and compare against hardware on a disposable worker when resources permit.
 - [x] Add an opt-in [DX11 software worker build](docs/worker-software.md). Test the transform and startup evidence separately. WARP still uses a renderer and needs a native comparison.
 - [x] Add an opt-in [worker precache comparison](docs/worker-precache.md) that retains the final device cleanup and counts intermediate draws. Live verification pending.
 - [ ] Move the host simulation into a renderer-free runtime and support additional levels. The current host still runs a separate DX11 process.

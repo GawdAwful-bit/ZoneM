@@ -137,6 +137,22 @@ test('native hits carry the target revision from capture, even when a newer snap
         now=now+1700
         callbacks.actor_on_update()
         assert(#scheduling==8 and scheduling[8][1]==0 and scheduling[8][2]==0)
+        local function at(delta)
+          now=now+delta
+          callbacks.actor_on_update()
+          assert(not files['zonem/worker-error.txt'],files['zonem/worker-error.txt'])
+          return assert(files['zonem/population-out.txt'])
+        end
+        local stale=assert(files['zonem/population-out.txt'])
+        assert(at(80)==stale and at(80)==stale)
+        local fresh=at(80)
+        assert(fresh~=stale)
+        files['zonem/targets.txt']='46\n'..key..' 0 0 0\nstrike-origin 1\nEND\n'
+        assert(at(80)==fresh)
+        local active=at(80)
+        assert(active~=fresh)
+        files['zonem/targets.txt']='47\nEND\n'
+        assert(at(80)==active and at(80)==active and at(80)~=active)
     `);
   } finally {
     lua.global.close();

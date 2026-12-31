@@ -53,9 +53,34 @@ function packets(kind, profile) {
   return output;
 }
 
-function makeTrace(profile) {
+// One model of the native writer, Node mailboxes, ordered round trip and game tick.
+// Inputs are wall milliseconds. Timing profiles are synthetic, not packet captures.
+function scenePackets(profile,{worker,scene,offset,base}) {
+  const output=[{sent:0,arrival:0}], samples=[0], delays=profiles[profile];
+  const tick=(ms,period,phase)=>phase+period*Math.ceil((ms-phase)/period);
+  let last=0;
+  for(let now=offset;now<finish;now+=85) {
+    if(now-last>=worker) { samples.push(now);last=now; }
+  }
+  let n=0,next=0,lastAsk=0,previous=0;
+  for(let time=0,i=0;time<=finish;time+=frameSteps[i++%frameSteps.length]) {
+    if(time<lastAsk+scene)continue;
+    lastAsk=time;
+    const delay=base+delays[n++%delays.length]/2;
+    const send=tick(time,40,offset%40);
+    const at=Math.max(previous,send+delay);
+    previous=at;
+    while(next+1<samples.length && tick(samples[next+1],50,offset%50)<=at) next++;
+    const arrival=Math.max(output.at(-1).arrival,tick(at+delay,40,offset%40));
+    output.push({sent:samples[next],arrival});
+  }
+  output.writes=samples.length;
+  return output;
+}
+
+function makeTrace(profile, timing) {
   const lanes = actorKinds.map((kind) => ({ kind, poll: kind === 'npc' ? 165 : 100, last: -Infinity,
-    packets: packets(kind, profile), next: 0, collapsed: 0, repeats: 0, longestGapMs: 0 }));
+    packets: timing && kind==='npc' ? scenePackets(profile,timing) : packets(kind, profile), next: 0, collapsed: 0, repeats: 0, longestGapMs: 0 }));
   const frames = [];
   for (let time = 0, index = 0; time <= finish; time += frameSteps[index++ % frameSteps.length]) {
     const updates = [];
@@ -78,7 +103,7 @@ function makeTrace(profile) {
     }
     frames.push({ time, updates });
   }
-  return { frames, delivery: Object.fromEntries(lanes.map(({ kind, collapsed, repeats, longestGapMs }) =>
+  return { frames, writes:lanes[0].packets.writes, requests:lanes[0].packets.length-1, delivery: Object.fromEntries(lanes.map(({ kind, collapsed, repeats, longestGapMs }) =>
     [kind, { collapsed, repeats, longestGapMs }])) };
 }
 
@@ -168,9 +193,28 @@ function summarize(kind, frames, results) {
     maxYawStepDeg: round(maxYawStepDeg), overshootM: round(overshootM), backwardsM: round(backwardsM), settleMs };
 }
 
-export async function measureMotion(source, profile) {
+export async function compareWorkerCadence(source) {
+  const result={};
+  for(const worker of [200,160]) {
+    const rows=[];
+    for (const profile of Object.keys(profiles)) for(const base of [0,60]) for(const offset of [1,38,79]) {
+      const {npc,writes,requests}=await measureMotion(source,profile,{worker,scene:165,base,offset});
+      rows.push({...npc,writes,requests});
+    }
+    const mean=key=>round(rows.reduce((sum,row)=>sum+row[key],0)/rows.length);
+    result[worker]={
+      cases:rows.length, writes:mean('writes'), requests:mean('requests'), stalls:mean('stalls'),
+      slowMs:mean('slowMs'), worstStallMs:mean('worstStallMs'), p95LagMs:mean('p95LagMs'),
+      worstOvershoot:Math.max(...rows.map(row=>row.overshootM)), worstBackwards:Math.max(...rows.map(row=>row.backwardsM)),
+      missedStops:rows.filter(row=>row.settleMs.some(value=>value===null)).length,
+    };
+  }
+  return result;
+}
+
+export async function measureMotion(source, profile, timing) {
   if (!Object.hasOwn(profiles, profile)) throw Error('Unknown motion profile');
-  const { frames, delivery } = makeTrace(profile);
+  const { frames, delivery, writes, requests } = makeTrace(profile,timing);
   const lua = await Lua.create();
   let output;
   try {
@@ -180,7 +224,7 @@ export async function measureMotion(source, profile) {
   } finally { lua.global.close(); }
   const values = output.split('\n').map((line) => line.split(' ').map(Number));
   if (values.length !== frames.length || values.some((row) => row.length !== 6 || !row.every(Number.isFinite))) throw Error('Invalid rendered motion samples');
-  return { delivery, ...Object.fromEntries(actorKinds.map((kind, index) => [kind, summarize(kind, frames, values.map((row) => {
+  return { ...(timing && {writes,requests}),delivery, ...Object.fromEntries(actorKinds.map((kind, index) => [kind, summarize(kind, frames, values.map((row) => {
     const [x, z, yaw] = row.slice(index * 3, index * 3 + 3);
     return { x, z, yaw };
   }))])) };

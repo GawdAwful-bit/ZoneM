@@ -19,6 +19,12 @@ Every trace preserved or improved p95 walking lag and time to settle within 3 cm
 
 Paused frames move by less than 1 mm in the horizontal plane. Lag converts distance behind the scripted walking path into time at 1.6 m/s. Both metrics exclude intentional stops and 320 ms at each leg's start. The low-speed metric distinguishes walking progress from tiny interpolation steps. The baseline is `cb9a446411ece63a9c16fdc6d06d02add95a77`. In-game frame rate, packet and clock behavior across the internet, and animation appearance remain outside this attachment replay.
 
+## Occupied worker cadence
+
+The worker loop already runs at most once per 80 ms. A 200 ms population gate can cost three passes. A current nonempty combat peer list now permits publication on the second pass (160 ms minimum). Empty, stale and paused maps retain the previous gate. The two-second ALife enumeration and the client's 165 ms scene request interval stay unchanged. Actual engine frame times determine the effective cadence.
+
+The 24-case replay uses an 85 ms worker loop, 50 ms simulation poll, 40 ms bridge poll, two one-way base delays (0 and 60 ms), ordered delivery, three phase offsets and the four delay profiles above. Each case drives the real renderer for 10.4 seconds. With the shorter gate the mean number of paused frames fell from 33.71 to 17.63. Mean p95 movement lag fell from 743 to 671 ms. No endpoint was missed or overrun. Average local population publications rose from 41 to 61.67 and the request count stayed at 58. More unique NPC positions can still cost more bytes and CPU. This is a scheduling model. Measure live worker cost, bandwidth and visual lag before release. A separate Lua host test exercised actual transitions between active, empty and stale peer lists.
+
 ## Reference decisions
 
 - Original CoP accepts strictly newer `net_update` timestamps. Its monster renderer finds samples around `timeServer() - NET_Latency`, interpolates them, and holds the newest state after the queue runs out. The replay checks forward progress up to the confirmed pose and keeps long gaps bounded by the available samples. [CoP monster interpolation](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/CustomMonster.cpp#L465-L525)
