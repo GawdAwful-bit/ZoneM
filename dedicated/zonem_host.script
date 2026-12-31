@@ -51,28 +51,47 @@ local function worker_in_zone()
 end
 
 -- Host-only target keys are random per connection. They never enter the NPC list.
-local targets, target_seq, target_time, target_rows
+local targets, target_seq, target_time, target_rows, target_revision
 local attacks, attack_sequence = {}, 0
 local combat_paused
 local attacked
-local function target_step(now)
-    local raw=read_file('targets.txt',4096)
-    local seq=raw and raw:match('^(%d+)\n')
-    if seq and raw:sub(-4)=='END\n' and seq~=target_seq then
-        target_seq,target_time,target_rows=seq,now,raw
-    end
-    local peers={}
-    if target_rows and now-target_time<=1600 and now>=target_time then
-        for key,x,y,z in target_rows:gmatch('([a-f0-9]+) ([%d%.%-]+) ([%d%.%-]+) ([%d%.%-]+)\n') do
-            if #key==32 then peers[#peers+1]={id=key,x=tonumber(x),y=tonumber(y),z=tonumber(z)} end
+
+local function parse_target_snapshot(raw)
+    local header=raw and raw:match('^(%d+)\n')
+    local seq=tonumber(header)
+    if not seq or seq>9007199254740991 or (target_seq and seq<=target_seq) or raw:sub(-4)~='END\n' then return end
+    local body=raw:sub(#header+2,-5)
+    if body~='' and body:sub(-1)~='\n' then return end
+
+    local peers, seen, timed = {}, {}, false
+    for line in body:gmatch('([^\n]*)\n') do
+        if line=='strike-origin 1' and not timed then
+            timed=true
+        else
+            local key,x,y,z=line:match('^([a-f0-9]+) ([%d%.%-]+) ([%d%.%-]+) ([%d%.%-]+)$')
+            x,y,z=tonumber(x),tonumber(y),tonumber(z)
+            if timed or not key or #key~=32 or seen[key] or #peers>=8 or
+                not x or not y or not z or not (math.abs(x)<=100000 and math.abs(y)<=100000 and math.abs(z)<=100000) then
+                return
+            end
+            seen[key]=true
+            peers[#peers+1]={id=key,x=x,y=y,z=z}
         end
     end
+    return seq, peers, timed and string.format('%.0f',seq) or nil
+end
+
+local function target_step(now)
+    local seq,rows,revision=parse_target_snapshot(read_file('targets.txt',4096))
+    if seq then
+        target_seq,target_time,target_rows,target_revision=seq,now,rows,revision
+    end
+    local peers=target_rows and now>=target_time and now-target_time<=1600 and target_rows or {}
     if not targets and #peers==0 then return end
     if not targets then targets=assert(zonem_targets.start(worker_in_zone)) end
     -- Older connectors omit the optional capability line and receive the
     -- original eight-field attacks.
-    local revision=target_rows and target_rows:match('\nstrike%-origin 1\nEND\n$') and target_seq
-    local batch=targets.update(peers,now,revision)
+    local batch=targets.update(peers,now,target_revision)
     local debug=io.open(path('target-status.txt'),'wb')
     if debug then
         for _,p in ipairs(peers) do

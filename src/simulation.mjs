@@ -133,14 +133,44 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
     }
   }
   const targets = new Map(), targetOrigins = new Map();
-  let revision=0, lastTargets=-Infinity, lastStrike=0, timedStrikes=false;
+  let revision=0, reservedRevision=0, lastTargets=-Infinity, lastStrike=0, timedStrikes=false;
+  function targetRevisionOnDisk(name) {
+    try {
+      const raw = readFileSync(join(dir, name), 'utf8');
+      const legacy = name === 'targets.txt';
+      const header = (legacy ? /^(\d+)\n/ : /^(\d+)\n$/).exec(raw)?.[1];
+      const saved = Number(header);
+      if (Number.isSafeInteger(saved)) return saved;
+      if (legacy) return;
+      throw Error('Invalid target revision watermark');
+    } catch (error) {
+      if (error.code === 'ENOENT') return;
+      throw error;
+    }
+  }
+  function nextTargetRevision() {
+    if (revision === reservedRevision) {
+      // Reserve a block before publishing any frame so a reopened connector
+      // cannot rewind even if the latest target frame is missing or damaged.
+      const watermarkRevision = targetRevisionOnDisk('targets-revision.txt');
+      const floor = Math.max(revision, watermarkRevision ?? targetRevisionOnDisk('targets.txt') ?? 0);
+      if (floor >= Number.MAX_SAFE_INTEGER) throw Error('Target revision space exhausted');
+      const upper = Math.min(floor + 256, Number.MAX_SAFE_INTEGER);
+      const watermark = join(dir, 'targets-revision.txt');
+      writeFileSync(watermark+'.tmp',upper+'\n',{flush:true});
+      renameSync(watermark+'.tmp',watermark);
+      revision = floor;
+      reservedRevision = upper;
+    }
+    return ++revision;
+  }
   function targetTick(now) {
     if (!npcCombat || now-lastTargets<100) return;
     lastTargets=now;
     for (const [prior, origin] of targetOrigins) {
       if (now - origin.at >= strikeLifetimeMs) targetOrigins.delete(prior);
     }
-    const lines=[String(++revision)], recipients=new Map();
+    const lines=[], recipients=new Map();
     for (const [id,entry] of targets) {
       if (now-entry.at>1500) { targets.delete(id); continue; }
       if (recipients.size===8) break;
@@ -150,9 +180,10 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
     }
     const file=join(dir,'targets.txt');
     try {
-      writeFileSync(file+'.tmp',lines.join('\n')+'\nstrike-origin 1\nEND\n');
+      const next = nextTargetRevision();
+      writeFileSync(file+'.tmp',[next,...lines,'strike-origin 1','END',''].join('\n'));
       renameSync(file+'.tmp',file);
-      if (recipients.size) targetOrigins.set(revision, { at: now, keys: new Set(recipients.keys()) });
+      if (recipients.size) targetOrigins.set(next, { at: now, keys: new Set(recipients.keys()) });
     } catch(error) {
       if(!['EBUSY','EPERM','EACCES'].includes(error.code)) throw error;
     }

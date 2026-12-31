@@ -155,6 +155,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Measure rendering of 47 moving peers and verify their removal in [one real Monolith client](docs/crowd.md).
 - [ ] Measure CPU, memory, bandwidth, tick latency and client frame time across spread-out and crowded populations with real world simulation enabled. Establish an initial supported population from measured budgets.
 - [x] Add a [bounded soak harness](docs/soak.md) for simulated movement, churn, stalled readers, mixed replication and telemetry.
+- [x] Complete a [two-hour local host run](docs/soak.md#two-hour-local-host-run) with 64 synthetic connections and one real simulation. Both hours finished with zero stream failures. Investigate 52 tick overruns.
 - [ ] Run [multi-hour soaks](docs/soak.md) with mixed real and synthetic clients, map churn, network degradation and recovery from server failure. Record builds, configuration and results for repeatability.
 - [x] Publish [0.4 Windows packages](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.4.0-playtest.1), [build instructions, compatibility and rollback](docs/releases.md). Verify fresh private provisioning, a staged legacy world upgrade, a signed 0.3 launcher update and two-client recovery with optional gameplay modules off.
 

@@ -65,3 +65,14 @@ Each stdout line contains one JSON object. `start` records the report version, Z
 - Both processes report RSS, used JavaScript heap, cumulative user and system CPU time in microseconds, and average CPU percent for the reporting window. A full logical core corresponds to 100%. Redirect stdout for long runs and retain the checkout revision alongside the NDJSON.
 
 This fixture covers headless movement and replication. Briefly pausing a reader exercises receive recovery. The OS may buffer the traffic without forcing a server write skip. The measurements exclude game rendering, public-network jitter, persistent disk I/O and recovery from a server restart.
+
+## Two-hour local host run
+
+On 2026-12-30 a stock Cordon DX11 worker ran on Windows with 64 synthetic connections. The development checkout reported 0.5.0 at startup, with 13fc725 as its most recent commit. Other game tests ran concurrently. The worker took 1,371 telemetry samples during this run. The harness used Node 24.18.0 with `--seconds 7200 --clients 64 --hz 4 --spread 36 --churn-ms 2500 --sample-ms 5000 --timeout-ms 8000 --min-npc-clients 1`.
+
+| One-hour phase | NPC frames | Reconnects | Tick rate | Tick overruns | Max tick | 99th percentile local RTT upper bound |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Crowded | 882,693 | 1,432 | 19.48 Hz | 33 | 396 ms | 100 ms |
+| Distributed | 887,368 | 1,434 | 19.85 Hz | 19 | 366 ms | 20 ms |
+
+Both phases finished with 64 connected clients. Neither recorded a stream failure, skipped snapshot or stale source event. The crowded case had stationary peers. The distributed case recorded 2,597 moves. The results cover local protocol replication with native population updates. They do not establish a supported population, frame time on players' PCs, concurrent combat capacity or internet reliability.
