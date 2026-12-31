@@ -159,7 +159,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Gate PM damage on matching magazine evidence and exercise delayed observations, replay rejection and reloads. [Shot policy](docs/shot-policy.md)
 - [x] Require magazine evidence and compatible reserve counts across weapon sections. [Policy tests](test/scene.test.mjs)
 - [x] Check [static shot obstruction](docs/geometry.md) through floors, roofs and slopes in both directions, and preserve the movement checks. Validate indexing on all 24 surface maps.
-- [x] Reproduce the moving-target miss at both magazine confirmation and delayed dispatch with the [shot timing harness](docs/shot-timing.md).
+- [x] Preserve the original server contact through magazine confirmation and delayed dispatch. Check a moving target and nine rejection cases with the [shot timing harness](docs/shot-timing.md).
 - [ ] Validate weapon use, ammunition, damage, hazards, healing, death and corpse state on the server. Test simultaneous hits and latency compensation.
 - [ ] Synchronize world interactions, dialogue and baseline progression. Test conflicts and resynchronization after a client reload.
 
