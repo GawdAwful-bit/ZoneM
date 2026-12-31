@@ -22,7 +22,7 @@ const game = join(home, 'Game');
 const invites = join(home, 'Servers');
 const payload = join(home, 'payload');
 const executable = join(game, 'bin', 'AnomalyDX11.exe');
-const scripts = ['client/gamedata/scripts/zonem.script', 'client/gamedata/scripts/zonem_render.script', 'client/gamedata/scripts/zonem_loot.script', 'client/gamedata/scripts/zonem_admin.script', 'client/gamedata/scripts/zonem_ui.script', 'client/gamedata/scripts/zonem_menu.script'];
+const scripts = ['client/gamedata/scripts/zonem.script', 'client/gamedata/scripts/zonem_render.script', 'client/gamedata/scripts/zonem_loot.script', 'client/gamedata/scripts/zonem_admin.script', 'client/gamedata/scripts/zonem_ui.script', 'client/gamedata/scripts/zonem_menu.script', 'client/gamedata/scripts/zonem_loadout.script'];
 const levelNames = {
   k00_marsh: 'Great Swamps',
   l01_escape: 'Cordon',

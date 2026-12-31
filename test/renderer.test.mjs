@@ -8,6 +8,7 @@ async function withRenderer(checks) {
   const lua = await Lua.create();
   try {
     lua.ctx.source = source;
+    lua.ctx.loadout = readFileSync(new URL('../client/gamedata/scripts/zonem_loadout.script',import.meta.url),'utf8');
     await lua.doString(String.raw`
       local objects, reject_motion = {}, nil
       local reject_gun, reject_grip, reject_spine, reject_outfit_asset, reject_outfit_mount
@@ -218,6 +219,8 @@ async function withRenderer(checks) {
           return root
         end
       end
+      zonem_loadout=setmetatable({}, {__index=_G})
+      setfenv(assert(loadstring(loadout)),zonem_loadout)()
       assert(loadstring(source))()
       local function pose(x, yaw, y, z, weapon, flags)
         return {{id='peer', x=x, y=y or 0, z=z or 0, yaw=yaw or 0, weapon=weapon, flags=flags}}
@@ -454,7 +457,7 @@ test('basic rifle hides all optional parts and changes them on the same mounted 
     equip('peer','wpn_ak74',0,false,100,false,mask)
     assert(body.gun==gun)
     for i=1,3 do
-      assert(gun.addons[i]==(math.floor(mask/(2^(i-1)))%2==1))
+      assert(gun.addons[i]==(i~=1 and math.floor(mask/(2^(i-1)))%2==1))
     end
   end
 `));
@@ -968,4 +971,38 @@ test('outfit changes wait through reload and wound transitions, then keep the gr
   frame(4233)
   accept(row,4233)
   assert(root.body.asset==novice_mask and root.body.gun)
+`));
+
+test('stock AK optic follows the exact model and an unsafe accessory mask hides the child until retry',()=>withRenderer(`
+  equip('peer','wpn_ak74_ps01',0,false,0,false,0)
+  accept(pose(0,0,0,0),0)
+  frame(10)
+  local body=objects[key].body
+  local gun=body.gun
+  assert(gun.model==ak74 and gun.visible and gun.addons[1] and not gun.addons[2])
+  local original=gun.set_bone_visible
+  gun.set_bone_visible=function() end
+  equip('peer','wpn_ak74_ps01',0,false,100,false,2)
+  frame(110)
+  assert(not gun.visible)
+  gun.set_bone_visible=original
+  equip('peer','wpn_ak74_ps01',0,false,120,false,2)
+  frame(130)
+  assert(body.gun==gun and gun.visible and gun.addons[1] and gun.addons[2])
+  equip('peer','wpn_ak74',0,false,140,false,1)
+  frame(150)
+  assert(not body.gun.addons[1] and body.gun.visible)
+`));
+
+test('stock outfit variants resolve the local verified mesh while arbitrary paths fall back',()=>withRenderer(String.raw`
+  local garment=[[actors\stalker_neutral\stalker_neutral2b]]
+  body_models[garment]=true
+  assert(outfit('peer','stalker_graphite_outfit'))
+  accept(pose(0),0)
+  frame(10)
+  assert(objects[key].body.asset==garment)
+  assert(not outfit('peer',garment))
+  accept(pose(0),20)
+  frame(25)
+  assert(objects[key].body.asset~=garment)
 `));

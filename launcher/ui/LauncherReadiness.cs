@@ -23,7 +23,7 @@ internal static class LauncherReadiness
         "node.exe", "installer.mjs", "payload/client/gamedata/scripts/zonem.script",
         "payload/client/gamedata/scripts/zonem_render.script", "payload/client/gamedata/scripts/zonem_loot.script",
         "payload/client/gamedata/scripts/zonem_admin.script", "payload/client/gamedata/scripts/zonem_ui.script",
-        "payload/client/gamedata/scripts/zonem_menu.script", "payload/dedicated/admin-items.json"
+        "payload/client/gamedata/scripts/zonem_menu.script", "payload/client/gamedata/scripts/zonem_loadout.script", "payload/dedicated/admin-items.json"
     ];
 
     static readonly string[] UpdaterFiles =

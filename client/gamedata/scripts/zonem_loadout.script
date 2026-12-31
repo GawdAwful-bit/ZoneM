@@ -1,0 +1,147 @@
+-- Verified stock 1.5.3 assets. Item sections select local models, never paths.
+local outfits = {
+    novice_outfit = [[actors\stalker_neutral\stalker_neutral_1]],
+    novice_outfit_camo = [[actors\stalker_neutral\stalker_neutral_1]],
+    novice_outfit_tourist = [[actors\stalker_neutral\stalker_neutral_1]],
+    stalker_outfit = [[actors\stalker_neutral\stalker_neutral_2]],
+    nbc_outfit = [[actors\stalker_neutral\stalker_neutral_2_gp5]],
+    stalker_autumn_outfit = [[actors\stalker_neutral\stalker_neutral2e]],
+    stalker_bear_outfit = [[actors\stalker_neutral\stalker_neutral2a]],
+    stalker_graphite_outfit = [[actors\stalker_neutral\stalker_neutral2b]],
+    bandit_novice_outfit = [[actors\stalker_bandit\stalker_bandit_1]],
+    bandit_novice_outfit_alt = [[actors\stalker_bandit\stalker_bandit1b]],
+    cs_novice_outfit = [[actors\stalker_nebo\stalker_nebo_r]],
+    dolg_novice_outfit = [[actors\stalker_dolg\stalker_dolg_0]],
+    svoboda_novice_outfit = [[actors\stalker_freedom\stalker_freedom_0]],
+}
+
+local rifles = {}
+local function rifle(section, suffix, optic, scope_bone, launcher_upgrade)
+    rifles[section] = { model = [[dynamics\weapons\wpn_ak74\wpn_ak74]] .. suffix,
+        optic = optic, scope_bone = scope_bone, launcher_upgrade = launcher_upgrade }
+end
+
+local function rifle_family(section, skin)
+    local launcher_upgrade = "up_fiftha_ak74"
+    rifle(section, skin, nil, false, launcher_upgrade)
+    -- The PSO-1 is skinned to wpn_scope in the standard model. The Kobra
+    -- geometry is skinned to wpn_body in its own OGF, with scope_status=0.
+    rifle(section .. "_ps01", skin, "ps01", true, launcher_upgrade)
+    rifle(section .. "_1p29", "_1p29" .. skin, "1p29", true, launcher_upgrade)
+    rifle(section .. "_kobra", "_kobra" .. skin, "kobra", false, launcher_upgrade)
+end
+
+rifle_family("wpn_ak74", "")
+rifle_family("wpn_ak74_alt", "_sk3")
+rifle_family("wpn_ak74_custom", "_sk1")
+rifle_family("wpn_ak74_modern", "_sk2")
+rifle("wpn_ak74_old", "_sk6", nil, false, "up_fiftha_ak74_old")
+
+local function mesh_exists(asset)
+    local ok, found = pcall(function() return getFS():exist("$game_meshes$", asset .. ".ogf") end)
+    return ok and not not found
+end
+
+function outfit_model(section)
+    local asset = type(section) == "string" and outfits[section]
+    if asset and mesh_exists(asset) then return asset end
+end
+
+function weapon_spec(section)
+    local spec = type(section) == "string" and rifles[section]
+    if spec and mesh_exists(spec.model) then
+        return { model=spec.model, slot=2, offset={-0.026,-0.175,0}, pitch=0, optic=spec.optic }
+    end
+end
+
+local function valid_mask(mask)
+    return type(mask) == "number" and mask >= 0 and mask <= 7 and mask % 1 == 0
+end
+
+local function bit(mask, weight) return math.floor(mask / weight) % 2 == 1 end
+
+-- ZoneM scene order is scope=1, suppressor=2, launcher=4. This order is
+-- distinct from the native CSE bitfield. Only the exact held section owns it.
+function weapon_mask(section, scene_section, scene_mask, launcher_upgrade)
+    local spec = type(section) == "string" and rifles[section]
+    if not spec then return end
+    local mask = section == scene_section and valid_mask(scene_mask) and scene_mask or 0
+    -- A legacy native IsGrenadeLauncherAttached report already implies the
+    -- stock attachment slot is enabled. An explicit absent upgrade vetoes it.
+    local launcher = (launcher_upgrade == nil or launcher_upgrade == true) and bit(mask,4)
+    return (spec.scope_bone and 1 or 0) + (bit(mask,2) and 2 or 0) + (launcher and 4 or 0)
+end
+
+local addon_bones = {"wpn_scope", "wpn_silencer", "wpn_launcher"}
+local function apply_mask(gun, mask)
+    local ids, seen = {}, {}
+    for i, name in ipairs(addon_bones) do
+        local id = gun:bone_id(name)
+        if type(id) ~= "number" or not (id >= 0 and id < 65535 and id % 1 == 0) or seen[id] then return false end
+        ids[i], seen[id] = id, true
+    end
+    for i, id in ipairs(ids) do
+        local visible = bit(mask, 2^(i-1))
+        if gun:bone_visible(id) ~= visible then gun:set_bone_visible(id,visible,true) end
+        if gun:bone_visible(id) ~= visible then return false end
+    end
+    return true
+end
+
+-- Call on a hidden child after mounting, then on every accepted gear change.
+-- A failure lets the caller keep or make the attachment hidden and retry.
+function sync_weapon_addons(gun, state, scene_section, scene_mask, launcher_upgrade)
+    if type(state) ~= "table" or not gun then return false end
+    local mask = weapon_mask(state.section, scene_section, scene_mask, launcher_upgrade)
+    if mask == nil then return false end
+    if state.loadout_gun == gun and state.loadout_section == state.section and state.loadout_mask == mask then
+        return true, mask
+    end
+    state.loadout_gun, state.loadout_section, state.loadout_mask = nil, nil, nil
+    local ok, applied = pcall(apply_mask, gun, mask)
+    if not ok or not applied then return false end
+    state.loadout_gun, state.loadout_section, state.loadout_mask = gun, state.section, mask
+    return true, mask
+end
+
+local function installed_upgrades(item)
+    local list, seen, valid = {}, {}, true
+    local ok = pcall(function()
+        item:iterate_installed_upgrades(function(id)
+            if type(id) ~= "string" or #id > 96 or not id:match("^[a-z0-9_]+$") or #list >= 64 then
+                valid = false
+                return true
+            end
+            if not seen[id] then list[#list+1], seen[id] = id, true end
+            return false
+        end)
+    end)
+    if not ok or not valid then return end
+    table.sort(list)
+    return list, seen
+end
+
+-- Read-only comparison for one online local AK-74 item. Missing native
+-- bindings produce unknown fields instead of claiming the item is clean.
+function inspect_weapon(item)
+    if not item then return end
+    local ok, section = pcall(function() if item:is_weapon() then return item:section() end end)
+    local spec = ok and type(section) == "string" and rifles[section]
+    if not spec then return end
+    local addons_ok, mask = pcall(function()
+        local scope, suppressor, launcher = item:weapon_is_scope(), item:weapon_is_silencer(),
+            item:weapon_is_grenadelauncher()
+        if type(scope) == "boolean" and type(suppressor) == "boolean" and type(launcher) == "boolean" then
+            return (scope and 1 or 0) + (suppressor and 2 or 0) + (launcher and 4 or 0)
+        end
+    end)
+    local upgrades, seen = installed_upgrades(item)
+    local launcher_upgrade
+    if seen then launcher_upgrade = seen[spec.launcher_upgrade] == true end
+    local state = {section=section, optic=spec.optic, upgrades=upgrades, launcher_upgrade=launcher_upgrade}
+    if addons_ok and mask ~= nil then
+        state.addons = mask
+        state.visual_mask = weapon_mask(section, section, mask, launcher_upgrade)
+    end
+    return state
+end

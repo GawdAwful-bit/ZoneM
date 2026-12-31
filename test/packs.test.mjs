@@ -433,7 +433,7 @@ test('play rejects missing local assets before game preparation and cleans packs
     await writeFile(path, contents);
   }
   await copyFile(new URL('../launcher/packs.mjs', import.meta.url), join(root, 'payload/launcher/packs.mjs'));
-  for (const name of ['zonem.script', 'zonem_render.script', 'zonem_loot.script', 'zonem_admin.script', 'zonem_ui.script', 'zonem_menu.script']) {
+  for (const name of ['zonem.script', 'zonem_render.script', 'zonem_loot.script', 'zonem_admin.script', 'zonem_ui.script', 'zonem_menu.script', 'zonem_loadout.script']) {
     const relative = 'gamedata/scripts/' + name;
     for (const folder of [join(root, 'payload/client'), game]) {
       const path = join(folder, relative);

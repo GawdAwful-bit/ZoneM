@@ -95,7 +95,11 @@ local function read_weapon(section)
 end
 
 local function player_held_section(section)
-    if type(section) == "string" and player_weapons[section] then return section end
+    if type(section) ~= "string" then return end
+    if not player_weapons[section] and zonem_loadout then
+        player_weapons[section] = zonem_loadout.weapon_spec(section)
+    end
+    if player_weapons[section] then return section end
 end
 
 local function npc_held_section(section)
@@ -152,6 +156,16 @@ end
 local function sync_addons(gun, state, track)
     local spec = track.addons
     local mask = spec and spec.held == state.section and spec.mask or 0
+    if zonem_loadout and zonem_loadout.weapon_mask(state.section,nil,0) ~= nil then
+        state.unverified = true
+        if zonem_loadout.sync_weapon_addons(gun,state,spec and spec.held,mask) then
+            state.unverified = nil
+        elseif state.visible then
+            gun:set_visible(false)
+            state.visible = false
+        end
+        return
+    end
     if state.mask == mask then return end
     for i,name in ipairs({'wpn_scope','wpn_silencer','wpn_launcher'}) do
         local bone=gun:bone_id(name)
@@ -264,7 +278,7 @@ local function frame_held(track, body)
     local gun = body:get_attachment(gun_child)
     if not gun then return end
     local ok = pcall(function()
-        local visible = update_grip(body, gun, state)
+        local visible = not state.unverified and update_grip(body, gun, state)
         if state.visible ~= visible then
             gun:set_visible(visible)
             state.visible = visible
@@ -451,6 +465,10 @@ end
 function outfit(id, section)
     if not valid_peer_id(id) then return false end
     local asset = type(section) == "string" and outfit_models[section]
+    if not asset and zonem_loadout then
+        asset = zonem_loadout.outfit_model(section)
+        if asset then outfit_models[section] = asset end
+    end
     local scene = scene_equipment[id]
     if not asset then
         if scene then scene.outfit = nil end
