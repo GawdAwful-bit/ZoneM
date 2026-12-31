@@ -1,4 +1,4 @@
-ZoneM 0.3 server browser for Windows x64
+ZoneM 0.4 Cordon playtest for Windows x64
 
 1. Extract the whole ZIP to a new writable folder with 25 GiB free.
 2. Run ZoneM.exe. If Anomaly is missing, drop one of these onto the launcher.
@@ -11,8 +11,11 @@ ZoneM 0.3 server browser for Windows x64
 4. Choose Internet for advertised games, or drop a private invite and use
    Private. The directory can be empty while private servers are running.
    Server passwords should be unique and used only for that game server.
-5. Select Join server. The playtest starts fresh in Rookie Village. AI, combat,
-   items and quests remain local. Exit Anomaly before starting another session.
+5. Select Join server. Allow time for the first content check. Use a matching
+   0.4 server. Your position is saved by default. Stay in Cordon.
+6. Look down between the Rookie Village spawns. Press J to take or drop the
+   supply case, and K to hand it to the nearest player within three metres.
+   Normal inventory, AI, combat and quests are still local.
 
 Refresh checks for signed ZoneM playtests on GitHub. Choose Update to install.
 Keep private invitations to yourself. They contain credentials and a game address.

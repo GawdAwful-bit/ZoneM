@@ -20,6 +20,9 @@ writeFileSync(
 for (const file of [
   'start.bat',
   'setup.bat',
+  'backup.mjs',
+  'backup.bat',
+  'restore.bat',
   'provision.mjs',
   'certificate.mjs',
   'server.cfg.example',
@@ -29,7 +32,15 @@ for (const file of [
   cpSync(resolve(root, 'dedicated', file), resolve(out, file));
 if (!existsSync(resolve(out, 'server.cfg')))
   cpSync(resolve(root, 'dedicated/server.cfg.example'), resolve(out, 'server.cfg'));
-for (const file of ['server.mjs', 'world.mjs', 'replication.mjs', 'store.mjs', 'identity.mjs'])
+for (const file of [
+  'server.mjs',
+  'world.mjs',
+  'replication.mjs',
+  'store.mjs',
+  'identity.mjs',
+  'persistence.mjs',
+  'geometry.mjs',
+])
   cpSync(resolve(root, 'src', file), resolve(out, 'src', file));
 mkdirSync(resolve(out, 'master'), { recursive: true });
 cpSync(resolve(root, 'master/directory.mjs'), resolve(out, 'master/directory.mjs'));

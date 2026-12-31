@@ -1,7 +1,13 @@
 -- World-space Monolith attachments. No ALife objects or network-supplied asset paths.
 local model = "actors\\stalker_neutral\\stalker_neutral_1"
 -- Stock cycles referenced by stalker_neutral_1.ogf.
-local motions = {idle="idle_0_idle_1", walk="norm_walk_fwd_0", run="norm_run_fwd_0"}
+local function model_for(p)
+    if not p.flags then return model end
+    if math.floor(p.flags/2)%2==1 then return [[actors\stalker_neutral\stalker_neutral_2]] end
+    if (p.id:byte(-1) or 0)%2==0 then return [[actors\stalker_neutral\stalker_neutral_1_mask]] end
+    return model
+end
+local motions = {crouch="cr_idle_0_1",lowwalk="cr_walk_fwd_0",idle="idle_0_idle_1", walk="norm_walk_fwd_0", run="norm_run_fwd_0"}
 local interpolation_ms = 100
 local stop_ms = 260
 local snap_distance_squared = 25
@@ -13,7 +19,36 @@ local function drop(id)
     tracks[id] = nil
 end
 
+local box_key,box_revision = 'zonem_shared_case',nil
+
+function supply(case)
+    local object=level.get_attachment(box_key)
+    if not case or case.state~='ground' then
+        if object then level.remove_attachment(box_key) end
+        box_revision=nil
+        return false
+    end
+    if not object then
+        object=level.add_attachment(box_key,[[dynamics\devices\dev_bolt\dev_bolt]])
+        object:ph_freeze(true)
+        object:set_collidable(false)
+        object:set_obstacle(false)
+        object:set_cam_collide(false)
+        object:set_ph_contact_callback(no_contact)
+        object:add_attachment("case",[[dynamics\equipments\quest\box_toolkit_3]])
+        box_revision=nil
+    end
+    if box_revision~=case.rev then
+        object:set_position(case.x,case.y+0.08,case.z)
+        box_revision=case.rev
+    end
+    local body=object:get_attachment("case")
+    if not body or not body:get_visible() then return false end
+    return true
+end
+
 function clear()
+    supply(nil)
     for id in pairs(tracks) do drop(id) end
 end
 
@@ -28,11 +63,12 @@ local function create(p)
     object:set_ph_contact_callback(no_contact)
     object:set_position(p.x, p.y, p.z)
     object:set_rotation(math.deg(p.yaw), 0, 0)
-    local body = object:add_attachment("body", model)
+    local body = object:add_attachment("body", model_for(p))
     body:play_motion(motions.idle, false, 1)
 end
 
 local function set_gait(object, t, gait)
+    if (t.target.flags or 0)%2==1 then gait=gait=="idle" and "crouch" or "lowwalk" end
     if gait == t.gait or t.idle_only then return end
     local body = object:get_attachment("body")
     if not body then return end
@@ -61,6 +97,9 @@ local function update_target(object, t, p, now)
             or (p.x-t.current.x)^2 + (p.y-t.current.y)^2 + (p.z-t.current.z)^2 > snap_distance_squared
     end
     t.target, t.sample_at = p, now
+    if ((previous.flags or 0)%2)~=((p.flags or 0)%2) then
+        set_gait(object,t,t.moved_at and "walk" or "idle")
+    end
 
     if t.snap or (t.moved_at and now - t.moved_at >= stop_ms) then
         stop(object, t)
@@ -90,10 +129,11 @@ function accept(peers, now)
         keep[p.id] = true
         local t = tracks[p.id]
         local object = level.get_attachment(key(p.id))
-        if not t or not object or not object:get_attachment("body") then
+        if not t or not object or not object:get_attachment("body") or model_for(t.target)~=model_for(p) then
             drop(p.id)
             create(p)
             tracks[p.id] = {current=p, target=p, sample_at=now, gait="idle"}
+            set_gait(level.get_attachment(key(p.id)),tracks[p.id],"idle")
         -- The caller reuses peer rows until it accepts a fresh snapshot.
         elseif t.target ~= p or now < t.sample_at then
             update_target(object, t, p, now)

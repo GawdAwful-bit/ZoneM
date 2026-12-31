@@ -4,7 +4,7 @@ The server accepts newline-delimited JSON over TCP, with TLS required outside lo
 
 ## Server browser
 
-Send `{"type":"status","v":1}` as the first line on a separate connection. The server replies once with `type`, `v`, display `name`, `online`, `maxPlayers` and `enabled` module names, then closes. This query uses no credentials and does not join a session. The dedicated server adds `build` and `map`. With profile logins enabled it also returns `profiles: true`, the boolean `password` flag, and the display strings `description`, `region`, `tags` and `mods`.
+Send `{"type":"status","v":1}` as the first line on a separate connection. The server replies once with `type`, `v`, display `name`, `online`, `maxPlayers` and `enabled` module names, then closes. This query uses no credentials and does not join a session. The dedicated server adds `build`, `map` and a versioned content manifest with Anomaly and Monolith versions, the static geometry flag, module API and enabled schemas. With profile logins enabled it also returns `profiles: true`, the boolean `password` flag, and the display strings `description`, `region`, `tags` and `mods`.
 
 Public discovery uses the directory's HTTPS `GET /v1/servers`. Opted-in game servers advertise their TCP endpoint, TLS certificate, compatibility, population and display fields. The directory reports the password requirement as a boolean. An unlisted server can still answer a direct `status` query. Game authentication takes place on a separate connection to the game server. [Directory protocol](master.md)
 
@@ -12,7 +12,7 @@ Public discovery uses the directory's HTTPS `GET /v1/servers`. Opted-in game ser
 
 The launcher sends a separate authenticated `check` with the matching `build` before starting the game. A `ready` reply allows startup without holding a slot. The real `join` checks capacity and credentials again and requires `l01_escape`. The launcher includes a per-launch random `run` value with `join`. The server assigns one of two tested floor positions in its `welcome.spawn` field, regardless of the supplied coordinates. Additional players would reuse those positions.
 
-If the same authenticated player ID reconnects with the same run value within two minutes, the server restores its last accepted pose from memory. After restart it assigns a fresh spawn. Over-budget movement produces a `correction` with the last accepted pose. The bridge waits for Lua to acknowledge placement before sending further movement. The client still owns local collision, AI, inventory and combat. The build identifier checks compatibility and is not proof of the client's integrity.
+If the same authenticated player ID reconnects with the same run value within two minutes, the server restores its last accepted pose from memory. With persistence enabled, a different run or a server restart restores the last accepted position from SQLite. The server checkpoints changed poses every two seconds and on orderly departure and shutdown. Over-budget movement produces a `correction` with the last accepted pose. The bridge waits for Lua to acknowledge placement before sending further movement. The client still owns local collision, AI, inventory and combat. The build identifier checks compatibility and is not proof of the client's integrity.
 
 ## Authentication
 
@@ -30,7 +30,15 @@ Construct the signature input by concatenating 32 bytes from the TLS exporter (l
 
 The server chooses profile authentication when `publicKey` is present. It rejects disabled profiles, signatures or IDs that fail validation, and collisions with invite account IDs with `AUTH`. Missing or incorrect passwords on a password-protected profile server return `PASSWORD`. Invite authentication uses its token independently of the profile password. A successful authentication can still return `ALREADY_ONLINE` or `FULL`.
 
-The public key identifies the player across renames and servers. A player who changes keys receives a new ID. Each server keeps its own gameplay database, and a Cordon reconnect pose lasts only for the current in-memory session window.
+The public key identifies the player across renames and servers. A player who changes keys receives a new ID. Each server keeps its own gameplay database. Display names can change without changing the character ID. Revoking an account blocks admission and disconnects an active session.
+
+## World state in 0.4
+
+A dedicated welcome includes `worldId`, optional `characterId`, and a `restored` flag. Movement frames accept a three-bit `flags` value for crouching, outfit present and firearm drawn. These are cosmetic hints. A delta row may append a display name or null followed by the flags value. Clients map those hints to local assets.
+
+The `clock` message carries minutes since midnight and one of four local weather presets. A persisted epoch advances the clock at six game seconds per real second even with zero connected players. Local effects can temporarily override weather. Time reconciliation uses the engine's forward-only minute adjustment, so clients can drift after sleep or fast travel.
+
+The `supply` message carries a case revision, owner ID or null, and position. An authenticated `interact` supplies the expected revision and `take`, `drop` or `give`. A handoff includes the intended target ID. The server uses accepted positions for range checks and commits a conditional SQLite update before broadcasting the new owner. An old revision cannot transfer the case twice. The `interaction` response reports the result.
 
 ## Development server joining and movement
 

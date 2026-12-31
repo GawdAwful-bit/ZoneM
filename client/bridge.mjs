@@ -9,13 +9,21 @@ export function parseActor(text) {
   if (text.length > 512 || !text.endsWith('\n')) return;
   const fields = text.slice(0, -1).split(' ');
   const enhanced = fields[0] === 'ZM2';
-  if (fields.length !== (enhanced ? 9 : 8) || (!enhanced && fields[0] !== 'ZM1') || !fields.every(Boolean))
+  if (
+    (enhanced ? ![9, 10].includes(fields.length) : fields.length !== 8) ||
+    (!enhanced && fields[0] !== 'ZM1') ||
+    !fields.every(Boolean)
+  )
     return;
   const [, seq, level, x, y, z, command, peers, yaw] = fields;
   const pose = { seq: +seq, level, x: +x, y: +y, z: +z, command: +command, peers: +peers };
   if (enhanced) {
     if (!Number.isFinite(+yaw) || Math.abs(+yaw) > Math.PI + 1e-6) return;
     pose.yaw = +yaw;
+    if (fields.length === 10) {
+      if (!/^[0-7]$/.test(fields[9])) return;
+      pose.flags = +fields[9];
+    }
   }
   if (
     ![pose.seq, pose.command, pose.peers].every((n) => Number.isSafeInteger(n) && n >= 0) ||
@@ -41,7 +49,49 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     correction,
     stopped = false;
   const controlled = config.build === PLAYTEST;
-  let link;
+  let clock;
+  let link,
+    supply,
+    lastInput,
+    lastSupply,
+    feedback = '',
+    feedbackUntil = 0;
+  function publishSupply() {
+    if (!controlled) return;
+    const text =
+      ready && supply
+        ? [
+            supply.revision,
+            supply.owner === null ? 'ground' : supply.owner === config.id ? 'mine' : 'held',
+            supply.x,
+            supply.y,
+            supply.z,
+            performance.now() < feedbackUntil ? feedback : 'NONE',
+            clock?.minute ?? -1,
+            clock?.weather ?? 'off',
+          ].join(' ')
+        : 'offline';
+    if (text === lastSupply) return;
+    const file = join(directory, 'supply.txt');
+    writeFileSync(file + '.tmp', text + '\n');
+    renameSync(file + '.tmp', file);
+    lastSupply = text;
+  }
+  function interact() {
+    if (!controlled || !supply) return;
+    let input;
+    try {
+      input = readFileSync(join(directory, 'action.txt'), 'utf8');
+    } catch (e) {
+      if (e.code === 'ENOENT') return;
+      throw e;
+    }
+    if (input === lastInput || input.length > 96) return;
+    const fields = /^(\d+) (\d+) (take|drop|give) ([a-zA-Z0-9_-]{1,40})\n$/.exec(input);
+    if (!fields) return;
+    lastInput = input;
+    session.send({ type: 'interact', revision: Number(fields[2]), action: fields[3], target: fields[4] });
+  }
   function publish(players) {
     if (controlled) {
       const nextLink = stopped
@@ -58,6 +108,7 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
         link = nextLink;
       }
     }
+    publishSupply();
     const enhanced = actor?.yaw !== undefined;
     const lines = [enhanced ? ['ZM2', command, verb, actor.seq].join(' ') : 'ZM1 ' + command + ' ' + verb];
     if (correction) lines[0] += ' ' + [correction.x, correction.y, correction.z, correction.yaw].join(' ');
@@ -71,6 +122,7 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
         if (!Number.isFinite(yaw) || Math.abs(yaw) > Math.PI + 1e-6) throw Error('Invalid remote yaw');
         row.push(yaw);
         if (typeof p.name === 'string' && /^[A-Za-z0-9_-]{2,24}$/.test(p.name)) row.push(p.name);
+        if (Number.isInteger(p.flags) && p.flags >= 0 && p.flags <= 7) row.push('@' + p.flags);
       }
       lines.push(row.join(' '));
     }
@@ -80,7 +132,8 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
   }
   function disconnect() {
     session?.close();
-    session = state = undefined;
+    session = state = supply = clock = undefined;
+    feedbackUntil = 0;
     ready = false;
     correction = undefined;
     verb = 'idle';
@@ -112,6 +165,33 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
       ready = true;
     }
     if (msg.type === 'state') state = msg;
+    if (
+      controlled &&
+      msg.type === 'clock' &&
+      Number.isInteger(msg.minute) &&
+      msg.minute >= 0 &&
+      msg.minute < 1440 &&
+      ['w_clear1', 'w_partly1', 'w_cloudy1', 'w_clear2'].includes(msg.weather)
+    )
+      clock = msg;
+    if (controlled && msg.type === 'supply') {
+      if (
+        !Number.isSafeInteger(msg.revision) ||
+        msg.revision < 1 ||
+        !validPosition(msg) ||
+        !(msg.owner === null || (typeof msg.owner === 'string' && /^[a-zA-Z0-9_-]{1,40}$/.test(msg.owner)))
+      )
+        throw Error('Invalid supply');
+      supply = msg;
+    }
+    if (
+      controlled &&
+      msg.type === 'interaction' &&
+      ['TAKEN', 'GIVEN', 'DROPPED', 'STALE_ITEM', 'TOO_FAR', 'NOT_OWNER', 'OCCUPIED'].includes(msg.code)
+    ) {
+      feedback = msg.code;
+      feedbackUntil = performance.now() + 1800;
+    }
     if (msg.type === 'error') throw Error(/^[A-Z_]{1,48}$/.test(msg.code) ? msg.code : 'SERVER_ERROR');
     onEvent(msg);
   }
@@ -143,7 +223,8 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
       }
     } else if (ready) {
       const { seq, x, y, z, yaw } = actor;
-      session.send({ type: 'move', seq, x, y, z, yaw });
+      session.send({ type: 'move', seq, x, y, z, yaw, flags: actor.flags });
+      interact();
     }
     publish(state?.players ?? []);
   }
@@ -159,6 +240,7 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
       [
         'AUTH',
         'PASSWORD',
+        'BANNED',
         'INCOMPATIBLE',
         'FULL',
         'CORDON_ONLY',
@@ -191,7 +273,22 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     stop,
     issue(next) {
       if (
-        !['probe', 'screenshot', 'quit', 'step', 'walk', 'restore', 'alpha', 'bravo', 'turn'].includes(next)
+        ![
+          'probe',
+          'screenshot',
+          'quit',
+          'step',
+          'walk',
+          'restore',
+          'alpha',
+          'bravo',
+          'turn',
+          'usecase',
+          'givecase',
+          'crouch',
+          'stand',
+          'lookdown',
+        ].includes(next)
       )
         throw Error('Invalid test verb');
       verb = next;

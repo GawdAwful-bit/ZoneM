@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { loadGeometry } from '../src/geometry.mjs';
+
+function writeFloats(buffer, offset, values) {
+  for (const [index, value] of values.entries()) buffer.writeFloatLE(value, offset + 4 * index);
+}
+
+function makeGraph() {
+  const nodes = [
+    { x: 3, z: 4, y: 0, links: [null, null, 1, null] },
+    { x: 4, z: 4, y: 0, links: [0, null, 2, null] },
+    { x: 5, z: 4, y: 0, links: [1, null, null, null] },
+    { x: 5, z: 4, y: 3, links: [null, null, null, null] },
+  ];
+  const graph = Buffer.alloc(56 + nodes.length * 23);
+  graph.writeUInt32LE(10, 0);
+  graph.writeUInt32LE(nodes.length, 4);
+  writeFloats(graph, 8, [1, 8, -4, -2, -4, 4, 6, 4]);
+  for (const [index, node] of nodes.entries()) {
+    const at = 56 + 23 * index;
+    let packed = 0n;
+    for (const [direction, id] of node.links.entries()) packed |= BigInt(id ?? 0x7fffff) << BigInt(direction * 23);
+    graph.writeBigUInt64LE(packed & 0xffffffffffffffffn, at);
+    graph.writeUInt32LE(Number(packed >> 64n), at + 8);
+    graph.writeUIntLE(node.x * 9 + node.z, at + 18, 3);
+    graph.writeUInt16LE(Math.round((node.y + 2) / 8 * 65535), at + 21);
+  }
+  return graph;
+}
+
+function makeCollision() {
+  const quads = [
+    [[0, 0, -2], [0, 2, -2], [0, 2, 2], [0, 0, 2]],
+    [[-5, 0, -5], [5, 0, -5], [5, 0, 5], [-5, 0, 5]],
+    [[-2.5, 0, -1], [-2.5, 0.3, -1], [-2.5, 0.3, 1], [-2.5, 0, 1]],
+    [[1, 0, 2.4], [2, 0, 2.4], [2, 1.5, 4.4], [1, 1.5, 4.4]],
+  ];
+  const vertices = quads.flat();
+  const triangles = quads.flatMap((_, index) => {
+    const base = index * 4;
+    return [[base, base + 1, base + 2], [base, base + 2, base + 3]];
+  });
+  const startTriangles = 36 + vertices.length * 12;
+  const collision = Buffer.alloc(startTriangles + triangles.length * 16);
+  collision.writeUInt32LE(4, 0);
+  collision.writeUInt32LE(vertices.length, 4);
+  collision.writeUInt32LE(triangles.length, 8);
+  writeFloats(collision, 12, [-5, -4, -5, 5, 6, 5]);
+  for (const [index, vertex] of vertices.entries()) writeFloats(collision, 36 + index * 12, vertex);
+  for (const [index, triangle] of triangles.entries()) {
+    for (const [corner, vertex] of triangle.entries()) {
+      collision.writeUInt32LE(vertex, startTriangles + index * 16 + corner * 4);
+    }
+  }
+  return collision;
+}
+
+function makeFixture(t, graph = makeGraph(), collision = makeCollision()) {
+  const parent = tmpdir();
+  const folder = mkdtempSync(join(parent, 'zonem-geometry-'));
+  t.after(() => {
+    if (dirname(folder) === parent) rmSync(folder, { recursive: true, force: true });
+  });
+  writeFileSync(join(folder, 'level.ai'), graph);
+  writeFileSync(join(folder, 'level.cform'), collision);
+  return folder;
+}
+
+const pose = (x, y = 0, z = 0) => ({ x, y, z, level: 'l01_escape' });
+
+test('blocks a static wall from either side without trapping a pose on the face', (t) => {
+  const geometry = loadGeometry(makeFixture(t));
+  assert.equal(geometry.allows(pose(-1), pose(1)), false);
+  assert.equal(geometry.allows(pose(1), pose(-1)), false);
+  assert.equal(geometry.allows(pose(-1), pose(-0.8)), true);
+  assert.equal(geometry.allows(pose(-1), pose(0)), true);
+  assert.equal(geometry.allows(pose(0), pose(-1)), true);
+  assert.equal(geometry.allows(pose(0), pose(0)), true);
+  assert.equal(geometry.allows(pose(-1, 0, -3), pose(1, 0, -3)), true);
+});
+
+test('allows short steps, slopes, jumps and movement on a different height layer', (t) => {
+  const geometry = loadGeometry(makeFixture(t));
+  assert.equal(geometry.allows(pose(-3), pose(-2, 0.3)), true);
+  assert.equal(geometry.allows(pose(1.5, 0, 2.5), pose(1.5, 0, 4.5)), true);
+  assert.equal(geometry.allows(pose(-1), pose(-1, 2)), true);
+  assert.equal(geometry.allows(pose(-1, 3), pose(1, 3)), true);
+  assert.equal(geometry.nearestNode(pose(1, 3), { maxVertical: 0.1 }).id, 3);
+  assert.equal(geometry.nearestNode(pose(1, 0), { maxVertical: 0.1 }).id, 2);
+  assert.equal(geometry.nearestNode(pose(0, 3), { radius: 0.1, maxVertical: 0.1 }), null);
+  assert.equal(geometry.stats.stackedColumns, 1);
+  assert.equal(geometry.stats.directedLinks, 4);
+});
+
+test('rejects non-finite, out-of-world and wrong-map poses', (t) => {
+  const geometry = loadGeometry(makeFixture(t));
+  assert.equal(geometry.allows(pose(-1), pose(7)), false);
+  assert.equal(geometry.allows(pose(-1, -6), pose(-1)), false);
+  assert.equal(geometry.allows(pose(-1), pose(-1, 12)), false);
+  assert.equal(geometry.allows(pose(-1), pose(-1, 0, NaN)), false);
+  assert.equal(geometry.allows(pose(-1), { ...pose(-1), level: 'l02_garbage' }), false);
+  assert.equal(geometry.allows(pose(-1), { x: -1, y: 0, z: 0 }), true);
+});
+
+test('rejects malformed inputs instead of creating an incomplete validator', (t) => {
+  const truncated = makeGraph().subarray(0, 56);
+  assert.throws(() => loadGeometry(makeFixture(t, truncated)), /level.ai layout/);
+  const collision = makeCollision();
+  collision.writeUInt32LE(999, 36 + collision.readUInt32LE(4) * 12);
+  assert.throws(() => loadGeometry(makeFixture(t, makeGraph(), collision)), /level.cform triangle index/);
+});

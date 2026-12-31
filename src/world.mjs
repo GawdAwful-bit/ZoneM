@@ -1,5 +1,5 @@
 // Change this identifier whenever the game content or mailbox contract changes.
-export const PLAYTEST = 'cordon-153-mt20261226-1';
+export const PLAYTEST = 'cordon-153-mt20261226-2';
 
 // Two floor positions checked in the live Rookie Village scenario.
 export function cordonSpawn(slot) {
@@ -14,8 +14,7 @@ export function cordonSpawn(slot) {
 }
 
 // Rebuild the level/cell index once per tick. Multiple moves can coalesce.
-const RADIUS = 150;
-const cell = (n) => Math.floor(n / RADIUS);
+
 const key = (level, x, z) => level + ':' + x + ':' + z;
 const compare = (a, b) => a.d - b.d || (a.p.id < b.p.id ? -1 : a.p.id === b.p.id ? 0 : 1);
 
@@ -45,7 +44,8 @@ function nearest(candidates, count) {
   return candidates.sort(compare).slice(0, count);
 }
 
-export function indexWorld(players) {
+export function indexWorld(players, radius = 150, maxVisible = 47) {
+  const cell = (n) => Math.floor(n / radius);
   const cells = new Map();
   for (const { pose } of players) {
     const k = key(pose.level, cell(pose.x), cell(pose.z));
@@ -63,11 +63,11 @@ export function indexWorld(players) {
         for (const p of group) {
           if (p === self) continue;
           const d = (self.x - p.x) ** 2 + (self.y - p.y) ** 2 + (self.z - p.z) ** 2;
-          if (d <= RADIUS ** 2) candidates.push({ p, d });
+          if (d <= radius ** 2) candidates.push({ p, d });
         }
       }
     }
-    return [self, ...nearest(candidates, 47).map((c) => c.p)];
+    return [self, ...nearest(candidates, maxVisible).map((c) => c.p)];
   };
 }
 
@@ -79,18 +79,32 @@ export function validYaw(m) {
   return !Object.hasOwn(m, 'yaw') || (Number.isFinite(m.yaw) && Math.abs(m.yaw) <= Math.PI + 1e-6);
 }
 
-export function move(player, m, now) {
+export function move(player, m, now, geometry) {
   if (!Number.isSafeInteger(m.seq) || m.seq <= player.ack) return 'STALE_SEQUENCE';
   if (!validPosition(m)) return 'INVALID_POSITION';
   if (!validYaw(m)) return 'INVALID_YAW';
+  if (m.flags !== undefined && (!Number.isInteger(m.flags) || m.flags < 0 || m.flags > 7))
+    return 'INVALID_FLAGS';
   // A bounded distance budget tolerates network jitter without giving a bonus per packet.
   const available = Math.min(16, player.credit + (now - player.movedAt) * 0.008);
   const p = player.pose;
   const distance = Math.hypot(p.x - m.x, p.y - m.y, p.z - m.z);
   if (distance > available) return 'TOO_FAST';
+  if (distance > 0 && geometry && !geometry.allows(p, m)) return 'OBSTRUCTED';
   player.credit = available - distance;
   player.movedAt = now;
   player.ack = m.seq;
-  if (distance > 0 || (Object.hasOwn(m, 'yaw') && m.yaw !== p.yaw))
-    player.pose = { ...p, x: m.x, y: m.y, z: m.z, ...(Object.hasOwn(m, 'yaw') ? { yaw: m.yaw } : {}) };
+  if (
+    distance > 0 ||
+    (m.flags !== undefined && m.flags !== p.flags) ||
+    (Object.hasOwn(m, 'yaw') && m.yaw !== p.yaw)
+  )
+    player.pose = {
+      ...p,
+      x: m.x,
+      y: m.y,
+      z: m.z,
+      ...(m.flags !== undefined ? { flags: m.flags } : {}),
+      ...(Object.hasOwn(m, 'yaw') ? { yaw: m.yaw } : {}),
+    };
 }

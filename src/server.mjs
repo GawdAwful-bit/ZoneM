@@ -24,6 +24,13 @@ export async function startServer({
   profiles = false,
   password = '',
   metadata = {},
+  persistCharacters = true,
+  tickRate = 20,
+  visibilityRadius = 150,
+  maxVisible = 47,
+  banned = new Set(),
+  onAudit = () => {},
+  geometry,
 } = {}) {
   if (typeof name !== 'string' || !name.trim() || name.length > 80 || /[\x00-\x1f]/.test(name))
     throw Error('Invalid server name');
@@ -49,11 +56,35 @@ export async function startServer({
         mods: metadata.mods ?? '',
       }
     : {};
-  const store = openStore(dbPath, enabled);
+  for (const [value, min, max] of [
+    [tickRate, 10, 30],
+    [visibilityRadius, 20, 500],
+    [maxVisible, 1, 47],
+  ])
+    if (!Number.isInteger(value) || value < min || value > max)
+      throw Error('Invalid server simulation setting');
+  const interval = 1000 / tickRate;
+  const store = openStore(dbPath, enabled, playtest);
+  const world = store.world;
   const players = new Map(),
     connections = new Set();
   const resumes = new Map();
-  const content = playtest ? { build: PLAYTEST, map: 'Cordon' } : {};
+  function audit(type, id) {
+    try {
+      onAudit({ type, id });
+    } catch {
+      console.error('Audit handler failed');
+    }
+  }
+  const manifest = {
+    geometry: !!geometry,
+    version: 1,
+    game: '1.5.3',
+    engine: 'MT-2026.12.26',
+    api: store.manifest.apiVersion,
+    modules: enabled.map((name) => ({ name, schema: store.manifest.modules[name].schemaVersion })),
+  };
+  const content = playtest ? { build: PLAYTEST, map: 'Cordon', manifest } : {};
   const metrics = {
     tick: 0,
     peakPlayers: 0,
@@ -66,6 +97,13 @@ export async function startServer({
     overruns: 0,
   };
 
+  function announceSupply() {
+    const data = encode(world.supply());
+    for (const { socket } of players.values()) {
+      if (socket.writableLength > 524288) socket.destroy();
+      else if (!socket.destroyed && !socket.writableEnded) socket.write(data);
+    }
+  }
   function accept(socket) {
     socket.setNoDelay(true);
     socket.setEncoding('utf8');
@@ -88,7 +126,7 @@ export async function startServer({
       const now = performance.now();
       tokens = Math.min(80, tokens + (now - last) * 0.04);
       last = now;
-      tokens -= m?.type === 'command' ? 5 : 1;
+      tokens -= m?.type === 'command' || m?.type === 'interact' ? 5 : 1;
       if (tokens < 0 || socket.writableLength > 524288) return reject('OVERLOADED', true);
       if (!m || typeof m !== 'object' || Array.isArray(m)) return reject('BAD_FRAME', true);
       if (!player) {
@@ -123,6 +161,10 @@ export async function startServer({
           !timingSafeEqual(Buffer.from(m.token), Buffer.from(accounts[m.id]))
         )
           return reject('AUTH', true);
+        if (banned.has(m.id)) {
+          audit('ban', m.id);
+          return reject('BANNED', true);
+        }
         if (players.has(m.id)) return reject('ALREADY_ONLINE', true);
         if (players.size >= maxPlayers) return reject('FULL', true);
         if (m.type === 'check') {
@@ -136,7 +178,7 @@ export async function startServer({
         if (!validYaw(m)) return reject('INVALID_YAW', true);
         const { id, level, x, y, z } = m;
         if (playtest && level !== 'l01_escape') return reject('CORDON_ONLY', true);
-        let spawn, slot;
+        let spawn, slot, character;
         if (playtest) {
           const recent = resumes.get(id);
           resumes.delete(id);
@@ -144,13 +186,15 @@ export async function startServer({
           slot = 0;
           while (occupied.has(slot)) slot++;
           const resumed = recent && recent.until > now && m.run === recent.run && typeof m.run === 'string';
-          spawn = resumed ? recent.pose : cordonSpawn(slot);
+          if (persistCharacters) character = world.character(id);
+          spawn = resumed ? recent.pose : (character?.spawn ?? cordonSpawn(slot));
         }
         player = {
           pose: spawn
             ? { ...spawn, id }
             : { id, level, x, y, z, ...(Object.hasOwn(m, 'yaw') ? { yaw: m.yaw } : {}) },
           slot,
+          characterId: character?.id,
           run: typeof m.run === 'string' && m.run.length <= 64 ? m.run : undefined,
           socket,
           ack: 0,
@@ -159,18 +203,44 @@ export async function startServer({
           delta: m.delta === true,
         };
         if (usingProfile) player.pose.name = m.name;
+        if (world) {
+          if (world.maintain(players)) announceSupply();
+          world.checkpoint([player]);
+        }
         players.set(id, player);
+        audit('join', id);
         metrics.peakPlayers = Math.max(metrics.peakPlayers, players.size);
-        send({ type: 'welcome', v: 1, id, hz: 20, enabled, delta: player.delta, ...content, spawn });
+        send({
+          type: 'welcome',
+          v: 1,
+          id,
+          hz: tickRate,
+          enabled,
+          delta: player.delta,
+          ...content,
+          spawn,
+          characterId: player.characterId,
+          worldId: world?.worldId,
+          restored: !!character?.spawn,
+        });
+        if (world) {
+          send(world.supply());
+          send(world.clock());
+        }
       } else if (m.type === 'move') {
-        const code = move(player, m, now);
-        if (playtest && code === 'TOO_FAST') {
+        const code = move(player, m, now, geometry);
+        if (playtest && (code === 'TOO_FAST' || code === 'OBSTRUCTED')) {
           metrics.rejected++;
           send({ type: 'correction', pose: player.pose });
           return;
         }
         if (code) return reject(code);
         metrics.moves++;
+      } else if (world && m.type === 'interact') {
+        const code = world.interact(player.pose, m, players, Date.now(), geometry);
+        send({ type: 'interaction', code });
+        if (['TAKEN', 'DROPPED', 'GIVEN'].includes(code)) announceSupply();
+        else send(world.supply());
       } else if (m.type === 'command') {
         const result = store.execute(player.pose.id, m);
         send({ type: 'result', request: typeof m.request === 'string' ? m.request : null, ...result });
@@ -181,10 +251,22 @@ export async function startServer({
 
     const watchdog = setInterval(() => {
       if (performance.now() > deadline) socket.destroy();
+      else if (player && !ended && banned.has(player.pose.id)) {
+        audit('ban', player.pose.id);
+        reject('BANNED', true);
+      }
     }, 1000);
     socket.on('close', () => {
       clearInterval(watchdog);
-      if (player) {
+      if (player && players.get(player.pose.id) === player) {
+        if (!closing && world) {
+          try {
+            world.checkpoint([player]);
+          } catch (e) {
+            audit('save-error', player.pose.id);
+            console.error('Character save failed', e.code);
+          }
+        }
         if (playtest && player.run) {
           if (resumes.size >= maxPlayers * 2) resumes.delete(resumes.keys().next().value);
           resumes.set(player.pose.id, {
@@ -194,6 +276,7 @@ export async function startServer({
           });
         }
         players.delete(player.pose.id);
+        audit('leave', player.pose.id);
       }
     });
     socket.on('error', () => socket.destroy());
@@ -239,11 +322,29 @@ export async function startServer({
   }
   // Schedule against a monotonic deadline so coarse platform timers don't
   // accumulate drift. Drop missed slots instead of sending catch-up bursts.
-  let target = performance.now() + 50;
+  let target = performance.now() + interval;
+  let nextSave = performance.now() + 2000;
+  let currentClock;
   let timer = setTimeout(function tick() {
     const start = performance.now();
     metrics.tick++;
-    const visible = indexWorld(players.values());
+    if (world && start >= nextSave) {
+      nextSave = start + 2000;
+      try {
+        world.checkpoint(players.values());
+        if (world.maintain(players)) announceSupply();
+      } catch (e) {
+        audit('save-error');
+        console.error('World checkpoint failed', e.code);
+      }
+      const clock = encode(world.clock());
+      if (clock !== currentClock) {
+        currentClock = clock;
+        for (const { socket } of players.values())
+          if (!socket.destroyed && !socket.writableEnded && !socket.writableNeedDrain) socket.write(clock);
+      }
+    }
+    const visible = indexWorld(players.values(), visibilityRadius, maxVisible);
     for (const session of players.values()) {
       const { socket, pose } = session;
       if (socket.destroyed || socket.writableEnded || socket.writableNeedDrain) {
@@ -257,22 +358,30 @@ export async function startServer({
     }
     const cost = performance.now() - start;
     metrics.maxTickMs = Math.max(metrics.maxTickMs, cost);
-    if (cost > 50) metrics.overruns++;
-    target += 50;
+    if (cost > interval) metrics.overruns++;
+    target += interval;
     const now = performance.now();
-    if (target <= now) target = now + 50;
+    if (target <= now) target = now + interval;
     timer = setTimeout(tick, Math.max(1, Math.ceil(target - now)));
-  }, 50);
+  }, interval);
   let closing;
   return {
     port: server.address().port,
     stats: () => ({ ...metrics, online: players.size }),
     close() {
-      return (closing ??= new Promise((resolve) => {
+      return (closing ??= new Promise((resolve, reject) => {
         clearTimeout(timer);
+        let saveError;
+        try {
+          world?.checkpoint(players.values());
+        } catch (e) {
+          audit('save-error');
+          saveError = e;
+        }
         server.close(() => {
           store.close();
-          resolve();
+          if (saveError) reject(saveError);
+          else resolve();
         });
         for (const socket of connections) socket.destroy();
       }));

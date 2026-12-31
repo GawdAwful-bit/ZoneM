@@ -1,7 +1,8 @@
+import { openWorld } from './persistence.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { createModules } from '../modules/index.mjs';
 
-export function openStore(path, enabled) {
+export function openStore(path, enabled, playtest = false) {
   const db = new DatabaseSync(path);
   try {
     db.exec(`PRAGMA journal_mode = WAL;
@@ -13,6 +14,8 @@ export function openStore(path, enabled) {
     const lookup = db.prepare('SELECT payload, result FROM receipts WHERE player=? AND request=?');
     const save = db.prepare('INSERT INTO receipts VALUES (?,?,?,?)');
     return {
+      world: playtest ? openWorld(db) : undefined,
+      manifest: modules.manifest,
       close: () => db.close(),
       execute(player, { request, action, args = {} }) {
         if (
@@ -38,7 +41,7 @@ export function openStore(path, enabled) {
           }
           const data = modules.execute(player, action, args);
           // Queries are live and don't accumulate receipts.
-          if (action !== 'balance' && !action.endsWith('.list') && action !== 'businesses.goods') {
+          if (!modules.isQuery(action)) {
             save.run(player, request, payload, JSON.stringify(data));
           }
           db.exec('COMMIT');

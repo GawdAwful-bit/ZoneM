@@ -91,6 +91,10 @@
      <TextBox x:Name="PlayerName" Width="164" MaxLength="24" AutomationProperties.Name="Player name" KeyDown="PlayerNameKey"
       TextChanged="PlayerNameChanged" ToolTip="2–24 letters, numbers, underscores or hyphens"/>
      <Button x:Name="SaveName" Content="Save" Click="SavePlayerName" Margin="6,0,0,0"/>
+     <Button x:Name="ExportProfileButton" Content="Back up profile" Click="ExportProfile" Margin="13,0,0,0"
+      ToolTip="Save an encrypted copy of your active player identity"/>
+     <Button x:Name="RestoreProfileButton" Content="Restore profile" Click="RestoreProfile" Margin="6,0,0,0"
+      ToolTip="Recover a player identity from an encrypted backup"/>
     </StackPanel>
     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
      <Viewbox Height="28" Width="29" Margin="0,0,10,0"><Canvas Width="34" Height="32">
@@ -196,8 +200,16 @@
      </Grid>
     </Border>
    </Grid>
-   <TextBlock Grid.Row="3" x:Name="Status" Foreground="{StaticResource Muted}" FontSize="13" Margin="0,9,0,0"
-    MinHeight="18" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
+   <DockPanel Grid.Row="3" Margin="0,9,0,0" MinHeight="18">
+    <TextBlock x:Name="CordonCaseTip" DockPanel.Dock="Right" Visibility="Collapsed" Margin="12,0,0,0"
+     VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource Muted}">
+     <Run Text="Cordon  ·  "/><Run Text="J" Foreground="{StaticResource Gold}" FontWeight="SemiBold"/>
+     <Run Text=" take/drop case  ·  "/><Run Text="K" Foreground="{StaticResource Gold}" FontWeight="SemiBold"/>
+     <Run Text=" hand over to a nearby player"/>
+    </TextBlock>
+    <TextBlock x:Name="Status" Foreground="{StaticResource Muted}" FontSize="13" VerticalAlignment="Center"
+     TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
+   </DockPanel>
   </Grid>
   <Border Grid.Row="2" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="24,12">
    <DockPanel>

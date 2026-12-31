@@ -28,6 +28,7 @@ const { values } = parseArgs({
     bravo: { type: 'string' },
     server: { type: 'string' },
     internet: { type: 'boolean', default: false },
+    geometry: { type: 'string' },
   },
 });
 if (!values.alpha || !values.bravo || !values.server)
@@ -84,6 +85,15 @@ const { local } = provision(root, {
   port: String(port),
   bind: '127.0.0.1',
 });
+if (values.geometry) {
+  const cfg = join(root, 'server.cfg');
+  const path = realpathSync(values.geometry);
+  if (/[\r\n]/.test(path)) throw Error('Invalid geometry path');
+  writeFileSync(
+    cfg,
+    readFileSync(cfg, 'utf8').replace(/^geometryDir=.*$/m, () => 'geometryDir=' + path),
+  );
+}
 let master, descriptor;
 if (values.internet) {
   const { startMaster } = await import('../master/master.mjs');
@@ -190,7 +200,14 @@ try {
           writeFileSync(join(dir, 'test.flag'), '', { flag: 'wx' });
         },
         onEvent(m) {
-          if (m.type === 'welcome') c.welcomes++;
+          if (m.type === 'welcome') {
+            c.welcomes++;
+            if (!c.firstWelcome) c.firstWelcome = m;
+            c.welcome = m;
+          }
+          if (m.type === 'supply') c.item = m;
+          if (m.type === 'clock') c.clock = m;
+          if (m.type === 'interaction') c.outcome = m.code;
           if (m.type === 'state') c.state = m;
           if (m.type === 'actor') {
             c.actor = m;
@@ -223,7 +240,51 @@ try {
       Math.abs(a.actor.yaw - b.actor.yaw) > 2.5,
     135000,
   );
-  await sleep(2000);
+  if (values.geometry)
+    await check('both clients joined a geometry-enabled server', () =>
+      clients.every((c) => c.welcome.manifest.geometry),
+    );
+  function caseMatches(c) {
+    if (!c.item) return false;
+    const { owner, revision } = c.item;
+    const expected = owner === null ? 'ground 1' : owner === c.id ? 'mine 0' : 'held 0';
+    try {
+      const text = readFileSync(join(c.dir, 'case-render.txt'), 'utf8');
+      if (text.startsWith('ERR')) throw Error(text);
+      return text === revision + ' ' + expected;
+    } catch (e) {
+      if (!['ENOENT', 'EBUSY', 'EPERM'].includes(e.code)) throw e;
+      return false;
+    }
+  }
+  const inSync = () =>
+    caseMatches(a) && caseMatches(b) && a.item.revision === b.item.revision && a.item.owner === b.item.owner;
+  function skyMatches(c) {
+    if (!c.clock) return false;
+    try {
+      const text = readFileSync(join(c.dir, 'sky.txt'), 'utf8');
+      if (text.startsWith('ERR')) throw Error(text);
+      const [m, weather] = text.split(' ');
+      const diff = Math.abs(Number(m) - c.clock.minute);
+      return weather === c.clock.weather && Math.min(diff, 1440 - diff) <= 2;
+    } catch (e) {
+      if (!['ENOENT', 'EBUSY', 'EPERM'].includes(e.code)) throw e;
+      return false;
+    }
+  }
+  await check('both game clocks and weather match the server', () => clients.every(skyMatches));
+  await check('both clients render the shared case', () => inSync() && a.item.owner === null);
+  await check(
+    'independent persistent characters in the same world',
+    () =>
+      a.welcome.characterId &&
+      b.welcome.characterId &&
+      a.welcome.characterId !== b.welcome.characterId &&
+      a.welcome.worldId === b.welcome.worldId,
+  );
+  await sleep(1500);
+  await issue(b, 'lookdown');
+  await sleep(500);
   await Promise.all(clients.map((c) => issue(c, 'screenshot')));
   await check('both screenshots', () =>
     clients.every(
@@ -233,6 +294,14 @@ try {
         )),
     ),
   );
+  const standing = b.render.objects[0].height;
+  await issue(a, 'crouch');
+  await check(
+    'remote crouch animation lowers the measured skeleton',
+    () => b.render.objects[0]?.gait === 'crouch' && b.render.objects[0].height < standing - 0.2,
+  );
+  await issue(a, 'stand');
+  await check('standing pose returns after crouch', () => both() && b.render.objects[0].gait === 'idle');
   for (const c of clients) {
     const origin = c.actor.x;
     const viewer = c === a ? b : a;
@@ -253,9 +322,33 @@ try {
     await issue(c, 'restore');
     await check(c.id + ' return observed', () => both() && Math.abs(c.actor.x - origin) < 0.2);
   }
+  await Promise.all(clients.map((c) => issue(c, 'usecase')));
+  await check(
+    'one winner for concurrent pickup and both clients remove the case',
+    () =>
+      inSync() &&
+      a.item.owner &&
+      clients.filter((c) => c.outcome === 'TAKEN').length === 1 &&
+      clients.some((c) => ['OCCUPIED', 'STALE_ITEM'].includes(c.outcome)),
+  );
+  const winner = a.item.owner === a.id ? a : b;
+  const recipient = winner === a ? b : a;
+  await issue(winner, 'givecase');
+  await check('nearby player receives the case', () => inSync() && a.item.owner === recipient.id);
+  await issue(recipient, 'usecase');
+  await check('both clients see the dropped case', () => inSync() && a.item.owner === null);
+  await issue(winner, 'usecase');
+  await check('pickup after drop', () => inSync() && a.item.owner === winner.id);
   const yaw = a.actor.yaw;
   await issue(a, 'turn');
   await check('heading replicated', () => both() && Math.abs(a.actor.yaw - yaw) > 0.3);
+  await issue(a, 'step');
+  await check(
+    'movement accepted before checkpoint',
+    () => both() && Math.abs(a.actor.x - a.firstWelcome.spawn.x) > 0.22,
+  );
+  await sleep(350);
+  const savedX = a.actor.x;
   await stop();
   await check('offline peers removed', () =>
     clients.every((c) => !c.actor.peers && c.render?.objects.length === 0),
@@ -263,6 +356,17 @@ try {
   await sleep(1100);
   host = await run(root);
   await check('both reconnected after server restart', () => clients.every((c) => c.welcomes >= 2) && both());
+  await check(
+    'restart restores world, characters and accepted positions',
+    () =>
+      clients.every(
+        (c) =>
+          c.welcome.restored &&
+          c.welcome.characterId === c.firstWelcome.characterId &&
+          c.welcome.worldId === c.firstWelcome.worldId,
+      ) && Math.abs(a.welcome.spawn.x - savedX) < 0.15,
+  );
+  await check('case ownership survived the restart', () => inSync() && a.item.owner === winner.id);
   for (const c of [b, a]) {
     c.quitting = true;
     await issue(c, 'quit');
@@ -302,6 +406,11 @@ try {
         'link.txt',
         'test.flag',
         'rendered.txt',
+        'action.txt',
+        'case-render.txt',
+        'sky.txt',
+        'supply.txt',
+        'supply.txt.tmp',
       ]) {
         const file = join(c.dir, name);
         if (existsSync(file)) unlinkSync(file);

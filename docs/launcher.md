@@ -1,4 +1,4 @@
-# ZoneM 0.3 launcher for Windows x64
+# ZoneM 0.4 launcher for Windows x64
 
 See the [Cordon playtest](playtest.md) for setup and the two-player checklist.
 
@@ -21,11 +21,11 @@ Allow at least 25 GiB free in the launcher folder. The installer verifies the so
 
 Use search or **Joinable only** to narrow the list. Select a server to see its description, region, tags, mods and any reason it is unavailable. The list shows population, map and ping. If the launcher can read an Internet listing but cannot reach the game server, it shows the advertised details and disables joining. Use **Refresh** to query again.
 
-Edit **Player** and select **Save** to set the display name used on Internet and Direct Connect servers. Use 2–24 ASCII letters, digits, underscores or hyphens. Renaming keeps the same player ID. The launcher stores the identity and its private key in `%LOCALAPPDATA%/ZoneM` by default. Keep the key private. Private sessions use the profile supplied in the invite.
+Edit **Player** and select **Save** to set the display name used on Internet and Direct Connect servers. Use 2–24 ASCII letters, digits, underscores or hyphens. Renaming keeps the same player ID. The launcher stores the identity and its private key in `%LOCALAPPDATA%/ZoneM` by default. Keep the key private. Use **Back up profile** and **Restore profile** for [encrypted backups](profile.md). Private sessions use the profile supplied in the invite.
 
 ## Joining a session
 
-Select **Join server**. Enter the server password in the masked prompt if asked. ZoneM opens Anomaly DX11 and starts a fresh character in Rookie Village. Stay in Cordon. Each client runs its own world and keeps its saves locally.
+Select **Join server**. Enter the server password in the masked prompt if asked. ZoneM checks the executable, overlay, libraries and stock archives. Allow several minutes for the first full scan on a slower disk. The launcher reuses stored hashes for large archives while their file identity, size and timestamps match. Missing files or incompatible content stop startup. ZoneM then opens Anomaly DX11. Your first character starts in Rookie Village, and a returning character resumes at the saved position by default. Stay in Cordon. Each client runs its own world and keeps its saves locally.
 
 The launcher uses `Game/appdata/zonem-user.ltx` and redirects saves to `Game/appdata/zonem_saves`. It temporarily stages quick-start settings in `gamedata/configs/axr_options.ltx` and restores the original on exit. If interrupted with an existing settings file, restore the adjacent `.zonem-backup` before retrying.
 

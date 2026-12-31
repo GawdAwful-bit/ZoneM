@@ -40,7 +40,7 @@ For either profile mode, set `passwordFile` to a private text file if you want a
 
 ### Player identities
 
-Profile joins use the launcher's persistent Ed25519 key. On Windows it normally stores the private key in `%LOCALAPPDATA%\ZoneM\player.key` and the display name in `player.json` in the same folder. Renaming a player or moving the launcher with the default profile location keeps the same player ID. Back up the profile files privately to retain that identity. Losing the key means the launcher generates a new ID. The ID is independent of the current Cordon playtest session and its temporary reconnect position. [Protocol reference](protocol.md)
+Profile joins use the launcher's persistent Ed25519 key. On Windows it normally stores the private key in `%LOCALAPPDATA%\ZoneM\player.key` and the display name in `player.json` in the same folder. Renaming a player or moving the launcher with the default profile location keeps the same player ID. Back up the profile files privately to retain that identity. Losing the key means the launcher generates a new ID. Each server saves its own character and accepted position for the identity. With persistence enabled it checkpoints changed positions every two seconds, on departure and during shutdown. Use [backup and restore](backups.md) before an upgrade. [Protocol reference](protocol.md)
 
 ## Optionally allow the server through Windows Firewall
 
@@ -61,10 +61,17 @@ Use one `key=value` per line. Blank lines and lines beginning with `#` are ignor
 | `name` | ZoneM server | Display name returned by status, up to 80 characters |
 | `host`, `port` | 127.0.0.1, 25370 | TCP listener |
 | `maxPlayers` | 256 | Admission limit, independent of measured capacity |
+| `geometryDir` | empty | Optional server-local folder with the Cordon graph and static collision data. [Geometry checks](geometry.md) |
+| `tickRate` | 20 | Snapshot updates per second, from 10 to 30 |
+| `visibilityRadius` | 150 | Maximum distance for peer visibility in metres, from 20 to 500 |
+| `maxVisible` | 47 | Maximum number of visible peers per player, from 1 to 47 |
+| `persistCharacters` | `true` | Save and restore server-side character state across server restarts |
 | `enabledModules` | empty | Optional comma-separated prototype names from `modules/` |
 | `database` | data/world.sqlite | Persistent data |
 | `log` | logs/server.log | Startup and shutdown records |
+| `operatorReports` | `false` | Enable console health summaries, `health.json` and audit logging |
 | `accounts` | accounts.json | Private mapping of player IDs to tokens |
+| `bannedFile` | `bans.txt` | Optional player-ID ban list. Leave empty to disable it. |
 | `tlsCert`, `tlsKey` | empty | PEM certificate chain and private key |
 | `public` | `false` | Opt in to directory advertising and profile logins |
 | `allowProfiles` | `false` | Accept TLS profile logins, including Direct Connect on unlisted servers |
@@ -73,6 +80,20 @@ Use one `key=value` per line. Blank lines and lines beginning with `#` are ignor
 | `passwordFile` | empty | Private text file with an optional shared password for profile logins |
 
 Remote hosting requires both TLS paths and preconfigured accounts. Setup generates those files and a separate 32-byte random token for each new account. Invite addresses and ports are fixed when generated. [Protocol reference](protocol.md)
+
+### Revoke player access
+
+Add the exact, case-sensitive player ID to `bans.txt` or to the path set by `bannedFile`. Use one ID per line. IDs can contain 1 to 40 letters, digits, underscores or hyphens. Blank lines and lines beginning with `#` are ignored. The list applies to both invites and profiles.
+
+The server reloads the list about every second. Newly banned players are disconnected on the next session check, and later login attempts are rejected. Save the full updated list in a temporary file in the same folder, then replace the ban file in one operation. To lift a ban, remove its line and replace the file. Use an empty file to lift all bans.
+
+At startup, a missing file gives an empty list, and an unreadable or invalid file stops startup. During operation, a missing, unreadable or invalid file leaves the last accepted list in effect.
+
+### Monitor server health and audit events
+
+Add `operatorReports=true` to `server.cfg` and restart. The server prints a health summary and refreshes `health.json` next to `server.cfg` on startup, every five seconds and at shutdown. The report contains a UTC timestamp, uptime, player counts, tick and snapshot counters, and a persistence error count. Check the timestamp for freshness after an unexpected exit.
+
+The console and the configured `log` file record joins, departures, ban enforcement and persistence errors. Each audit line contains the time, event type and player ID when available. Health reports contain aggregate counters. The reports and audit entries exclude credentials and raw error details.
 
 ## Build a clean archive
 

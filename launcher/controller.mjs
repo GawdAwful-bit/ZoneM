@@ -28,6 +28,8 @@ export const payloadFiles = [
   'master/official.json',
   'launcher/browser.mjs',
   'launcher/updater.mjs',
+  'launcher/content.mjs',
+  'launcher/profiles.mjs',
   'launcher/swap.mjs',
   'client/session.mjs',
   'src/replication.mjs',
@@ -103,10 +105,22 @@ export async function query(
       if (!line.includes('\n')) continue;
       const msg = JSON.parse(line.split('\n')[0]);
       if (verify) {
-        if (msg.type === 'ready' && msg.v === 1 && msg.build === build) return;
+        if (msg.type === 'ready' && msg.v === 1 && msg.build === build) {
+          if (
+            build &&
+            (msg.manifest?.version !== 1 ||
+              msg.manifest?.engine !== 'MT-2026.12.26' ||
+              msg.manifest?.game !== '1.5.3' ||
+              msg.manifest?.api !== 1 ||
+              !Array.isArray(msg.manifest?.modules))
+          )
+            throw Error('Server content manifest does not match this build.');
+          return;
+        }
         throw Error(
           {
             AUTH: 'Invite rejected. Ask the host for a new player invite.',
+            BANNED: 'This account is blocked by the host.',
             ALREADY_ONLINE: 'This player is already connected. Use a different invite or wait 20 seconds.',
             FULL: 'Server full.',
             PASSWORD: 'The server password is incorrect.',
@@ -295,6 +309,9 @@ export async function play(
     config.password = password ?? (await getPassword?.());
     if (!config.password) throw Error('A server password is required.');
   }
+  console.log('Verifying Monolith and game files. The first check can take several minutes…');
+  const { verifyContent } = await import('./payload/launcher/content.mjs');
+  await verifyContent(home);
   await query(config, PLAYTEST, true);
   for (const script of scripts) {
     if (!readFileSync(join(payload, script)).equals(readFileSync(join(game, script.slice(7)))))
@@ -303,7 +320,17 @@ export async function play(
   const dir = join(game, 'appdata', 'zonem');
   mkdirSync(dir, { recursive: true });
   if (existsSync(join(dir, 'test.flag'))) throw Error('Game is in test mode.');
-  for (const name of ['actor.txt', 'world.txt', 'world.txt.tmp', 'link.txt']) {
+  for (const name of [
+    'actor.txt',
+    'world.txt',
+    'world.txt.tmp',
+    'link.txt',
+    'action.txt',
+    'supply.txt',
+    'supply.txt.tmp',
+    'case-render.txt',
+    'sky.txt',
+  ]) {
     const old = join(dir, name);
     if (existsSync(old)) unlinkSync(old);
   }
@@ -337,7 +364,7 @@ export async function play(
     child = spawn(executable, boot.args, { cwd: game, windowsHide: true, stdio: 'ignore' });
     signal?.addEventListener('abort', cancel, { once: true });
     const exited = once(child, 'exit');
-    console.log('Starting a fresh character in Rookie Village…');
+    console.log('Starting Anomaly in Cordon…');
     onStart?.({ bridge, child, dir });
     const [code] = await exited;
     if (failure) throw failure;
@@ -379,6 +406,25 @@ if (import.meta.main) {
       if (!listInvites().includes(arg)) throw Error('Unknown invite');
       unlinkSync(join(invites, arg));
       (await loadBrowser()).browser(home, query).forget(arg);
+    } else if (cmd === 'export-profile' || cmd === 'restore-profile') {
+      const { exportProfile, restoreProfile } = existsSync(join(payload, 'launcher/profiles.mjs'))
+        ? await import('./payload/launcher/profiles.mjs')
+        : await import('./profiles.mjs');
+      const { createInterface } = await import('node:readline');
+      const lines = createInterface({ input: process.stdin, terminal: false });
+      let password;
+      try {
+        for await (const line of lines) {
+          password = line;
+          break;
+        }
+      } finally {
+        lines.close();
+      }
+      if (!password || !arg) throw Error('Choose a backup file and enter its password.');
+      const action = cmd === 'restore-profile' ? restoreProfile : exportProfile;
+      await action(home, resolve(arg), password);
+      console.log(cmd === 'restore-profile' ? 'Profile restored' : 'Backup saved');
     } else if (cmd === 'name') {
       if (!arg) throw Error('Enter a player name.');
       const { name, id } = (await loadBrowser()).player(home, arg);

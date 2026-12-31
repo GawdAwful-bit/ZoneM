@@ -3,7 +3,7 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
 import { available, stageUpdate } from '../launcher/updater.mjs';
 
@@ -16,7 +16,9 @@ if (arg === 'parent') {
     stdio: 'inherit',
   });
 } else if (arg === 'child') {
-  await stageUpdate(folder, source, join(folder, 'updated.png'));
+  const installed = join(folder, 'payload/launcher/updater.mjs');
+  const upgrade = existsSync(installed) ? (await import(pathToFileURL(installed))).stageUpdate : stageUpdate;
+  await upgrade(folder, source, join(folder, 'updated.png'));
 } else {
   if (!arg || process.platform !== 'win32') throw Error('Pass a previous Windows launcher ZIP.');
   mkdirSync(resolve('.local'), { recursive: true });

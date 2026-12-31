@@ -4,11 +4,11 @@
 
 An experimental headless multiplayer server and mod framework for S.T.A.L.K.E.R. Anomaly. The server runs without a renderer, game files, or a player hosting a world. An Anomaly Lua addon and local Node process exchange actor positions with it.
 
-**[Cordon multiplayer playtest for Windows x64](docs/playtest.md)** · [Download the prerelease](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.3.0-playtest.1)
+**[Cordon multiplayer playtest for Windows x64](docs/playtest.md)** · [Download the prerelease](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.4.0-playtest.1)
 
 The launcher includes the [official directory](docs/master.md). Drop an Anomaly 1.5.3 executable or the official full archive onto the launcher. Set a display name and select **Internet**, or use **Private** for a personal invite. Servers are invite-only by default. Public hosts can enable listing in [server.cfg](docs/dedicated.md).
 
-Two players can join, see each other move, walk, run and turn, and reconnect after a server restart. The dedicated server chooses starting positions and checks movement. All peers share a stock stalker model. Each game still simulates its own world. Combat, AI, inventory, shared quests, collision and PDA screens are future work. Stay in Cordon and use disposable characters.
+Two players can join, see each other move, walk, run and turn, and reconnect after a server restart. The dedicated server saves accepted positions, coordinates the time of day and weather, and owns one shared case in Rookie Village. Look down between the spawns. **J** takes or drops the case. **K** hands it to the nearest player within three metres. The launcher verifies game content before connecting. Combat, AI, normal Anomaly inventories, quests and PDA screens still run separately. Stay in Cordon and use disposable characters.
 
 ## Development server and tests
 

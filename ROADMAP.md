@@ -17,7 +17,8 @@ Update this file in the same change as each milestone. Link the test or report t
 - [x] Smooth position and heading updates, interpolate across the heading wrap and expire stale models. [Renderer tests](test/pair.test.mjs)
 - [ ] Exercise duplicates, re-entry, identity reuse, reconnects and map changes in real clients.
 - [x] Add movement-driven walk, run and idle cycles with [renderer tests](test/renderer.test.mjs). Confirm visual quality during player testing.
-- [ ] Bind individual models, stance, equipment and weapon state. Confirm remote representations cannot independently fight, talk, loot, alter saves or block simulation. Test large crowds and define visual budgets.
+- [x] Show a crouched remote skeleton and switch between allowlisted local outfit models. Replicate an armed indicator. Confirm a test crouch with a measured change in remote head-to-foot height.
+- [ ] Match exact outfit, held weapon, aiming and reload animations. Confirm remote representations cannot independently fight, talk, loot, alter saves or block simulation. Test large crowds and define visual budgets.
 
 ## 1B. Installation and server browser · playtest
 
@@ -27,9 +28,11 @@ The [two-player Cordon playtest](docs/playtest.md) is limited to movement, visib
 - [x] Build a [Windows launcher](docs/launcher.md) with drag and drop for a verified Anomaly 1.5.3 installation or the official full archive. Stage the game, Monolith MT and ZoneM inside its directory. [Installer tests](test/installer.test.mjs)
 - [x] List saved private invitations with ping and population and keep game files out of the launcher ZIP.
 - [x] Generate TLS certificates and private invites for local and forwarded addresses, with a separate optional Windows Firewall helper. [Provisioning tests](test/provision.test.mjs)
-- [ ] Add tick, visibility and access policy settings, map and backup management.
+- [x] Expose tick rate, visibility settings, live ban lists, health and audit reports, character persistence and [backup management](docs/backups.md). [Server settings](docs/dedicated.md)
+- [ ] Add configurable maps and map rotation.
 - [x] Show compatibility and map, preflight credentials and automatically start fresh Cordon sessions from **Join server**. Check loopback TLS, two independent launcher installations and server restart recovery. [Playtest harness](harness/playtest.mjs)
-- [ ] Add per-server content manifests.
+- [x] Return a server manifest for the pinned game, engine, optional geometry and module schemas. Verify the supported game files before launch. [Content tests](test/content.test.mjs)
+- [ ] Support additional server-specific client asset packs and dependency resolution.
 - [ ] Test interrupted game installation recovery and version mismatches. Keep game archives, credentials, settings and saves out of distribution.
 - [x] Run two independent archive imports with the packaged bridges and server core on one PC. Both fresh DX11 clients passed all 19 [paired checks](docs/pair-setup.md#verified-package-run).
 - [ ] Verify two clean PCs joining a separately installed server through the launcher without editing files or using developer tools.
@@ -42,37 +45,45 @@ The [two-player Cordon playtest](docs/playtest.md) is limited to movement, visib
 - [x] Pass all 32 checks in the [two-client discovery run](docs/playtest.md) with packaged DX11 clients, isolated identities and a local directory. Verify bidirectional motion, departure, restart recovery and server removal.
 - [x] Verify a signed full-package upgrade from the v0.2 ZIP against the [published v0.3 prerelease](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.3.0-playtest.1), including the WPF restart, both installed scripts and preservation of test saves, invites and profile data. Run `node harness/update.mjs path/to/older-launcher.zip --github` on Windows to repeat against GitHub, or omit the flag for local signed artifacts. [Update harness](harness/update.mjs) and [rollback tests](test/swap.test.mjs)
 - [ ] Test a consenting public game host from a separate internet connection. Verify reachability, login, removal, sustained directory usage and rate limits. Test the update flow on a second PC.
-- [ ] Add identity backup and recovery UI. Persisting identities alone does not save characters or world state.
+- [x] Add [encrypted identity backup and recovery](docs/profile.md) to the Windows launcher, including a safety backup of the old profile. [Recovery tests](test/profiles.test.mjs)
 
 ## 2. Authoritative sessions and movement · active
 
 - [x] Check a shared build identifier and map, assign starting positions, reject impossible movement and resume the same character after a short network interruption. [Session checks](test/playtest.test.mjs)
-- [ ] Validate actual engine and content versions, add revocation and persist stable character IDs between server restarts.
+- [x] Check installed Monolith, binaries and stock content in the launcher, support revocation, and save character IDs and accepted poses across server restarts. [Persistence tests](test/persistence.test.mjs)
+- [x] Load local Cordon geometry for optional server-side checks against static walls. [Geometry](docs/geometry.md) covers the limits of a waist-height line test.
 - [ ] Expand server authority beyond Cordon spawn and speed checks to collision, level portals and movement prediction. Handle predictions, teleports, death, respawn and reconnect without duplicate actors.
-- [ ] Replay identical traces under latency, jitter, disconnects and slow receivers. Bound queued traffic and measure recovery and correction error.
+- [x] [Replay identical traces](docs/replay.md) under latency, jitter, disconnects and slow receivers. Bound simulated queues and measure recovery and correction error. Extend these measurements to external players.
 
-## 3. Shared world simulation · planned
+## 3. Shared world simulation · active
 
-- [ ] Pin a supported Monolith revision and define the boundary between server simulation and client rendering. Load server-side level graphs and world data independently of any connected game.
-- [ ] Assign stable IDs and authoritative lifetimes to objects, NPCs, mutants, anomalies and interactables. Synchronize time, weather and level transitions.
+- [x] Pin Monolith MT 2026.12.26 and independently load the Cordon graph and static collision files on the server. Keep game data outside source and release archives.
+- [x] Persist a world epoch and send time-of-day and weather targets. Read both values back from the two real games. Local scripted effects can temporarily interrupt synchronization.
+- [ ] Assign stable IDs and authoritative lifetimes to objects, NPCs, mutants, anomalies and interactables. Synchronize level transitions and verify extended clock drift, emissions and sleeping.
 - [ ] Partition active and offline simulation. Verify a world advances with zero clients, then reconcile late joins, cross-level migration and AI ownership without duplication.
 
-## 4. Gameplay consistency · planned
+## 4. Gameplay consistency · active
+
+- [x] Verify one server-owned supply case with revision checks, concurrent pickup, handoff, drop, timed recovery and restart persistence. The [two-client harness](harness/playtest.mjs) passed 50 private-invite checks and 54 browser checks with optional local geometry. This case is separate from the stock inventory.
 
 - [ ] Implement server-owned inventory, equipment, containers, pickups, drops and transfers. Race two clients for the same item and test disconnects mid-transfer.
 - [ ] Validate weapon use, ammunition, damage, hazards, healing, death and corpse state on the server. Test simultaneous hits and latency compensation.
 - [ ] Synchronize world interactions, dialogue and baseline progression. Test conflicts and resynchronization after a client reload.
 
-## 5. Persistence, operations and mod contracts · planned
+## 5. Persistence, operations and mod contracts · active
+
+- [x] Add consistent SQLite backup and guarded restore, opt-in local metrics and audit logging, and live access revocation.
+- [x] Register versioned module contracts, explicit query and command metadata, dependency ordering and transactional migrations. [Neutral contract tests](test/module-contracts.test.mjs) run without enabling the server-specific prototypes.
 
 - [ ] Persist characters and world snapshots with schema migrations, crash recovery and backups. Restore a populated server and verify ownership and entity counts.
 - [ ] Provide administration, permissions, bans, audit logs, health metrics and graceful restarts. Test abusive traffic and resource limits.
-- [ ] Version the extension API, events, configuration and content manifest. Validate dependencies and migrations with neutral test fixtures and keep the default install free of gameplay modules.
+- [ ] Version lifecycle events and configuration. Check upgrades with external modules before resuming server-specific gameplay development.
 
 ## 6. Scale and release · planned
 
 - [ ] Measure CPU, memory, bandwidth, tick latency and client frame time across spread-out and crowded populations with real world simulation enabled. Establish an initial supported population from measured budgets.
-- [ ] Automate multi-hour soak tests, mixed real and synthetic clients, map churn, network degradation and recovery from server failure. Record builds, configuration and results for repeatability.
+- [x] Add a [bounded soak harness](docs/soak.md) for simulated movement, churn, stalled readers, mixed replication and telemetry.
+- [ ] Run multi-hour soaks with mixed real and synthetic clients, map churn, network degradation and recovery from server failure. Record builds, configuration and results for repeatability.
 - [ ] Publish repeatable client and dedicated-server builds, compatibility matrix, installation, upgrade, rollback and operator guides. Validate a clean install and a persistent upgrade with no optional modules.
 
 Only after these gates pass should server-specific gameplay development resume. Keep those extensions independently selectable and releasable.

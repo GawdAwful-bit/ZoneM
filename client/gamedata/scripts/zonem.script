@@ -3,11 +3,14 @@ peers = {}
 last_command_id = 0
 local sequence, last_tick, last_hud = 0, nil, nil
 local registered, hud_active = false, false
-local origin
-local verbs = {idle=true, probe=true, screenshot=true, quit=true, step=true, walk=true, restore=true, alpha=true, bravo=true, turn=true}
+local origin,case,case_error,last_minute,sky_error
+local input_id=0
+local test_crouch=false
+local verbs = {idle=true, probe=true, screenshot=true, quit=true, step=true, walk=true, restore=true, alpha=true, bravo=true, turn=true, usecase=true, givecase=true,crouch=true,stand=true,lookdown=true}
 local rendering, last_frame, refreshed, render_error
 local function reset()
     if rendering then pcall(zonem_render.clear) end
+    case,case_error,last_minute,sky_error=nil,nil,nil,nil
     peers, last_frame, refreshed, origin, last_tick = {}, nil, nil, nil, nil
 end
 
@@ -52,6 +55,8 @@ local function parse_world(data)
     local result, seen = {}, {}
     for i = 2, #lines - 1 do
         local peer, xs, ys, zs, heading, label
+        local flags=tonumber(lines[i]:match(' @([0-7])$')) or 0
+        lines[i]=lines[i]:gsub(' @[0-7]$','')
         if frame then
             peer, xs, ys, zs, heading, label = lines[i]:match('^([%w_%-%.]+) (%S+) (%S+) (%S+) (%S+) ([%w_%-]+)$')
             if label and #label>24 then return nil end
@@ -64,9 +69,16 @@ local function parse_world(data)
         local x, y, z = number(xs), number(ys), number(zs)
         if not peer or #peer > 64 or seen[peer] or not x or not y or not z or #result >= 256 then return nil end
         seen[peer] = true
-        result[#result + 1] = { id = peer, label = label, x = x, y = y, z = z, yaw = yaw }
+        result[#result + 1] = { id = peer, label = label, flags=flags, x = x, y = y, z = z, yaw = yaw }
     end
     return { id = id, verb = verb, peers = result, frame = frame, target=target }
+end
+
+local function equipment()
+    local item=db.actor:active_item()
+    return ((test_crouch or IsMoveState('mcCrouch')) and 1 or 0)
+        + (db.actor:item_in_slot(7) and 2 or 0)
+        + (item and IsWeapon(item) and not IsMelee(item) and 4 or 0)
 end
 
 local function write_actor(lvl, pos, command_id, count)
@@ -76,13 +88,95 @@ local function write_actor(lvl, pos, command_id, count)
     local version, extra = 'ZM1', ''
     if rendering then
         local yaw = (device().cam_dir:getH() + math.pi) % (2*math.pi) - math.pi
-        version, extra = 'ZM2', string.format(' %.6f', yaw)
+        local success,flags=pcall(equipment)
+        version, extra = 'ZM2', string.format(' %.6f %d', yaw,success and flags or 0)
     end
     local ok = f:write(string.format('%s %d %s %.6f %.6f %.6f %d %d%s\n', version, next_sequence, lvl, pos.x, pos.y, pos.z, command_id, count, extra))
     local closed = f:close()
     if not ok or not closed then return false end
     sequence = next_sequence
     return true
+end
+
+local function closest(pos)
+    local nearest,distance
+    for _,peer in ipairs(peers) do
+        local d=math.sqrt((peer.x-pos.x)^2+(peer.y-pos.y)^2+(peer.z-pos.z)^2)
+        if not distance or d<distance then nearest,distance=peer,d end
+    end
+    return nearest,distance
+end
+
+local function interact(key)
+    if not case or not db or not db.actor or not refreshed or time_global()-refreshed>2500 then return end
+    local action,target
+    if key==36 then -- J
+        action=case.state=='mine' and 'drop' or 'take'
+    elseif key==37 then -- K
+        action='give'
+        target=closest(db.actor:position())
+    else return end
+    local f=io.open(path('action.txt'),'wb')
+    if not f then return end
+    input_id=input_id+1
+    f:write(string.format('%d %d %s %s\n',input_id,case.rev,action,target and target.id or '-'))
+    f:close()
+end
+
+local presets={w_clear1=true,w_clear2=true,w_partly1=true,w_cloudy1=true}
+local function sync_sky(minute,weather)
+    if not minute or minute<0 or minute>=1440 or not presets[weather] or minute==last_minute then return end
+    if level.is_wfx_playing() then return end
+    local delta=(minute-level.get_time_hours()*60-level.get_time_minutes())%1440
+    -- The engine can only advance time. Never skip a whole day for a small lead.
+    if delta>1 and delta<1430 and (not last_minute or delta<60) then
+        level.change_game_time(0,math.floor(delta/60),delta%60)
+    end
+    if level.get_weather()~=weather then level.set_weather(weather,true) end
+    last_minute=minute
+end
+
+local function update_case(lvl)
+    local data = lvl=='l01_escape' and refreshed and read_file('supply.txt',192)
+    local c
+    if data then
+        local rev,state,x,y,z,feedback,minute,weather=data:match('^(%d+) (%a+) (%S+) (%S+) (%S+) ([A-Z_]+) (%-?%d+) ([a-z0-9_]+)\n$')
+        if rev and number(x) and number(y) and number(z) then
+            local success,err=pcall(sync_sky,tonumber(minute),weather)
+            if not success then sky_error=tostring(err) end
+            c={rev=tonumber(rev),state=state,x=number(x),y=number(y),z=number(z),feedback=feedback}
+        end
+    end
+    case=c
+    if case_error then return end
+    local ok,visible=pcall(zonem_render.supply,case)
+    if not ok then case_error=tostring(visible) end
+    if read_file('test.flag',1024)~=nil then
+        local sky=io.open(path('sky.txt'),'wb')
+        if sky then
+            if sky_error then sky:write('ERR '..sky_error)
+            else sky:write(string.format('%d %s',level.get_time_hours()*60+level.get_time_minutes(),tostring(level.get_weather()))) end
+            sky:close()
+        end
+        local f=io.open(path('case-render.txt'),'wb')
+        if f then
+            if case_error then f:write('ERR '..case_error)
+            elseif case then f:write(string.format('%d %s %d',case.rev,case.state,visible and 1 or 0)) end
+            f:close()
+        end
+    end
+end
+
+local hints={TAKEN='Case collected',GIVEN='Case handed over',DROPPED='Case dropped',
+    STALE_ITEM='Case changed hands',TOO_FAR='Move closer',NOT_OWNER='You need the case',OCCUPIED='Case taken'}
+local function case_hint(pos)
+    if not case then return '' end
+    if hints[case.feedback] then return '  |  '..hints[case.feedback] end
+    if case.state=='mine' then return '  |  Case: J drop / K hand over' end
+    if case.state=='held' then return '  |  Case carried' end
+    local d=math.sqrt((pos.x-case.x)^2+(pos.y-case.y)^2+(pos.z-case.z)^2)
+    if d<=2.5 then return '  |  J take case' end
+    return string.format('  |  Case %.0f m',d)
 end
 
 -- Anomaly builds differ in HUD bindings and custom-static definitions. Keep this
@@ -100,18 +194,14 @@ local function show_nearest(pos, now)
             if hud_active then ui:RemoveCustomStatic('cs_debug'); hud_active = false end
             return
         end
-        local nearest, distance
-        for _, peer in ipairs(peers) do
-            local dx, dy, dz = peer.x - pos.x, peer.y - pos.y, peer.z - pos.z
-            local d = math.sqrt(dx * dx + dy * dy + dz * dz)
-            if not distance or d < distance then nearest, distance = peer, d end
-        end
+        local nearest, distance=closest(pos)
         if not hud_active and ui:GetCustomStatic('cs_debug') then return end
         ui:AddCustomStatic('cs_debug', true)
         local static = ui:GetCustomStatic('cs_debug')
         if static then
             local text = nearest and string.format('ZoneM: %s (%.0f m)', nearest.label or nearest.id, distance) or ('ZoneM: '..message)
-            static:wnd():TextControl():SetText(text)
+            if nearest and nearest.flags>=4 then text=text..' [armed]' end
+            static:wnd():TextControl():SetText(text..case_hint(pos))
             hud_active = true
         end
     end)
@@ -147,6 +237,7 @@ local function update()
         peers, refreshed = {}, nil
     end
     if rendering then
+        update_case(lvl)
         if not render_error then
             local ok, err = pcall(zonem_render.accept, peers, now)
             if not ok then render_error = tostring(err) end
@@ -168,7 +259,7 @@ local function update()
             if command == 'place' and lvl=='l01_escape' then
                 local p=world.target
                 db.actor:set_actor_position(vector():set(p.x,p.y,p.z), false, false)
-                db.actor:set_actor_direction(-p.yaw, 0.22)
+                db.actor:set_actor_direction(-p.yaw, 0.34)
             elseif command == 'alpha' then
                 db.actor:set_actor_position(vector():set(pos.x + 0.85, pos.y, pos.z), false, false)
                 db.actor:set_actor_direction(-vector():set(-1,0,0):getH(), 0.22)
@@ -189,6 +280,11 @@ local function update()
                 local target = vector():set(origin.x, origin.y, origin.z)
                 if rendering then db.actor:set_actor_position(target, true, false) else db.actor:set_actor_position(target) end
                 origin = nil
+            elseif command == 'crouch' then test_crouch=true
+            elseif command == 'stand' then test_crouch=false
+            elseif command == 'lookdown' then db.actor:set_actor_direction(-device().cam_dir:getH(),0.88)
+            elseif command == 'usecase' then interact(36)
+            elseif command == 'givecase' then interact(37)
             elseif command == 'screenshot' then
                 get_console():execute('screenshot 1')
             elseif command == 'quit' then
@@ -203,6 +299,7 @@ function on_game_start()
     if not registered then
         rendering = level and type(level.add_attachment) == 'function'
         if rendering then RegisterScriptCallback('actor_on_net_destroy', reset) end
+        if rendering then RegisterScriptCallback('on_key_press',interact) end
         RegisterScriptCallback('actor_on_update', update)
         registered = true
     end

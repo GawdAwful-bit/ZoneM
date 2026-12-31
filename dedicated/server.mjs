@@ -1,4 +1,16 @@
-import { readFileSync, mkdirSync, appendFileSync, existsSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,6 +19,65 @@ import { startServer } from '../src/server.mjs';
 import officialDirectory from '../master/official.json' with { type: 'json' };
 
 const defaultDescriptor = 'ZoneM-directory.json';
+const banReloadMs = 1000;
+const healthIntervalMs = 5000;
+const healthFormat = 'ZoneM server health';
+const healthCounters = [
+  'online',
+  'peakPlayers',
+  'tick',
+  'moves',
+  'rejected',
+  'snapshots',
+  'skipped',
+  'bytes',
+  'maxTickMs',
+  'overruns',
+];
+
+function writeHealth(path, report) {
+  const previous = lstatSync(path, { throwIfNoEntry: false });
+  if (previous) {
+    if (!previous.isFile() || previous.size > 8192) throw Error('Unexpected health file');
+    const existing = JSON.parse(readFileSync(path, 'utf8'));
+    if (existing?.format !== healthFormat) throw Error('Unexpected health file contents');
+  }
+  const temp = `${path}.${randomBytes(8).toString('hex')}.tmp`;
+  const file = openSync(temp, 'wx', 0o600);
+  try {
+    try {
+      writeFileSync(file, JSON.stringify(report, null, 2) + '\n');
+    } finally {
+      closeSync(file);
+    }
+    renameSync(temp, path);
+  } catch (error) {
+    try {
+      unlinkSync(temp);
+    } catch {
+      // Preserve the original report error if cleanup also fails.
+    }
+    throw error;
+  }
+}
+
+async function readBans(path) {
+  let text;
+  try {
+    text = await readFile(path, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  const ids = new Set();
+  for (const [index, line] of text.split(/\r?\n/).entries()) {
+    const id = line.trim();
+    if (!id || id.startsWith('#')) continue;
+    if (!/^[A-Za-z0-9_-]{1,40}$/.test(id)) throw Error(`Invalid player ID in ban file on line ${index + 1}`);
+    ids.add(id);
+  }
+  return ids;
+}
 
 export function loadConfig(directory) {
   const defaults = {
@@ -14,9 +85,16 @@ export function loadConfig(directory) {
     host: '127.0.0.1',
     port: '25370',
     maxPlayers: '256',
+    tickRate: '20',
+    visibilityRadius: '150',
+    maxVisible: '47',
+    persistCharacters: 'true',
+    operatorReports: 'false',
     enabledModules: '',
     accounts: 'accounts.json',
+    bannedFile: 'bans.txt',
     database: 'data/world.sqlite',
+    geometryDir: '',
     log: 'logs/server.log',
     tlsCert: '',
     tlsKey: '',
@@ -44,6 +122,9 @@ export function loadConfig(directory) {
   for (const [key, min, max] of [
     ['port', 1, 65535],
     ['maxPlayers', 1, 10000],
+    ['tickRate', 10, 30],
+    ['visibilityRadius', 20, 500],
+    ['maxVisible', 1, 47],
   ]) {
     if (!/^\d+$/.test(config[key]) || Number(config[key]) < min || Number(config[key]) > max)
       throw Error(`${key} must be between ${min} and ${max}`);
@@ -58,7 +139,7 @@ export function loadConfig(directory) {
   if (!!config.tlsCert !== !!config.tlsKey) throw Error('Set both tlsCert and tlsKey, or leave both empty');
   if (!config.tlsCert && !['127.0.0.1', '::1'].includes(config.host))
     throw Error('A non-loopback host requires tlsCert and tlsKey');
-  for (const key of ['public', 'allowProfiles']) {
+  for (const key of ['public', 'allowProfiles', 'persistCharacters', 'operatorReports']) {
     if (!['true', 'false'].includes(config[key])) throw Error(key + ' must be true or false');
     config[key] = config[key] === 'true';
   }
@@ -77,7 +158,9 @@ export function loadConfig(directory) {
     ...config,
     enabled,
     accounts: path(config.accounts),
+    bannedFile: config.bannedFile && path(config.bannedFile),
     database: path(config.database),
+    geometryDir: config.geometryDir && path(config.geometryDir),
     log: path(config.log),
     directory: path(config.directory || defaultDescriptor),
     passwordFile: config.passwordFile && path(config.passwordFile),
@@ -88,6 +171,7 @@ export function loadConfig(directory) {
 
 export async function run(directory) {
   const config = loadConfig(directory);
+  const banned = (config.bannedFile ? await readBans(config.bannedFile) : null) ?? new Set();
   if (!existsSync(config.accounts)) {
     if (!['127.0.0.1', '::1'].includes(config.host))
       throw Error('Create accounts.json before starting a non-loopback server');
@@ -145,7 +229,22 @@ export async function run(directory) {
     appendFileSync(config.log, line + '\n');
     console.log(line);
   };
+  let saveErrors = 0;
+  const onAudit = ({ type, id }) => {
+    if (!['join', 'leave', 'ban', 'save-error'].includes(type)) return;
+    if (type === 'save-error') saveErrors++;
+    const player = typeof id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(id) ? ` id=${id}` : '';
+    try {
+      log(`Audit ${type}${player}`);
+    } catch {
+      console.warn(`Audit ${type}${player} (could not write server log)`);
+    }
+  };
+  const geometry = config.geometryDir
+    ? await (await import('../src/geometry.mjs')).loadGeometry(config.geometryDir)
+    : undefined;
   const server = await startServer({
+    geometry,
     playtest: true,
     profiles: config.allowProfiles,
     metadata,
@@ -154,6 +253,12 @@ export async function run(directory) {
     host: config.host,
     port: config.port,
     maxPlayers: config.maxPlayers,
+    tickRate: config.tickRate,
+    visibilityRadius: config.visibilityRadius,
+    maxVisible: config.maxVisible,
+    persistCharacters: config.persistCharacters,
+    banned,
+    onAudit: config.operatorReports ? onAudit : undefined,
     enabled: config.enabled,
     dbPath: config.database,
     accounts,
@@ -161,10 +266,70 @@ export async function run(directory) {
   });
   log(`${config.name} listening on ${config.host}:${server.port}`);
   let stopping = false,
+    banTimer,
+    healthTimer,
     timer,
     heartbeat,
     listing,
     failed = null;
+  const healthPath = resolve(directory, 'health.json');
+  const started = performance.now();
+  let healthWriteFailed = false;
+  function reportHealth(status) {
+    const stats = server.stats();
+    const counters = Object.fromEntries(
+      healthCounters.filter((key) => Number.isFinite(stats[key])).map((key) => [key, stats[key]]),
+    );
+    const updatedAt = new Date().toISOString();
+    const report = {
+      format: healthFormat,
+      version: 1,
+      updatedAt,
+      status,
+      uptimeSeconds: Math.floor((performance.now() - started) / 1000),
+      maxPlayers: config.maxPlayers,
+      tickRate: config.tickRate,
+      saveErrors,
+      ...counters,
+    };
+    console.log(
+      `${updatedAt} Health ${status} players=${stats.online}/${config.maxPlayers} ` +
+        `tick=${stats.tick} overruns=${stats.overruns} saveErrors=${saveErrors}`,
+    );
+    try {
+      writeHealth(healthPath, report);
+      healthWriteFailed = false;
+    } catch {
+      if (!healthWriteFailed)
+        console.warn('Could not update health.json. Check the file and server folder permissions.');
+      healthWriteFailed = true;
+    }
+  }
+  if (config.operatorReports) {
+    reportHealth('running');
+    healthTimer = setInterval(() => reportHealth('running'), healthIntervalMs);
+  }
+  if (config.bannedFile) {
+    let lastError;
+    async function reloadBans() {
+      try {
+        const next = await readBans(config.bannedFile);
+        if (stopping) return;
+        if (next) {
+          banned.clear();
+          for (const id of next) banned.add(id);
+        }
+        lastError = undefined;
+      } catch (error) {
+        if (stopping) return;
+        const message = error.code ?? error.message;
+        if (message !== lastError) log(`Could not reload ban file (${message}). Keeping current bans.`);
+        lastError = message;
+      }
+      banTimer = setTimeout(reloadBans, banReloadMs);
+    }
+    banTimer = setTimeout(reloadBans, banReloadMs);
+  }
   if (master) {
     listing = {
       ...metadata,
@@ -201,8 +366,16 @@ export async function run(directory) {
   async function stop() {
     if (stopping) return;
     stopping = true;
+    clearTimeout(banTimer);
+    clearInterval(healthTimer);
     clearInterval(timer);
-    await server.close();
+    let closeFailed = false;
+    try {
+      await server.close();
+    } catch {
+      closeFailed = true;
+    }
+    if (config.operatorReports) reportHealth('stopped');
     if (master) {
       await heartbeat;
       try {
@@ -211,12 +384,18 @@ export async function run(directory) {
         log('Directory unavailable. Listing will expire.');
       }
     }
-    process.off('SIGINT', stop);
-    process.off('SIGTERM', stop);
-    log('Server stopped');
+    process.off('SIGINT', stopOnSignal);
+    process.off('SIGTERM', stopOnSignal);
+    log(closeFailed ? 'Server stopped with a shutdown error' : 'Server stopped');
+    if (closeFailed) throw Error('Could not finish server shutdown.');
   }
-  process.once('SIGINT', stop);
-  process.once('SIGTERM', stop);
+  function stopOnSignal() {
+    stop().catch(() => {
+      process.exitCode = 1;
+    });
+  }
+  process.once('SIGINT', stopOnSignal);
+  process.once('SIGTERM', stopOnSignal);
   return { server, stop };
 }
 

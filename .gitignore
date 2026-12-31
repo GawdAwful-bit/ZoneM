@@ -29,6 +29,13 @@ dedicated/invites/
 dedicated/data/
 dedicated/logs/
 dedicated/password.txt
+dedicated/health.json
+dedicated/bans.txt
+dedicated/backups/
+*.zonem-profile
+*.cform
+level.ai
+.zonem-content-cache.json
 master/master-data/
 .wrangler/
 ZoneM-directory.json

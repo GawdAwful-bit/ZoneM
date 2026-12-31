@@ -38,6 +38,10 @@ public partial class MainWindow : Window
 {
     static readonly string Root = AppContext.BaseDirectory;
     const string OfficialDownload = "https://www.moddb.com/mods/stalker-anomaly/downloads/stalker-anomaly-153";
+    const string ProfileBackupExtension = ".zonem-profile";
+    const string ProfileBackupFilter = "ZoneM profile backups (*.zonem-profile)|*.zonem-profile";
+    const int ProfilePasswordMinLength = 10;
+    const int ProfilePasswordMaxLength = 128;
     static readonly UTF8Encoding Utf8 = new(false);
     static readonly Regex NamePattern = new(@"\A[A-Za-z0-9_-]{2,24}\z");
     static readonly Regex AddressPattern = new(@"\A(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9.-]+):([0-9]{1,5})\z");
@@ -130,9 +134,12 @@ public partial class MainWindow : Window
         Tabs.IsEnabled = Search.IsEnabled = JoinableOnly.IsEnabled = ready;
         RefreshButton.IsEnabled = ImportButton.IsEnabled = Manual.IsEnabled = ready;
         PlayerName.IsEnabled = DirectAddress.IsEnabled = ready;
+        ExportProfileButton.IsEnabled = RestoreProfileButton.IsEnabled = ready;
         SaveName.IsEnabled = ready && PlayerName.Text != savedName;
         DirectButton.IsEnabled = ready && !string.IsNullOrWhiteSpace(DirectAddress.Text);
         JoinButton.IsEnabled = ready && currentList && installed && selection is { joinable: true };
+        CordonCaseTip.Visibility = JoinButton.IsEnabled && string.Equals(selection?.map, "Cordon", StringComparison.OrdinalIgnoreCase)
+            ? Visibility.Visible : Visibility.Collapsed;
         FavoriteButton.IsEnabled = ready && currentList && selection is not null;
         FavoriteButton.Content = selection?.favorite == true ? "Remove from favorites" : "Add to favorites";
         RemoveButton.Visibility = tab == "private" ? Visibility.Visible : Visibility.Collapsed;
@@ -151,7 +158,7 @@ public partial class MainWindow : Window
             .All(file => File.Exists(Path.Combine(Root, "Game", file)));
 
         var versionPath = Path.Combine(Root, "payload", "version.txt");
-        var version = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.3.0";
+        var version = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.4.0";
         try
         {
             if (File.Exists(versionPath))
@@ -250,11 +257,17 @@ public partial class MainWindow : Window
 
         await child.WaitForExitAsync();
         var result = await output;
-        var error = (await errors).Trim();
+        var error = await errors;
+        if (!progress)
+        {
+            result = RedactPassword(result, password);
+            error = RedactPassword(error, password);
+        }
+        error = error.Trim();
         if (child.ExitCode != 0)
             throw new CommandFailed(error.Length == 0 ? "Operation failed. Try again." : error);
         if (inputFailed)
-            throw new CommandFailed("Couldn’t send the server password to the launcher service.");
+            throw new CommandFailed("Couldn’t send the password to the launcher service.");
         return result.Trim();
     }
 
@@ -264,11 +277,14 @@ public partial class MainWindow : Window
         while (await stream.ReadLineAsync() is string line)
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
-            last = password is null ? line : line.Replace(password, "[redacted]", StringComparison.Ordinal);
+            last = RedactPassword(line, password);
             SetStatus(last);
         }
         return last;
     }
+
+    static string RedactPassword(string text, string? password) =>
+        string.IsNullOrEmpty(password) ? text : text.Replace(password, "[redacted]", StringComparison.Ordinal);
 
     async Task Refresh(string? completed = null)
     {
@@ -400,6 +416,64 @@ public partial class MainWindow : Window
         Controls();
     }
 
+    async void ExportProfile(object sender, RoutedEventArgs e) => await Guard(async () =>
+    {
+        var picker = new SaveFileDialog
+        {
+            Title = "Save encrypted profile backup",
+            Filter = ProfileBackupFilter,
+            DefaultExt = ProfileBackupExtension,
+            FileName = "ZoneM.zonem-profile",
+            AddExtension = true,
+            OverwritePrompt = false
+        };
+        picker.FileOk += (_, args) =>
+        {
+            var error = File.Exists(picker.FileName) || Directory.Exists(picker.FileName)
+                ? "That name is already in use. Choose a different filename."
+                : !string.Equals(Path.GetExtension(picker.FileName), ProfileBackupExtension, StringComparison.OrdinalIgnoreCase)
+                    ? "Use the .zonem-profile extension for your profile backup."
+                    : null;
+            if (error is null) return;
+            args.Cancel = true;
+            MessageBox.Show(this, error, "Back up profile", MessageBoxButton.OK, MessageBoxImage.Information);
+        };
+        if (picker.ShowDialog(this) != true) return;
+
+        var password = AskPassword("Back up profile",
+            "Choose a password of 10–128 characters. You’ll need it to restore the saved player identity.",
+            "Back up", ProfilePasswordMinLength, ProfilePasswordMaxLength, repeatPassword: true);
+        if (password is null) return;
+        if (File.Exists(picker.FileName) || Directory.Exists(picker.FileName))
+            throw new IOException("That name is already in use. Choose a different filename.");
+
+        SetStatus("Creating encrypted profile backup…");
+        await Run("controller.mjs", ["export-profile", picker.FileName], password: password);
+        SetStatus($"Profile backup saved to {picker.FileName}");
+    });
+
+    async void RestoreProfile(object sender, RoutedEventArgs e) => await Guard(async () =>
+    {
+        var picker = new OpenFileDialog { Title = "Open encrypted profile backup", Filter = ProfileBackupFilter };
+        if (picker.ShowDialog(this) != true) return;
+        if (!string.Equals(Path.GetExtension(picker.FileName), ProfileBackupExtension, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Choose a .zonem-profile backup file.");
+
+        var choice = MessageBox.Show(this,
+            $"Replace your active player identity and name with the profile in {Path.GetFileName(picker.FileName)}? Your current key will be backed up automatically.",
+            "Restore profile?", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+        if (choice != MessageBoxResult.Yes) return;
+
+        var password = AskPassword("Restore profile", "Enter the password you used to create this backup.",
+            "Restore", ProfilePasswordMinLength, ProfilePasswordMaxLength);
+        if (password is null) return;
+
+        SetStatus("Restoring player profile…");
+        await Run("controller.mjs", ["restore-profile", picker.FileName], password: password);
+        ApplyIdentity("", replaceDraft: true);
+        await Refresh("Profile restored. Your previous key was backed up.");
+    });
+
     async void ToggleFavorite(object sender, RoutedEventArgs e) => await Guard(async () =>
     {
         if (!currentList || Servers.SelectedItem is not Server server) return;
@@ -485,7 +559,7 @@ public partial class MainWindow : Window
         string? password = null;
         if (server.password)
         {
-            password = AskPassword(server.name);
+            password = AskPassword("Server password", server.name, "Join");
             if (password is null)
             {
                 SetStatus("Join canceled.");
@@ -505,21 +579,34 @@ public partial class MainWindow : Window
         }
     }
 
-    string? AskPassword(string server)
+    string? AskPassword(string title, string message, string action, int minimumLength = 1,
+        int maximumLength = int.MaxValue, bool repeatPassword = false)
     {
         var panel = new StackPanel { Margin = new Thickness(18) };
         panel.Children.Add(new TextBlock
         {
-            Text = server, TextWrapping = TextWrapping.Wrap, MaxHeight = 50,
+            Text = message, TextWrapping = TextWrapping.Wrap, MaxHeight = 64,
             Margin = new Thickness(0, 0, 0, 10), FontWeight = FontWeights.SemiBold
         });
-        var box = new PasswordBox
+
+        PasswordBox AddPasswordBox(string label)
         {
-            Padding = new Thickness(8), Background = Background, Foreground = Foreground,
-            BorderBrush = (Brush)FindResource("Line"), CaretBrush = (Brush)FindResource("Gold")
-        };
-        System.Windows.Automation.AutomationProperties.SetName(box, "Server password");
-        panel.Children.Add(box);
+            panel.Children.Add(new TextBlock { Text = label, Margin = new Thickness(0, 4, 0, 3) });
+            var field = new PasswordBox
+            {
+                Padding = new Thickness(8), Background = Background, Foreground = Foreground,
+                BorderBrush = (Brush)FindResource("Line"), CaretBrush = (Brush)FindResource("Gold")
+            };
+            System.Windows.Automation.AutomationProperties.SetName(field, label);
+            panel.Children.Add(field);
+            return field;
+        }
+
+        var box = AddPasswordBox("Password");
+        var repeated = repeatPassword ? AddPasswordBox("Confirm password") : null;
+        var feedback = new TextBlock { Foreground = (Brush)FindResource("Gold"), TextWrapping = TextWrapping.Wrap };
+        panel.Children.Add(feedback);
+
         var buttons = new StackPanel
         {
             Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
@@ -531,30 +618,46 @@ public partial class MainWindow : Window
             Content = "Cancel", IsCancel = true, Margin = new Thickness(0, 0, 8, 0),
             Style = (Style)FindResource(typeof(Button))
         };
-        var confirm = new Button { Content = "Join", IsDefault = true, IsEnabled = false, Style = (Style)FindResource("Primary") };
+        var confirm = new Button { Content = action, IsDefault = true, IsEnabled = false, Style = (Style)FindResource("Primary") };
         buttons.Children.Add(cancel);
         buttons.Children.Add(confirm);
 
         var dialog = new Window
         {
-            Owner = this, Title = "Server password", Content = panel, Width = 390,
+            Owner = this, Title = title, Content = panel, Width = 390,
             SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, WindowStyle = WindowStyle.ToolWindow,
             Background = (Brush)FindResource("Panel"), Foreground = Foreground, FontFamily = FontFamily, FontSize = FontSize
         };
-        box.PasswordChanged += (_, _) =>
+        void CheckPassword(object sender, RoutedEventArgs e)
         {
             using var secret = box.SecurePassword;
-            confirm.IsEnabled = secret.Length > 0;
-        };
+            using var confirmation = repeated?.SecurePassword;
+            var lengthValid = secret.Length >= minimumLength && secret.Length <= maximumLength;
+            confirm.IsEnabled = lengthValid && (confirmation is null || confirmation.Length > 0);
+            feedback.Text = secret.Length == 0 || lengthValid ? "" : $"Use {minimumLength}–{maximumLength} characters.";
+            feedback.Visibility = feedback.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        feedback.Visibility = Visibility.Collapsed;
+        box.PasswordChanged += CheckPassword;
+        if (repeated is not null) repeated.PasswordChanged += CheckPassword;
         string? password = null;
         confirm.Click += (_, _) =>
         {
             var value = box.Password;
             if (value.IndexOfAny(['\r', '\n']) >= 0)
             {
-                box.Clear();
+                feedback.Text = "Enter the password on one line.";
+                feedback.Visibility = Visibility.Visible;
                 box.Focus();
+                return;
+            }
+            if (repeated is not null && !string.Equals(value, repeated.Password, StringComparison.Ordinal))
+            {
+                feedback.Text = "Passwords don’t match.";
+                feedback.Visibility = Visibility.Visible;
+                repeated.Focus();
                 return;
             }
             password = value;
@@ -563,6 +666,7 @@ public partial class MainWindow : Window
         dialog.Loaded += (_, _) => box.Focus();
         var accepted = dialog.ShowDialog() == true;
         box.Clear();
+        repeated?.Clear();
         return accepted ? password : null;
     }
 
