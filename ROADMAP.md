@@ -22,7 +22,7 @@ Update this file in the same change as each milestone. Link the test or report t
 
 ## 1B. Installation and server browser · playtest
 
-The [two-player Cordon playtest](docs/playtest.md) now uses Anomaly’s normal Cordon population. Focus on shared NPCs, damage and ordinary inventory before optional gameplay modules. A friend connecting over the internet is still needed to verify external reachability.
+The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable baseline. Development of the [host-owned simulation](docs/simulation.md) runs separately. Focus on shared NPCs, damage and ordinary inventory before optional gameplay modules. A friend connecting over the internet is still needed to verify external reachability.
 
 - [x] Build a [Windows dedicated server ZIP](docs/dedicated.md) with a bundled runtime, start script, validated `server.cfg`, account and TLS settings, module list, persistent database, logs and a generated private loopback invite. [Startup tests](test/dedicated.test.mjs)
 - [x] Build a [Windows launcher](docs/launcher.md) with drag and drop for a verified Anomaly 1.5.3 installation or the official full archive. Stage the game, Monolith MT and ZoneM inside its directory. [Installer tests](test/installer.test.mjs)
@@ -59,8 +59,12 @@ The [two-player Cordon playtest](docs/playtest.md) now uses Anomaly’s normal C
 
 - [x] Pin Monolith MT 2026.12.26 and independently load the Cordon graph and static collision files on the server. Keep game data outside source and release archives.
 - [x] Persist a world epoch and send time-of-day and weather targets. Read both values back from the two real games. Local scripted effects can temporarily interrupt synchronization.
-- [x] Share movement and nonlethal health changes for nearby named Cordon NPCs. Read the positions back from both Monolith games. [Observer handoff tests](test/native.test.mjs)
-- [ ] Match dynamically populated squads and mutants across games, synchronize their targets, death and loot, and verify ownership transfer in the two-client harness. Keep Anomaly's population rules.
+- [x] Run one host-owned Anomaly process before any player joins. Suppress player-side population and respawn rolls. Verify that two real clients render named and dynamic host NPCs while reporting zero local NPCs and mutants. [Playtest harness](harness/playtest.mjs)
+- [x] Verify a moving host character in two real clients. Compare the same identity against both rendered transforms. Exercise player fire, native death and one-item corpse transfers for ordinary stalkers, dogs and cats. [Local results](docs/simulation.md#verified-locally-on-windows)
+- [x] Verify the [packaged server](harness/worker.mjs) starts, advances and stops a stock Anomaly simulation with zero players.
+- [ ] Make individual players visible to the host AI. Verify independent targeting, return fire, mutant attacks and damage received by the correct player. Preserve Anomaly's loot menu, tool requirements and item metadata.
+- [ ] Check all creature families, late joins, stale data, simultaneous looting, missing visuals, distant squads and recovery after a host restart. [Simulation limits](docs/simulation.md#current-limits)
+- [ ] Move the host simulation into a renderer-free runtime and support additional levels. The current host still runs a separate DX11 process.
 - [ ] Assign stable IDs and authoritative lifetimes to objects, NPCs, mutants, anomalies and interactables. Synchronize level transitions and verify extended clock drift, emissions and sleeping.
 - [ ] Partition active and offline simulation. Verify a world advances with zero clients, then reconcile late joins, cross-level migration and AI ownership without duplication.
 

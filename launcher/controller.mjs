@@ -336,12 +336,14 @@ export async function play(
     if (existsSync(old)) unlinkSync(old);
   }
   signal?.throwIfAborted();
+  const marker = join(dir, 'replica.txt');
   const boot = prepareGame(game);
   let bridge, child, failure;
   const cancel = () => {
     if (child && child.exitCode === null) child.kill();
   };
   try {
+    writeFileSync(marker, 'client');
     bridge = startBridge(dir, config, {
       onEvent(msg) {
         if (msg.type === 'welcome') {
@@ -376,7 +378,7 @@ export async function play(
     try {
       bridge?.stop();
     } finally {
-      boot.restore();
+      try { if (existsSync(marker)) unlinkSync(marker); } finally { boot.restore(); }
     }
   }
 }

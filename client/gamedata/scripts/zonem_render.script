@@ -1,4 +1,4 @@
--- World-space Monolith attachments. No ALife objects or network-supplied asset paths.
+-- World-space Monolith attachments. No ALife objects.
 local model = "actors\\stalker_neutral\\stalker_neutral_1"
 -- Stock cycles referenced by stalker_neutral_1.ogf.
 local function model_for(p)
@@ -17,10 +17,6 @@ local function no_contact() return false end
 local function drop(id)
     if level.get_attachment(key(id)) then level.remove_attachment(key(id)) end
     tracks[id] = nil
-end
-
-function clear()
-    for id in pairs(tracks) do drop(id) end
 end
 
 local function create(p)
@@ -115,6 +111,261 @@ function accept(peers, now)
     end
 end
 
+local population, validated_models = {}, {}
+local population_ms = 200
+local population_idle_ms = 350
+local mutant_cycles = {idle="stand_idle_0", walk="stand_walk_fwd_0", run="stand_run_0"}
+-- The stock dog, flesh and pseudodog OMFs share these cycles; the
+-- mutant_boar OMF names its run differently. Unmapped species keep their
+-- model's default pose.
+local mutant_family_cycles = {
+    dog=mutant_cycles, flesh=mutant_cycles, pseudodog=mutant_cycles,
+    mutant_boar={idle="stand_idle_0", walk="stand_walk_fwd_0", run="stand_run_fwd_0"}
+}
+
+local function population_key(id) return "zonem_population_" .. id end
+
+local function drop_population(id)
+    local name = population_key(id)
+    if level.get_attachment(name) then level.remove_attachment(name) end
+    population[id] = nil
+end
+
+function clear()
+    for id in pairs(tracks) do drop(id) end
+    for id in pairs(population) do drop_population(id) end
+    validated_models = {}
+end
+
+local function population_number(v, limit)
+    return type(v) == "number" and v == v and math.abs(v) <= limit
+end
+
+-- Only stock character and creature visuals are valid network references.
+-- Group by directory to keep the list small. No network path is passed
+-- to the engine until the local allowlist and the game VFS both agree.
+local stock_visuals={}
+for line in ([[
+actors\barman\ barman
+actors\izgoy\ izgoy
+actors\mnp_npc_remeik\ bandit_mechanic_td bandit_trader_td girl killer_leshiy leshui merc_black merc_meshanik merc_rasvet merc_tihiy merc_trader meschanic_band_klatbiche monolit_jupiter_mechanik provodnik_mops stalker_ki_head_5 trader_band_klatbiche
+actors\neytral\ stalker_neytral_balon_6 stalker_neytral_rukzak_2 stalker_plash_1
+actors\novice\ stalker_plash_1 stalker_plash_2
+actors\stalker_bandit\ stalker_band2a_mask stalker_band_2_mask stalker_band_ha stalker_bandit1a stalker_bandit1a_gas stalker_bandit1a_mask stalker_bandit1b stalker_bandit1b_gas stalker_bandit1b_mask stalker_bandit1c stalker_bandit1c_gas stalker_bandit1c_mask stalker_bandit2a stalker_bandit2a_mask stalker_bandit2a_old stalker_bandit3a stalker_bandit3b stalker_bandit3c stalker_bandit4a stalker_bandit4b stalker_bandit4c stalker_bandit5a stalker_bandit5b stalker_bandit5c stalker_bandit5d stalker_bandit6a stalker_bandit6b stalker_bandit6c stalker_bandit6d stalker_bandit6e stalker_bandit6f stalker_bandit6g stalker_bandit6h stalker_bandit_1 stalker_bandit_1_gas stalker_bandit_1_mask stalker_bandit_2 stalker_bandit_2_mask stalker_bandit_2a stalker_bandit_2a_gp5 stalker_bandit_3 stalker_bandit_3_face_1 stalker_bandit_3_face_2 stalker_bandit_3_face_3 stalker_bandit_3_mask stalker_bandit_4 stalker_bandit_5 stalker_bandit_5_gasmask stalker_bandit_7 stalker_bandit_8 stalker_bandit_a stalker_bandit_mehan stalker_bandit_seva1 stalker_bandit_seva2 stalker_bandit_tr stalker_bandita1 stalker_bandita2 stalker_bandita3 stalker_bondit_zara stalker_merc_10 stalker_soldier_b
+actors\stalker_dolg\ dark_dolg stalker_do_balon_3 stalker_do_balon_5 stalker_do_balon_6 stalker_do_balon_8 stalker_do_komandir stalker_do_mask stalker_do_mask_1 stalker_dolg1a stalker_dolg1b stalker_dolg1c stalker_dolg1d stalker_dolg2a stalker_dolg2a_mas2 stalker_dolg2a_mas3 stalker_dolg2a_mas4 stalker_dolg2a_mask stalker_dolg2a_old stalker_dolg3b stalker_dolg4a stalker_dolg4b stalker_dolg4c stalker_dolg4nosorog stalker_dolg_0 stalker_dolg_1 stalker_dolg_10 stalker_dolg_11 stalker_dolg_2 stalker_dolg_2_backpack_helm_battle stalker_dolg_2_backpack_helm_battle_nogas stalker_dolg_2_backpack_helm_tactic stalker_dolg_2_backpack_helm_tactic_nogas stalker_dolg_2_balloon_helm_battle stalker_dolg_2_balloon_helm_tactic stalker_dolg_2_balloon_on_helm_tactic stalker_dolg_2_face_2 stalker_dolg_2_mas2 stalker_dolg_2_mas4 stalker_dolg_2_mask_nohood stalker_dolg_2_old stalker_dolg_2_proto stalker_dolg_2a_face_medicine stalker_dolg_2a_gp5 stalker_dolg_3 stalker_dolg_3_backpack_helm_battle stalker_dolg_3_backpack_helm_battle_nogas stalker_dolg_3_backpack_helm_tactic stalker_dolg_3_backpack_helm_tactic_nogas stalker_dolg_3_balloon_helm_battle stalker_dolg_3_balloon_helm_tactic stalker_dolg_3_balloon_on_helm_battle stalker_dolg_3_balloon_on_helm_tactic stalker_dolg_3_helm_battle stalker_dolg_3_helm_battle_nogas stalker_dolg_3_helm_tactic stalker_dolg_3_helm_tactic_nogas stalker_dolg_3_psz9d_skat stalker_dolg_4 stalker_dolg_4_proto stalker_dolg_5 stalker_dolg_8 stalker_dolg_9b stalker_dolg_9c stalker_dolg_aztec stalker_dolg_berill stalker_dolg_exoseva stalker_dolg_mehanik stalker_dolg_rookie stalker_dolg_rookie_gasmask stalker_dolg_semi_pro stalker_dolg_skat stalker_dolgexo4a stalker_dolgexo4b stalker_dolgexo4c stalker_dolgexo_4 stalker_dolggas2a stalker_dolggas_2
+actors\stalker_ecologist\ stalker_ecolog stalker_ecolog_blue stalker_ecolog_exo stalker_ecolog_exolight stalker_ecolog_exoseva stalker_ecolog_guard stalker_ecolog_guard1 stalker_ecolog_guard1_gp5 stalker_ecolog_guard1_mas2 stalker_ecolog_guard1_mas3 stalker_ecolog_guard1_mask stalker_ecolog_guard1_merc stalker_ecolog_guard1_old stalker_ecolog_guard1_tactical stalker_ecolog_guard2 stalker_ecolog_guard2_gp5 stalker_ecolog_guard2_mas2 stalker_ecolog_guard2_mas3 stalker_ecolog_guard2_mask stalker_ecolog_guard2_merc stalker_ecolog_guard2_old stalker_ecolog_guard2_tactical stalker_ecolog_guard3 stalker_ecolog_guard3_gp5 stalker_ecolog_guard3_mas2 stalker_ecolog_guard3_mas3 stalker_ecolog_guard3_mask stalker_ecolog_guard3_merc stalker_ecolog_guard3_old stalker_ecolog_guard3_seva stalker_ecolog_military stalker_ecolog_red stalker_ecolog_tookarev stalker_ecolog_white stalker_ecolog_yellow stalker_ecologist_merc0 stalker_ecologist_merc1 stalker_ecologist_merc2 stalker_ecologist_proto
+actors\stalker_freedom\ dark_free stalker_free0a stalker_free_0 stalker_freedom1a stalker_freedom2a stalker_freedom2a_mas2 stalker_freedom2a_mas3 stalker_freedom2a_mas4 stalker_freedom2a_mask stalker_freedom2a_old stalker_freedom2b stalker_freedom2b_mas2 stalker_freedom2b_mas4 stalker_freedom2b_mask stalker_freedom2b_old stalker_freedom3a stalker_freedom4a stalker_freedom4b stalker_freedom4nosorog stalker_freedom5a stalker_freedom5b stalker_freedom_0 stalker_freedom_1 stalker_freedom_10 stalker_freedom_11 stalker_freedom_12 stalker_freedom_13 stalker_freedom_1_backpack_helm_battle stalker_freedom_1_backpack_helm_battle_nogas stalker_freedom_1_backpack_helm_tactic stalker_freedom_1_backpack_helm_tactic_nogas stalker_freedom_1_balloon_helm_battle stalker_freedom_1_helm_battle_nogas stalker_freedom_1_helm_tactic_nogas stalker_freedom_2 stalker_freedom_2_backpack_helm_battle stalker_freedom_2_backpack_helm_battle_nogas stalker_freedom_2_backpack_helm_tactic stalker_freedom_2_backpack_helm_tactic_nogas stalker_freedom_2_balloon_helm_battle stalker_freedom_2_balloon_helm_tactic stalker_freedom_2_balloon_on_helm_battle stalker_freedom_2_balloon_on_helm_tactic stalker_freedom_2_face_2 stalker_freedom_2_mas2 stalker_freedom_2_mas3 stalker_freedom_2_mas4 stalker_freedom_2_old stalker_freedom_2a_gp5 stalker_freedom_3 stalker_freedom_3_face_1 stalker_freedom_3_helm_battle stalker_freedom_3_helm_battle_nogas stalker_freedom_3_helm_tactic stalker_freedom_4 stalker_freedom_4_face_1 stalker_freedom_4_proto stalker_freedom_5 stalker_freedom_6 stalker_freedom_7 stalker_freedom_ashot stalker_freedom_batlsold stalker_freedom_exoseva stalker_freedom_rookie stalker_freedom_semi_pro stalker_sv_balon_1 stalker_sv_leader
+actors\stalker_greh\ stalker_greh_0a_1 stalker_greh_0a_face_07 stalker_greh_0a_face_09 stalker_greh_0b_1 stalker_greh_0c_1 stalker_greh_0d stalker_greh_0d_face_06 stalker_greh_0d_face_08 stalker_greh_0d_face_10 stalker_greh_0e stalker_greh_0e_face_06 stalker_greh_0f stalker_greh_0f_face_07 stalker_greh_0f_face_08 stalker_greh_0f_face_09 stalker_greh_0f_face_10 stalker_greh_0g_1 stalker_greh_0g_2 stalker_greh_0g_3 stalker_greh_0h stalker_greh_0i stalker_greh_0j stalker_greh_1a_face_01 stalker_greh_1a_face_02 stalker_greh_1a_face_03 stalker_greh_1a_face_04 stalker_greh_1a_face_05 stalker_greh_1b_face_06 stalker_greh_1b_face_07 stalker_greh_1b_face_08 stalker_greh_1b_face_09 stalker_greh_1b_face_10 stalker_greh_2a stalker_greh_2a_gp5 stalker_greh_2a_mask stalker_greh_2a_old stalker_greh_2b stalker_greh_2b_gp5 stalker_greh_2b_mask stalker_greh_2b_old stalker_greh_2c stalker_greh_2c_gp5 stalker_greh_2c_mask stalker_greh_2c_old stalker_greh_3a stalker_greh_3a_merc stalker_greh_3b stalker_greh_3b_merc stalker_greh_3c stalker_greh_3c_merc stalker_greh_4 stalker_greh_castigator stalker_greh_leader stalker_greh_prisoner stalker_greh_tech stalker_greh_trader
+actors\stalker_hero\ army_degtyarev_military army_degtyarev_sunrise army_tarasov stalker_hero_1
+actors\stalker_hero_coc\ sviter_3
+actors\stalker_invisible\ stalker_invisible
+actors\stalker_isg\ light_isg stalker_isg_1_helm_battle stalker_isg_1_helm_battle_nogas stalker_isg_1_helm_tactic stalker_isg_1_helm_tactic_nogas stalker_isg_1a_face_1 stalker_isg_1a_face_2 stalker_isg_1a_face_3 stalker_isg_1a_merc stalker_isg_1a_sci stalker_isg_1b_face_1 stalker_isg_1b_face_2 stalker_isg_1b_face_3 stalker_isg_1b_merc stalker_isg_1b_sci stalker_isg_1c_face_1 stalker_isg_1c_face_2 stalker_isg_1c_face_3 stalker_isg_1c_merc stalker_isg_1c_sci stalker_isg_exoskeleton stalker_isg_exoskeleton_2 stalker_isg_leader stalker_isg_merc stalker_isg_military stalker_isg_nosorog stalker_isg_outfit stalker_isg_proto stalker_isg_radiationsuit stalker_isg_radiationsuit_2 stalker_isg_scientific stalker_isg_tech
+actors\stalker_lazarus\ lazarus_dolg lazarus_ecolog lazarus_freedom lazarus_merc lazarus_nebo lazarus_neutral
+actors\stalker_lesnik\ stalker_lesnik_1
+actors\stalker_merc\ stalker_ki_antigas stalker_ki_head_2 stalker_ki_mask stalker_merc2a stalker_merc2b stalker_merc2c stalker_merc4a stalker_merc4nosorog stalker_merc_2 stalker_merc_2_balloon_helm_tactic stalker_merc_2_balloon_on_helm_tactic stalker_merc_2_face_2 stalker_merc_2_helm_battle stalker_merc_2_helm_battle_nogas stalker_merc_2_helm_tactic stalker_merc_2_helm_tactic_nogas stalker_merc_2a_gp5 stalker_merc_4 stalker_merc_4_skat stalker_merc_6 stalker_merc_aztec stalker_merc_berill_antigaz stalker_merc_berill_specnaz stalker_merc_exo_proto stalker_merc_exoseva stalker_merc_medic_2 stalker_merc_military stalker_merc_ps5m stalker_merc_sun1 stalker_merc_sun1_merc stalker_merc_sun1_old stalker_mercb2 stalker_mercen2a_mask stalker_mercen2b_mask stalker_mercen2c_mask stalker_mercen_2_mask stalker_mercenary3 stalker_mercenary4 stalker_mercexo4a stalker_mercexo_4
+actors\stalker_monolith\ stalker_mo_head1 stalker_mo_head2 stalker_mo_head_1 stalker_monolith0_gp5 stalker_monolith1 stalker_monolith1_gp5 stalker_monolith1b stalker_monolith2 stalker_monolith2_gp5 stalker_monolith2a_old stalker_monolith2b_old stalker_monolith3a stalker_monolith3b stalker_monolith4a stalker_monolith4b stalker_monolith4nosorog stalker_monolith_1 stalker_monolith_2 stalker_monolith_2_face_1 stalker_monolith_2_face_2 stalker_monolith_2_old stalker_monolith_2a_face_rabbit stalker_monolith_3 stalker_monolith_4 stalker_monolith_4_proto stalker_monolith_6 stalker_monolith_exoseva stalker_monolith_nauchni3 stalker_monolith_preacher stalker_soldier_4_monolith
+actors\stalker_nebo\ stalker_nebo2a stalker_nebo2b stalker_nebo3a stalker_nebo3b stalker_nebo_1 stalker_nebo_1_backpack_helm_battle stalker_nebo_1_backpack_helm_m40 stalker_nebo_1_backpack_helm_respirator stalker_nebo_1_backpack_helm_tactic stalker_nebo_1_backpack_hood stalker_nebo_1_proto stalker_nebo_2 stalker_nebo_2_backpack_helm_battle stalker_nebo_2_backpack_helm_battle_nogas stalker_nebo_2_backpack_helm_tactic stalker_nebo_2_backpack_helm_tactic_nogas stalker_nebo_2_face_2 stalker_nebo_2_face_3 stalker_nebo_2_face_4 stalker_nebo_3 stalker_nebo_3_balloon_helm_battle stalker_nebo_3_balloon_helm_tactic stalker_nebo_3_helm_battle stalker_nebo_3_helm_battle_nogas stalker_nebo_3_helm_tactic stalker_nebo_3_helm_tactic_nogas stalker_nebo_4_backpack_hood stalker_nebo_4_helm_m40 stalker_nebo_4_helm_respirator stalker_nebo_a stalker_nebo_b stalker_nebo_exo_1 stalker_nebo_military stalker_nebo_r stalker_nebo_r2 stalker_nebo_r_gas stalker_nebo_r_mas2 stalker_nebo_r_mask stalker_nebo_s stalker_nebo_s_gp5 stalker_nebo_s_mas2 stalker_nebo_s_mas3 stalker_nebo_s_mask stalker_nebo_s_old stalker_nebo_seva_1 stalker_nebo_seva_2 stalker_nebo_seva_3 stalker_nebo_skat stalker_nebo_smask1 stalker_nebo_smask2 stalker_neboa2 stalker_nebob2 stalker_trader_nebo
+actors\stalker_neutral\ esc_mechanic_furgon loner_mechanic_stalker st_nt_1 stalker_bar_security stalker_exo_proto stalker_neutral0a stalker_neutral0b stalker_neutral0c stalker_neutral0d stalker_neutral0e stalker_neutral0f stalker_neutral0g stalker_neutral1a stalker_neutral1a_gas stalker_neutral1a_mas2 stalker_neutral1a_mask stalker_neutral1b stalker_neutral1b_gas stalker_neutral1b_mas2 stalker_neutral1b_mask stalker_neutral1c stalker_neutral1c_gas stalker_neutral1c_mas2 stalker_neutral1c_mask stalker_neutral1d stalker_neutral1d_gas stalker_neutral1d_mas2 stalker_neutral1d_mask stalker_neutral1e stalker_neutral1e_mas2 stalker_neutral1e_mask stalker_neutral1f stalker_neutral1f_gas stalker_neutral1f_mas2 stalker_neutral1f_mask stalker_neutral2a stalker_neutral2a_gp5 stalker_neutral2a_mas2 stalker_neutral2a_mas3 stalker_neutral2a_mask stalker_neutral2a_old stalker_neutral2amask1 stalker_neutral2amask2 stalker_neutral2apex stalker_neutral2b stalker_neutral2b_gp5 stalker_neutral2b_mas2 stalker_neutral2b_mas3 stalker_neutral2b_mask stalker_neutral2b_old stalker_neutral2bmask1 stalker_neutral2bmask2 stalker_neutral2c stalker_neutral2c_gp5 stalker_neutral2c_mas2 stalker_neutral2c_mas3 stalker_neutral2c_mask stalker_neutral2c_old stalker_neutral2cmask1 stalker_neutral2cmask2 stalker_neutral2d stalker_neutral2d_gp5 stalker_neutral2d_mas2 stalker_neutral2d_mas3 stalker_neutral2d_mask stalker_neutral2d_old stalker_neutral2dmask1 stalker_neutral2dmask2 stalker_neutral2e stalker_neutral2e_gp5 stalker_neutral2e_mas2 stalker_neutral2e_mas3 stalker_neutral2e_mask stalker_neutral2e_old stalker_neutral2emask1 stalker_neutral2emask2 stalker_neutral2f stalker_neutral2f_gp5 stalker_neutral2f_mas2 stalker_neutral2f_mas3 stalker_neutral2f_mask stalker_neutral2f_old stalker_neutral2fall stalker_neutral2fmask1 stalker_neutral2fmask2 stalker_neutral2g stalker_neutral2g_gp5 stalker_neutral2g_mas2 stalker_neutral2g_mas3 stalker_neutral2g_mask stalker_neutral2g_merc stalker_neutral2g_old stalker_neutral2gmask1 stalker_neutral2gmask2 stalker_neutral2vine_merc stalker_neutral3a stalker_neutral3b stalker_neutral4a stalker_neutral4b stalker_neutral4hunter stalker_neutral_0 stalker_neutral_1 stalker_neutral_10 stalker_neutral_12 stalker_neutral_15 stalker_neutral_1_face_2 stalker_neutral_1_gas stalker_neutral_1_mas2 stalker_neutral_1_mask stalker_neutral_1e_face_kashpirovsky stalker_neutral_2 stalker_neutral_2_backpack_helm_battle stalker_neutral_2_backpack_helm_battle_nogas stalker_neutral_2_backpack_helm_tactic stalker_neutral_2_backpack_helm_tactic_nogas stalker_neutral_2_face_3 stalker_neutral_2_face_4 stalker_neutral_2_face_5 stalker_neutral_2_face_6 stalker_neutral_2_face_7 stalker_neutral_2_gp5 stalker_neutral_2_mas2 stalker_neutral_2_mas3 stalker_neutral_2_mask stalker_neutral_2_old stalker_neutral_2mask1 stalker_neutral_2mask2 stalker_neutral_3 stalker_neutral_3_backpack_helm_battle stalker_neutral_3_backpack_helm_battle_nogas stalker_neutral_3_backpack_helm_tactic stalker_neutral_3_face_1 stalker_neutral_4 stalker_neutral_6 stalker_neutral_8 stalker_neutral_9d stalker_neutral_a stalker_neutral_exoseva stalker_neutral_kardan stalker_neutral_nauchni2 stalker_neutral_nauchni4 stalker_neutral_nauchniy stalker_neutral_nauchniy_face_3 stalker_neutral_ps5m stalker_neutral_rogue stalker_neutral_scope stalker_neutral_stitch stalker_neutral_strelok stalker_neutral_wayfarer stalker_neutrala1 stalker_neutrala2 stalker_neutrala3 stalker_neutrala4 stalker_neutrala5 stalker_neutrala6 stalker_neytral_balon_1 stalker_neytral_rukzak_3 stalker_nimble stalker_prizrak stalker_soldierb2 stalker_soldierb3 stalker_soldierb4
+actors\stalker_osoznanie\ stalker_osoznanie_1 stalker_osoznanie_2 stalker_osoznanie_3 stalker_osoznanie_4
+actors\stalker_radseva_series\ stalker_monolith_radseva
+actors\stalker_renegade\ stalker_bandit_3_face_2 stalker_renegade_1_2 stalker_renegade_1a_face_1 stalker_renegade_1a_face_2 stalker_renegade_1a_face_3 stalker_renegade_1a_merc stalker_renegade_1b_face_1 stalker_renegade_1b_face_2 stalker_renegade_1b_face_3 stalker_renegade_1b_merc stalker_renegade_1c_face_1 stalker_renegade_1c_face_2 stalker_renegade_1c_face_3 stalker_renegade_1c_merc stalker_renegade_3 stalker_renegade_4 stalker_renegade_4a stalker_renegade_5_2
+actors\stalker_soldier\ esc_army_barmen soldier_balaklava soldier_bandana soldier_bandana_1 soldier_bandana_2 soldier_bandana_3 soldier_bandana_4 soldier_bandana_5 soldier_bandana_6 soldier_mask_green soldier_obichniy stalker_army_nauchniy stalker_militari_1 stalker_militari_2 stalker_military_exo stalker_neutral_reinforced stalker_soldier1b stalker_soldier1c stalker_soldier1d stalker_soldier1e stalker_soldier1f stalker_soldier1g stalker_soldier3a_beret stalker_soldier3b_beret stalker_soldier3c_beret stalker_soldier3d_beret stalker_soldier3e_beret stalker_soldier3f_beret stalker_soldier3g_beret stalker_soldier3h_beret stalker_soldier3i_beret stalker_soldier3j_beret stalker_soldier3k_beret stalker_soldier4a stalker_soldier4nosorog stalker_soldier5a stalker_soldier5a_beret stalker_soldier5b_beret stalker_soldier5c_beret stalker_soldier5d_beret stalker_soldier5f_beret stalker_soldier5g_beret stalker_soldier5h_beret stalker_soldier5i_beret stalker_soldier5j_beret stalker_soldier5k_beret stalker_soldier_1 stalker_soldier_1_helm_battle stalker_soldier_1_helm_battle_nogas stalker_soldier_1_helm_tactic_nogas stalker_soldier_2 stalker_soldier_2_face_1 stalker_soldier_2_helm_battle stalker_soldier_2_helm_battle_nogas stalker_soldier_2_helm_tactic stalker_soldier_2_helm_tactic_nogas stalker_soldier_3 stalker_soldier_3_beret stalker_soldier_4 stalker_soldier_4_helm_battle stalker_soldier_4_helm_battle_nogas stalker_soldier_4_helm_tactic stalker_soldier_4_helm_tactic_nogas stalker_soldier_4_skat stalker_soldier_5_beret stalker_soldier_6_helm_battle stalker_soldier_6_helm_battle_nogas stalker_soldier_6_helm_tactic_nogas stalker_soldier_9_proto stalker_soldier_exoseva stalker_soldier_voenny
+actors\stalker_trader\ stalker_trader_1
+actors\stalker_ucheniy\ stalker_ucheniy_1 stalker_ucheniy_1_face_1 stalker_ucheniy_1_face_2
+actors\stalker_zombak\ stalker_zombied_ecolog_blue_1 stalker_zombied_ecolog_blue_2 stalker_zombied_ecolog_blue_3 stalker_zombied_ecolog_blue_4 stalker_zombied_ecolog_blue_5 stalker_zombied_ecolog_blue_6 stalker_zombied_ecolog_green_1 stalker_zombied_ecolog_green_2 stalker_zombied_ecolog_green_3 stalker_zombied_ecolog_green_4 stalker_zombied_ecolog_green_5 stalker_zombied_ecolog_green_6 stalker_zombied_ecolog_orange_1 stalker_zombied_ecolog_orange_2 stalker_zombied_ecolog_orange_3 stalker_zombied_ecolog_orange_4 stalker_zombied_ecolog_orange_5 stalker_zombied_ecolog_orange_6 stalker_zombied_ecolog_red_1 stalker_zombied_ecolog_red_2 stalker_zombied_ecolog_red_3 stalker_zombied_ecolog_red_4 stalker_zombied_ecolog_red_5 stalker_zombied_ecolog_red_6 stalker_zombied_ecolog_white_1 stalker_zombied_ecolog_white_2 stalker_zombied_ecolog_white_3 stalker_zombied_ecolog_white_4 stalker_zombied_ecolog_white_5 stalker_zombied_ecolog_white_6 stalker_zombied_ecolog_yellow_1 stalker_zombied_ecolog_yellow_2 stalker_zombied_ecolog_yellow_3 stalker_zombied_ecolog_yellow_4 stalker_zombied_ecolog_yellow_5 stalker_zombied_ecolog_yellow_6
+actors\stalker_zombied\ stalker_zombied1a stalker_zombied1a_face1 stalker_zombied1a_face2 stalker_zombied1b stalker_zombied1b_face1 stalker_zombied1b_face2 stalker_zombied1c stalker_zombied1c_face1 stalker_zombied1c_face2 stalker_zombied1d stalker_zombied1d_face1 stalker_zombied1d_face2 stalker_zombied1e stalker_zombied1e_face1 stalker_zombied1e_face2 stalker_zombied1f stalker_zombied1f_face1 stalker_zombied1f_face2 stalker_zombied1g stalker_zombied1g_face1 stalker_zombied1g_face2 stalker_zombied1h stalker_zombied1h_face1 stalker_zombied1h_face2 stalker_zombied1i stalker_zombied1i_face1 stalker_zombied1i_face2 stalker_zombied1j stalker_zombied1j_face1 stalker_zombied1j_face2 stalker_zombied2a stalker_zombied2a_face1 stalker_zombied2a_face2 stalker_zombied2b stalker_zombied2b_face1 stalker_zombied2b_face2 stalker_zombied2c stalker_zombied2c_face1 stalker_zombied2c_face2 stalker_zombied2d stalker_zombied2d_face1 stalker_zombied2d_face2 stalker_zombied2e stalker_zombied2e_face1 stalker_zombied2e_face2 stalker_zombied2f stalker_zombied2f_face1 stalker_zombied2f_face2 stalker_zombied2g stalker_zombied2g_face1 stalker_zombied2g_face2 stalker_zombied2h stalker_zombied2h_face1 stalker_zombied2h_face2 stalker_zombied2i stalker_zombied2i_face1 stalker_zombied2i_face2 stalker_zombied2j stalker_zombied2j_face1 stalker_zombied2j_face2 stalker_zombied2k stalker_zombied2k_face1 stalker_zombied2k_face2 stalker_zombied2l stalker_zombied2l_face1 stalker_zombied2l_face2 stalker_zombied3a stalker_zombied3a_face1 stalker_zombied3a_face2 stalker_zombied4a stalker_zombied4a_face1 stalker_zombied4a_face2 stalker_zombied4b stalker_zombied4b_face1 stalker_zombied4b_face2 stalker_zombied4c stalker_zombied4c_face1 stalker_zombied4c_face2 stalker_zombied4d stalker_zombied4d_face1 stalker_zombied4d_face2 stalker_zombied4e stalker_zombied4e_face1 stalker_zombied4e_face2 stalker_zombied4f stalker_zombied4f_face1 stalker_zombied4f_face2 stalker_zombied4g stalker_zombied4g_face1 stalker_zombied4g_face2 stalker_zombied4h stalker_zombied4h_face1 stalker_zombied4h_face2 stalker_zombied4i stalker_zombied4i_face1 stalker_zombied4i_face2 stalker_zombied_1 stalker_zombied_1_face1 stalker_zombied_1_face2 stalker_zombied_2 stalker_zombied_2_face1 stalker_zombied_2_face2 stalker_zombied_3 stalker_zombied_3_face1 stalker_zombied_3_face2 stalker_zombied_4 stalker_zombied_4_face1 stalker_zombied_4_face2 stalker_zombied_bandit2a_face1 stalker_zombied_bandit2a_face2 stalker_zombied_bandit2a_face3 stalker_zombied_bandit_2_face1 stalker_zombied_bandit_2_face2 stalker_zombied_bandit_2_face3 stalker_zombied_merecenary2a_face1 stalker_zombied_merecenary2a_face2 stalker_zombied_merecenary2a_face3 stalker_zombied_merecenary2b_face1 stalker_zombied_merecenary2b_face2 stalker_zombied_merecenary2b_face3 stalker_zombied_merecenary2c_face1 stalker_zombied_merecenary2c_face2 stalker_zombied_merecenary2c_face3 stalker_zombied_merecenary_2_face1 stalker_zombied_merecenary_2_face2 stalker_zombied_merecenary_2_face3
+actors\ucheniy\ ucheniy_1_strong ucheniy_3 ucheniy_4
+monsters\bibliotekar\ izlom
+monsters\borya\ borya
+monsters\burer\ burer burer2 burer3 burer4 burer_blue_blue
+monsters\cat\ afro_cat_1 cat cat_normal cat_normal2 cat_normal3 cat_normal4 cat_normal5 cat_strong cat_strong2 cat_strong3 cat_strong4 cat_strong5 cat_weak cat_weak2 cat_weak3 cat_weak4 cat_weak5
+monsters\chimera\ chimera chimera4_big
+monsters\controller\ controller2a controller_1 controller_101 controller_202 controller_303 controller_404
+monsters\crow\ crow
+monsters\dog\ dog dog_black dog_brown dog_brown_big dog_brown_small dog_build dog_bulterier dog_bulterier_big dog_bulterier_small dog_header dog_red dog_red_big dog_red_small dog_white dog_white_big dog_white_small
+monsters\flesh\ flesh flesh2 flesh2_big flesh2_small flesh3 flesh3_strong flesh_big flesh_small flesh_strong fleshasd fleshasda
+monsters\fracture\ fracture
+monsters\karlik\ karlik
+monsters\krovosos\ krovosos krovosos_green krovosos_strong krovosos_strong_big
+monsters\lurker\ lurker lurker2 lurker3
+monsters\mutant_boar\ mutant_boar mutant_boar_strong
+monsters\poltergeist\ poltergeist poltergeist_build
+monsters\pseudodog\ pseudodog pseudodog_big pseudodog_grey pseudodog_grey_big pseudodog_grey_small pseudodog_small
+monsters\psevdogigant\ gigant_jumper psevdogigant psevdogigant_big
+monsters\psysucker\ psysucker_black psysucker_brown psysucker_white
+monsters\rat\ rat_1 rat_strong1
+monsters\rotan\ rotan
+monsters\snork\ snork snork2 snork3 snork4 snork_no_mask
+monsters\tushkano\ tushkano tushkano2 tushkano3 tushkano4 tushkano_big tushkano_big2 tushkano_big3 tushkano_big4 tushkano_small tushkano_small2 tushkano_small3 tushkano_small4
+monsters\up_monsters\ pseudodog_noah
+monsters\zombi\ zombi_9 zombi_babka_1 zombi_babka_2 zombi_babka_3 zombi_ghol zombi_teta zombi_wich zombi_x3 zombi_x4
+monsters\zombie\ zombie_1 zombie_2 zombie_2_ghost zombie_3 zombie_blind
+]]):gmatch('[^\n]+') do
+    local dir,names=line:match('^(%S+) (.+)$')
+    for name in names:gmatch('%S+') do stock_visuals[dir..name]=true end
+end
+local function read_population_model(path)
+    if not stock_visuals[path] or not getFS():exist('$game_meshes$',path..'.ogf') then return end
+    return {animated=true, lift_human=0.29, lift_mutant=0.32}
+end
+
+local function population_model(path, kind)
+    if type(path) ~= "string" or #path > 160 then return end
+    path = path:lower():gsub("/", "\\"):gsub("%.ogf$", "")
+    local directory, file = path:match("^([a-z]+)\\(.+)$")
+    if directory ~= (kind == "s" and "actors" or "monsters") or not file then return end
+    if file:find("[^a-z0-9_\\%-]") or file:find("\\\\", 1, true)
+        or file:sub(1,1) == "\\" or file:sub(-1) == "\\" then return end
+    local asset = validated_models[path]
+    if not asset then
+        local ok
+        ok, asset = pcall(read_population_model, path)
+        if not ok or not asset then return end
+        local family = file:match("^([a-z0-9_%-]+)\\")
+        if asset.animated then
+            if kind == "s" then asset.cycles = motions
+            else asset.cycles = mutant_family_cycles[family] end
+        end
+        validated_models[path] = asset
+    end
+    return path, asset
+end
+
+local function population_motion(object, t, gait, now)
+    if t.no_motion or (t.gait == gait and (not t.motion_end or now < t.motion_end)) then return end
+    t.gait, t.motion_end = gait, nil
+    local cycles = t.asset.cycles
+    if not cycles then return end
+    local body = object:get_attachment("body")
+    if not body then return end
+    -- Monolith's attachment PlayMotion uses ID_Cycle_Safe and tries its own
+    -- default idle for a missing cycle. Zero is also valid for looping clips.
+    local ok, duration = pcall(function() return body:play_motion(cycles[gait], true, 1) end)
+    if not ok then t.no_motion = true
+    elseif not t.dead and type(duration) == "number" and duration > 0 then t.motion_end = now + duration end
+end
+
+local function place_population(object, t, p)
+    local human = t.kind == "s"
+    local lift = t.dead and (human and t.asset.lift_human or t.asset.lift_mutant) or 0
+    object:set_position(p.x, p.y+lift, p.z)
+    object:set_rotation(math.deg(p.yaw), t.dead and human and 90 or 0, t.dead and not human and 90 or 0)
+    t.current = p
+end
+
+local function create_population(p, path, asset, now)
+    local object = level.add_attachment(population_key(p.id), [[dynamics\devices\dev_bolt\dev_bolt]])
+    object:ph_freeze(true)
+    object:set_collidable(false)
+    object:set_obstacle(false)
+    object:set_cam_collide(false)
+    object:set_ph_contact_callback(no_contact)
+    local t = {target=p, at=now, asset=asset, path=path, kind=p.kind, dead=p.hp<=0}
+    place_population(object, t, p)
+    object:add_attachment("body", path)
+    population_motion(object, t, "idle", now)
+    return t
+end
+
+local function update_population(object, t, p, now)
+    local dt = now - t.at
+    local previous = t.target
+    local dx, dy, dz = p.x-previous.x, p.y-previous.y, p.z-previous.z
+    local horizontal = dx*dx + dz*dz
+    local dead = p.hp <= 0
+    local transition = dead ~= t.dead
+    t.target, t.at, t.dead = p, now, dead
+    if transition or dt < 0 or horizontal + dy*dy > snap_distance_squared then
+        t.start, t.moved_at, t.gait = nil, nil, nil
+        place_population(object, t, p)
+        population_motion(object, t, "idle", now)
+    elseif horizontal > 0 or dy ~= 0 or p.yaw ~= previous.yaw then
+        if dead then
+            place_population(object, t, p)
+        else
+            t.from, t.start = t.current, now
+            if horizontal > 0.0004 and dt > 0 then
+                local speed = math.sqrt(horizontal)*1000 / math.max(100, dt)
+                if speed >= 0.35 then
+                    t.moved_at = now
+                    population_motion(object, t, speed >= (t.gait=="run" and 2.0 or 2.6) and "run" or "walk", now)
+                end
+            end
+        end
+    end
+end
+
+function accept_population(rows, now)
+    if type(rows) ~= "table" or not population_number(now, 1e13) then return end
+    local keep = {}
+    for _, p in ipairs(rows) do
+        if type(p) == "table" and type(p.id) == "string" and #p.id <= 64 and p.id:match("^[A-Za-z0-9_-]+$")
+            and not keep[p.id] and (p.kind == "s" or p.kind == "m")
+            and population_number(p.x, 100000) and population_number(p.y, 100000) and population_number(p.z, 100000)
+            and population_number(p.yaw, math.pi+0.000001) and population_number(p.hp, 1) and p.hp >= 0 then
+            local path, asset = population_model(p.model, p.kind)
+            if path then
+                keep[p.id] = true
+                local t = population[p.id]
+                local object = level.get_attachment(population_key(p.id))
+                if not t or t.path ~= path or t.kind ~= p.kind or not object or not object:get_attachment("body") then
+                    drop_population(p.id)
+                    population[p.id] = create_population(p, path, asset, now)
+                else
+                    update_population(object, t, p, now)
+                end
+            end
+        end
+    end
+    for id in pairs(population) do
+        if not keep[id] then drop_population(id) end
+    end
+end
+
+local function frame_population(now)
+    for id, t in pairs(population) do
+        if not t.dead and (t.start or t.moved_at or t.motion_end) then
+            local object = level.get_attachment(population_key(id))
+            if object then
+                if t.moved_at and (now < t.moved_at or now-t.moved_at >= population_idle_ms) then
+                    t.moved_at = nil
+                    population_motion(object, t, "idle", now)
+                elseif t.motion_end and now >= t.motion_end then
+                    population_motion(object, t, t.gait, now)
+                end
+                if t.start then
+                    local a, b = t.from, t.target
+                    local f = now < t.start and 1 or math.min(1,(now-t.start)/population_ms)
+                    local yaw = (b.yaw-a.yaw+math.pi) % (2*math.pi) - math.pi
+                    if f == 1 then
+                        t.start = nil
+                        place_population(object, t, b)
+                    else
+                        place_population(object, t, {
+                            x=a.x+(b.x-a.x)*f, y=a.y+(b.y-a.y)*f, z=a.z+(b.z-a.z)*f, yaw=a.yaw+yaw*f
+                        })
+                    end
+                end
+            end
+        end
+    end
+end
+
+function inspect_population()
+    local rows = {}
+    for id, t in pairs(population) do
+        local object = level.get_attachment(population_key(id))
+        local body = object and object:get_attachment("body")
+        if body and object:get_visible() and body:get_visible() then
+            body:force_update_xform(false)
+            local p = body:get_transform().c
+            rows[#rows+1] = string.format("%s %.6f %.6f %.6f %.6f %s", id, p.x, p.y, p.z, t.target.hp, t.kind)
+        end
+    end
+    table.sort(rows)
+    return rows
+end
+
 function frame(now)
     for id, t in pairs(tracks) do
         if t.start or t.moved_at then
@@ -138,6 +389,7 @@ function frame(now)
             end
         end
     end
+    frame_population(now)
 end
 
 -- Read the engine transform back independently of the network target.

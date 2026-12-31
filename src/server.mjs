@@ -34,6 +34,7 @@ export async function startServer({
   banned = new Set(),
   onAudit = () => {},
   geometry,
+  simulation,
 } = {}) {
   if (typeof name !== 'string' || !name.trim() || name.length > 80 || /[\x00-\x1f]/.test(name))
     throw Error('Invalid server name');
@@ -69,7 +70,7 @@ export async function startServer({
   const interval = 1000 / tickRate;
   const store = openStore(dbPath, enabled, playtest, moduleRegistry, moduleSettings);
   const world = store.world;
-  const scene = playtest ? createScene(geometry) : undefined;
+  const scene = playtest ? createScene(geometry, simulation) : undefined;
   const players = new Map(),
     connections = new Set();
   const resumes = new Map();

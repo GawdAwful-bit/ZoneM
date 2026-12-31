@@ -11,6 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { randomBytes } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -97,6 +98,7 @@ export function loadConfig(directory) {
     bannedFile: 'bans.txt',
     database: 'data/world.sqlite',
     geometryDir: '',
+    simulationGame: '',
     log: 'logs/server.log',
     tlsCert: '',
     tlsKey: '',
@@ -162,6 +164,7 @@ export function loadConfig(directory) {
     accounts: path(config.accounts),
     bannedFile: config.bannedFile && path(config.bannedFile),
     database: path(config.database),
+    simulationGame: config.simulationGame && path(config.simulationGame),
     geometryDir: config.geometryDir && path(config.geometryDir),
     log: path(config.log),
     directory: path(config.directory || defaultDescriptor),
@@ -171,7 +174,7 @@ export function loadConfig(directory) {
   };
 }
 
-export async function run(directory, { extensions = [], moduleSettings } = {}) {
+export async function run(directory, { extensions = [], moduleSettings, simulation } = {}) {
   const config = loadConfig(directory);
   const moduleRegistry = createServerRegistry(extensions);
   config.enabled.push(...extensions.map(({ name }) => name));
@@ -249,7 +252,38 @@ export async function run(directory, { extensions = [], moduleSettings } = {}) {
   const geometry = config.geometryDir
     ? await (await import('../src/geometry.mjs')).loadGeometry(config.geometryDir)
     : undefined;
+  let worker;
+  if (config.simulationGame && !simulation) {
+    const { startWorker } = await import('./worker.mjs');
+    const { connectSimulation } = await import('../src/simulation.mjs');
+    worker = await startWorker(config.simulationGame);
+    simulation = connectSimulation(worker.dir);
+    // Don't open or advertise the game port until the simulation is live.
+    let cancelled = false;
+    const cancel = () => { cancelled = true; };
+    process.once('SIGINT', cancel);
+    process.once('SIGTERM', cancel);
+    try {
+      log('Waiting for the host Anomaly simulation');
+      const deadline = performance.now() + 120000;
+      while (!simulation.ready()) {
+        if (cancelled) throw Error('Startup cancelled');
+        if (worker.child.exitCode !== null || worker.child.signalCode !== null)
+          throw Error('Anomaly exited during startup');
+        if (performance.now() >= deadline) throw Error('Timed out waiting for the Anomaly population');
+        await delay(100);
+      }
+    } catch (error) {
+      simulation.close();
+      await worker.stop();
+      throw error;
+    } finally {
+      process.off('SIGINT', cancel);
+      process.off('SIGTERM', cancel);
+    }
+  }
   const server = await startServer({
+    simulation,
     geometry,
     playtest: true,
     profiles: config.allowProfiles,
@@ -271,6 +305,9 @@ export async function run(directory, { extensions = [], moduleSettings } = {}) {
     dbPath: config.database,
     accounts,
     transport,
+  }).catch(async (error) => {
+    if (worker) { simulation.close(); await worker.stop(); }
+    throw error;
   });
   log(`${config.name} listening on ${config.host}:${server.port}`);
   let stopping = false,
@@ -297,6 +334,7 @@ export async function run(directory, { extensions = [], moduleSettings } = {}) {
       uptimeSeconds: Math.floor((performance.now() - started) / 1000),
       maxPlayers: config.maxPlayers,
       tickRate: config.tickRate,
+      ...(simulation && { simulationReady: !stopping && simulation.ready() }),
       saveErrors,
       ...counters,
     };
@@ -383,6 +421,10 @@ export async function run(directory, { extensions = [], moduleSettings } = {}) {
     } catch {
       closeFailed = true;
     }
+    if (worker) {
+      simulation.close();
+      try { await worker.stop(); } catch { closeFailed = true; }
+    }
     if (config.operatorReports) reportHealth('stopped');
     if (master) {
       await heartbeat;
@@ -404,6 +446,16 @@ export async function run(directory, { extensions = [], moduleSettings } = {}) {
   }
   process.once('SIGINT', stopOnSignal);
   process.once('SIGTERM', stopOnSignal);
+  if (worker) {
+    const onExit = () => {
+      if (stopping) return;
+      console.error('The Anomaly simulation exited. Stopping the game server.');
+      process.exitCode = 1;
+      stopOnSignal();
+    };
+    worker.child.once('close', onExit);
+    if (worker.child.exitCode !== null || worker.child.signalCode !== null) onExit();
+  }
   return { server, stop };
 }
 

@@ -64,18 +64,11 @@ test('reconnecting a downed player keeps the original deadline, without replayin
   assert.equal(scene.downUntil(a.id), undefined);
 });
 
-test('a second observer must report fresh damage near the shared NPC in the line of fire', () => {
-  const scene = createScene();
-  const npc = { ...a, x: a.x + 6, id: 'devushka', hp: 1 };
-  scene.update(a, message([], 32, 1, [npc]), 100);
-  const fire = (seq, hp, yaw = b.yaw, target = npc.id) =>
-    scene.update({ ...b, yaw }, message([action(seq*2, 'shot', 'wpn_pm', 7), action(seq*2+1, 'hit', target)], 32, 1, [{ ...npc, hp }]), seq * 200);
-  assert.equal(fire(1, 0.9).rows[0].hp, 1);
-  assert.equal(fire(2, 0.8, a.yaw).rows[0].hp, 1);
-  assert.equal(fire(3, 0.8).rows[0].hp, 1);
-  assert.equal(fire(4, 0.75, b.yaw, 'another_npc').rows[0].hp, 1);
-  assert.equal(fire(5, 0.7).rows[0].hp, 0.7);
-  assert.equal(scene.update(a, message([], 32, 1, [npc]), 1100).rows[0].hp, 0.7);
+test('player reports cannot create or move a host NPC', () => {
+  const npc = { ...a, id: 'test', hp: 1 };
+  const scene = createScene(null, { view: () => [npc], collect: () => [] });
+  assert.equal(scene.update(a, message([], 32, 1, [{ ...npc, hp: 0 }]), 0), undefined);
+  assert.deepEqual(scene.update(b, message(), 1).rows, [npc]);
 });
 
 test('a rejected or out-of-range drop never becomes a shared object', () => {
@@ -89,4 +82,19 @@ test('a rejected or out-of-range drop never becomes a shared object', () => {
   assert.equal(scene.update(far, message([], 16), 400).drops[0].source, 'box');
   scene.leave(a.id);
   assert.deepEqual(scene.update(b, message(), 500).drops, []);
+});
+
+test('a shot or a corpse request is dispatched only once and only while standing', () => {
+  const intents=[];
+  const simulation={
+    view:()=>[], collect:()=>[],
+    shoot:(pose,act)=>intents.push([pose.id,act.type]),
+    loot:(pose,act)=>intents.push([pose.id,act.type]),
+  };
+  const scene=createScene(null,simulation);
+  const events=[action(1,'shot','wpn_pm',7),action(2,'loot','corpse')];
+  scene.update(a,message(events),10);
+  scene.update(a,message(events),20);
+  scene.update(a,message([action(3,'down','actor'),action(4,'shot','wpn_pm',6),action(5,'loot','corpse')],32,0.05),30);
+  assert.deepEqual(intents,[['a','shot'],['a','loot']]);
 });

@@ -28,12 +28,17 @@ const { values } = parseArgs({
     bravo: { type: 'string' },
     server: { type: 'string' },
     internet: { type: 'boolean', default: false },
+    mutant: { type:'boolean', default:false },
+    combat: { type: 'boolean', default: false },
+    worker: { type: 'string' },
     native: { type: 'boolean', default: false },
     geometry: { type: 'string' },
   },
 });
 if (!values.alpha || !values.bravo || !values.server)
   throw Error('Provide --alpha, --bravo and --server package directories.');
+if (values.mutant) values.combat=true;
+if (values.combat && (!values.worker || !values.native)) throw Error('Combat requires --worker and --native');
 const started = Date.now();
 const report = resolve('artifacts', 'playtest-' + started);
 const root = join(report, 'private-server');
@@ -112,17 +117,17 @@ const { signal } = control;
 const cancel = () => control.abort(Error('Test interrupted'));
 process.on('SIGINT', cancel);
 process.on('SIGTERM', cancel);
-const deadline = setTimeout(() => control.abort(Error('Playtest timed out')), 190000);
+const deadline = setTimeout(() => control.abort(Error('Playtest timed out')), 300000);
 const checks = [];
 const sample = () =>
-  clients.map(({ id, pid, actor, render, welcomes, gaits, native, scene }) => ({
+  clients.map(({ id, pid, actor, render, welcomes, gaits, native, scene, replica }) => ({
     id,
     pid,
     actor,
     render,
     welcomes,
     gaits: [...gaits],
-    native, scene,
+    native, scene, replica,
   }));
 async function check(name, predicate, ms = 16000) {
   const limit = Date.now() + ms;
@@ -142,7 +147,30 @@ async function issue(c, cmd) {
 const [a, b] = clients;
 const both = () => matches(a, b) && matches(b, a);
 const result = { ok: false, checks, stats: [] };
-let host;
+let host, worker, simulation, motionTimer;
+const initialPositions=new Map();
+const separation=(p,q)=>Math.hypot(p.x-q.x,p.y-q.y,p.z-q.z);
+
+// Compare actual attachment transforms on both PCs to one host identity at
+// two different locations. Interpolation and asynchronous readback add lag.
+function sampleMotion() {
+  if (result.motion || !clients.every(c=>c.scene && c.actor)) return;
+  const [left,right]=clients.map(replicas);
+  if (!left || !right || left.local || right.local || left.creatures || right.creatures) return;
+  const rows=simulation.view({...a.actor,level:'l01_escape'},performance.now());
+  for (const row of rows) {
+    if (!row.hp) continue;
+    const p=left.rows.find(n=>n.id===row.id), q=right.rows.find(n=>n.id===row.id);
+    if (!p || !q || Math.max(separation(p,q),separation(row,p),separation(row,q))>1.5) continue;
+    const first=initialPositions.get(row.id);
+    const sample={host:row,alpha:p,bravo:q};
+    if (!first) initialPositions.set(row.id,sample);
+    else if (Math.min(separation(row,first.host),separation(p,first.alpha),separation(q,first.bravo))>2) {
+      result.motion={first,last:sample};
+      return;
+    }
+  }
+}
 async function stop() {
   if (host) {
     result.stats.push(host.server.stats());
@@ -150,8 +178,34 @@ async function stop() {
     host = undefined;
   }
 }
+function replicas(c) {
+  try {
+    const frame=readFileSync(join(c.dir,'replicas.txt'),'utf8');
+    if (!frame.endsWith('END\n')) return;
+    const [header, ...lines]=frame.trim().split('\n');
+    const [local,registry,creatures,online]=header.split(' ').map(Number);
+    return c.replica = {local,registry,creatures,online, rows:lines.filter((l)=>l && l!=='END').map((line)=>{
+      const [id,x,y,z,hp,kind]=line.split(' ');
+      return {id,x:+x,y:+y,z:+z,hp:+hp,kind};
+    })};
+  } catch (e) { if (!['ENOENT','EBUSY','EPERM'].includes(e.code)) throw e; }
+}
 try {
-  host = await run(root);
+  if (values.worker) {
+    const { startWorker } = await load(join(values.server,'worker.mjs'));
+    const { connectSimulation } = await load(join(root,'src/simulation.mjs'));
+    worker = await startWorker(values.worker);
+    simulation = connectSimulation(worker.dir);
+    console.log('Host simulation PID',worker.child.pid);
+    if (values.native) motionTimer=setInterval(()=>{
+      try { sampleMotion(); } catch (err) { control.abort(err); }
+    },200);
+    await check('host runs native population before player login',()=> {
+      if (worker.child.exitCode!==null) throw Error('Worker exited');
+      return simulation.ready() && simulation.view({level:'l01_escape',x:-221,y:-20,z:-168},performance.now()).length>=3;
+    },85000);
+  }
+  host = await run(root,{simulation});
   for (const c of clients) {
     let file;
     if (values.internet) {
@@ -208,7 +262,10 @@ try {
             c.welcome = m;
           }
           if (m.type === 'clock') c.clock = m;
-          if (m.type === 'native') c.native = m;
+          if (m.type === 'native') {
+            c.native = m;
+            if (values.combat) for (const x of m.actions) if (x.type==='shot') console.log('shot ray',x.ray?.join(','));
+          }
           if (m.type === 'scene') c.scene = m;
           if (m.type === 'state') c.state = m;
           if (m.type === 'actor') {
@@ -268,7 +325,7 @@ try {
       return c.native && c.scene;
     }));
     console.log('native inventory', clients.map((c) => c.native.inventory));
-    console.log('native NPCs', clients.map((c) => c.native.rows.map((n) => n.id)));
+    console.log('host NPCs', clients.map((c) => c.scene.rows.map((n) => n.section)));
   }
   await check(
     'independent persistent characters in the same world',
@@ -347,18 +404,22 @@ try {
     await issue(b, 'takeammo');
     await check('native reserve transferred exactly once', () => !a.scene.drops.length && !b.scene.drops.length &&
       b.native.inventory.reserve === other + amount && a.native.inventory.reserve === original - amount, 7500);
-    await check('matching named NPC with one simulation owner', () =>
-      a.scene.rows.some((p) => b.scene.rows.some((q) => p.id === q.id && p.authority !== q.authority &&
-        Math.hypot(p.x-q.x, p.y-q.y, p.z-q.z) < 1.5)));
-    await check('at least two named NPCs within 2.5 metres across actual games', () =>
-      a.native.rows.filter((p) => b.native.rows.some((q) => p.id === q.id &&
-        Math.hypot(p.x-q.x, p.y-q.y, p.z-q.z) <= 2.5)).length >= 2);
-    const fan = 'esc_2_12_stalker_fanat';
-    const owner = clients.find((c) => c.scene.rows.some((p) => p.id === fan && p.authority));
-    if (!owner) throw Error('Fanatic is missing from the native population');
-    await issue(owner, 'npchealth');
-    await check('Fanatic nonlethal health change read back on both games', () => clients.every((c) =>
-      c.native.rows.some((p) => p.id === fan && p.hp >= 0.88 && p.hp <= 0.92)), 7000);
+    if (simulation) {
+      await check('two games with zero locally simulated NPCs or mutants', () => clients.every(c=>replicas(c)?.local===0));
+      await check('both ALife registries show zero local stalkers and mutants',()=>clients.every(c=>{
+        const f=replicas(c);
+        return f?.registry>0 && f.creatures===0 && f.online===0;
+      }),5000);
+      await check('both render the same named and ordinary host NPCs',()=>clients.every(c=>{
+        const frame=replicas(c);
+        if (!frame || frame.local || !c.scene?.rows.length) return false;
+        c.replica=frame;
+        const matches=c.scene.rows.filter(n=>frame.rows.some(p=>n.id===p.id &&
+            Math.hypot(n.x-p.x,n.y-p.y,n.z-p.z)<3));
+        return matches.some(n=>n.section.includes('stalker_fanat')) &&
+            matches.some(n=>n.section.startsWith('sim_default_'));
+      }));
+    }
   }
   const yaw = a.actor.yaw;
   await issue(a, 'turn');
@@ -375,7 +436,7 @@ try {
     clients.every((c) => !c.actor.peers && c.render?.objects.length === 0),
   );
   await sleep(1100);
-  host = await run(root);
+  host = await run(root,{simulation});
   await check('both reconnected after server restart', () => clients.every((c) => c.welcomes >= 2) && both());
   await check(
     'restart restores world, characters and accepted positions',
@@ -387,6 +448,80 @@ try {
           c.welcome.worldId === c.firstWelcome.worldId,
       ) && Math.abs(a.welcome.spawn.x - savedX) < 0.15,
   );
+  if (values.combat) {
+    // Reposition only the two disposable characters, never the host's AI.
+    const { DatabaseSync } = await import('node:sqlite');
+    const at = (c, id) => c.scene?.rows.find(n=>n.id===id);
+    const live = (c,id) => {
+      const frame=replicas(c);
+      if (frame && (frame.local!==0 || frame.creatures!==0 || frame.online!==0)) throw Error('Local AI detected on '+c.id);
+      return frame?.rows.find(n=>n.id===id);
+    };
+    const bodies = () => readFileSync(join(worker.dir,'population-out.txt'),'utf8').split('\n')
+      .filter(l=>l.startsWith('n ')).map(l=>{const [,id,x,y,z,yaw,hp,kind,section]=l.split(' ');
+        return {id,x:+x,y:+y,z:+z,hp:+hp,kind,section};});
+    async function stage(target, label) {
+      const joins = clients.map(c=>c.welcomes);
+      await stop();
+      const db = new DatabaseSync(join(root,'data/world.sqlite'));
+      try {
+        const update=db.prepare('UPDATE characters SET x=?,y=?,z=?,yaw=? WHERE player=?');
+        clients.forEach((c,i)=>update.run(target.x+(i?-1.7:1.7),target.y,target.z,i?-Math.PI/2:Math.PI/2,c.id));
+      } finally { db.close(); }
+      await sleep(300);
+      host=await run(root,{simulation});
+      await check('both players see host '+label+' after relocation',()=>clients.every((c,i)=>
+        c.welcomes>joins[i] && Math.hypot(c.actor.x-target.x,c.actor.z-target.z)<6 && live(c,target.id)),18000);
+    }
+    const mutant=bodies().filter(n=>n.kind==='m' && n.hp>0 && /^(dog|cat|boar|flesh|tushkano)/.test(n.section))
+      .sort((a,b)=> Number(!a.section.startsWith('dog'))-Number(!b.section.startsWith('dog')) || a.hp-b.hp)[0];
+    if (!mutant) throw Error('No suitable native mutant in this run');
+    await stage(mutant,mutant.section);
+    const victim=values.mutant ? mutant : bodies().sort((a,b)=>Math.abs(a.x+227.5)-Math.abs(b.x+227.5)).find(n=>n.hp>0.95 && n.section.startsWith('sim_default_stalker_') && n.x < -170 && n.z < -100);
+    if (!victim) throw Error('No ordinary native stalker in Rookie Village');
+    if (!values.mutant) await stage(victim,victim.section);
+    result.combat={target:victim.id, section:victim.section, shots:[]};
+    for (const c of clients) writeFileSync(join(c.dir,'aim.txt'),victim.id);
+    await sleep(550);
+    for(let i=0;i<13 && at(a,victim.id)?.hp>0;i++) {
+      const shooter=i<5?a:b;
+      const current=at(shooter,victim.id);
+      if (current && Math.hypot(current.x-shooter.actor.x,current.z-shooter.actor.z)>4) {
+        await stage(current,'moving target');
+        await sleep(550);
+      }
+      const before=shooter.native.inventory.loaded, shots=shooter.scene.ack;
+      await issue(shooter,'aimnpc');
+      await sleep(400);
+      await issue(shooter,'testweapon');
+      await check('PM consumed a round '+(i+1),()=>shooter.scene.ack>shots &&
+        shooter.native.inventory.loaded===(before || 8)-1,5500);
+      await sleep(850);
+      result.combat.shots.push({shooter:shooter.label ?? shooter.id,hp:clients.map(c=>at(c,victim.id)?.hp)});
+      console.log('shot',i+1,at(a,victim.id)?.hp,at(b,victim.id)?.hp);
+      if (i===0 && !values.mutant) await check('both clients receive the host wound',()=>clients.every(c=>at(c,victim.id)?.hp<1),3200);
+    }
+    await check('server corpse and two matching rendered corpses',()=>clients.every(c=>at(c,victim.id)?.hp===0 &&
+      live(c,victim.id)?.hp===0),4500);
+    const body=at(a,victim.id);
+    if (Math.hypot(a.actor.x-body.x,a.actor.z-body.z)>2.3) await stage(body,'corpse');
+    await sleep(1600);
+    await issue(a,'lootbody');
+    await check('real host inventory transfer reached one client',()=>{
+      const path=join(a.dir,'loot-test.txt');
+      if(!existsSync(path))return false;
+      const receipt=readFileSync(path,'utf8');
+      if(receipt.includes('false')) throw Error(receipt);
+      if (existsSync(join(b.dir,'loot-test.txt'))) throw Error('Unexpected second loot delivery');
+      const [section,status,before,after]=receipt.trim().split(' ');
+      if (status!=='true' || !(+after>+before)) return false;
+      const [,verb,item,count,,ammo]=readFileSync(join(worker.dir,'results.txt'),'utf8').trim().split(' ');
+      if (verb!=='item' || item!==section || +after-+before!==+count*Math.max(1,+ammo)) return false;
+      result.combat.loot={section,before:+before,after:+after,recipient:a.label ?? a.id};
+      return true;
+    },6000);
+  }
+  if (values.combat) await check('both clients follow a moving host creature over two metres',()=>!!result.motion);
   for (const c of [b, a]) {
     c.quitting = true;
     await issue(c, 'quit');
@@ -411,9 +546,12 @@ try {
   process.exitCode = 1;
 } finally {
   clearTimeout(deadline);
+  clearInterval(motionTimer);
   control.abort();
   await Promise.allSettled(clients.map((c) => c.task));
   await stop();
+  simulation?.close();
+  await worker?.stop();
   await master?.close();
   for (const c of clients) {
     if (c.file) c.cli('remove', c.file);
@@ -430,12 +568,16 @@ try {
         'scene.txt.tmp',
         'native.txt',
         'native-test.txt',
-        'npc-test.txt',
+        'replicas.txt',
+        'replica.txt',
+        'loot-test.txt',
+        'aim.txt',
         'weapon-test.txt',
         'sky-target.txt',
         'sky.txt',
       ]) {
         const file = join(c.dir, name);
+        if (name==='replicas.txt' && existsSync(file)) copyFileSync(file,join(report,c.id+'-replicas.txt'));
         if (existsSync(file)) unlinkSync(file);
       }
       const { rmdirSync } = await import('node:fs');

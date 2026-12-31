@@ -1,0 +1,117 @@
+import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { Lua } from 'wasmoon-lua5.1';
+
+const source = readFileSync(new URL('../client/gamedata/scripts/zonem_render.script', import.meta.url), 'utf8');
+
+async function withReplicas(checks) {
+  const lua = await Lua.create();
+  try {
+    lua.ctx.source = source;
+    await lua.doString(String.raw`
+      local objects, paths = {}, {}
+      local human = [[actors\stalker_bandit\stalker_bandit1a]]
+      local dog = [[monsters\dog\dog]]
+      local flat = [[actors\not_a_skeleton]]
+      local bad = [[actors\broken]]
+      local mesh_types = {[human..'.ogf']=3,[dog..'.ogf']=3,[flat..'.ogf']=0,[bad..'.ogf']=10}
+      function getFS()
+        return {
+          exist=function(self, root, path)
+            assert(root=='$game_meshes$')
+            paths[#paths+1]=path
+            return mesh_types[path] ~= nil
+          end,
+          r_open=function() error('Raw mesh readers are unavailable in Monolith') end
+        }
+      end
+      local function get_visible(self) return self.visible end
+      level = {
+        get_attachment=function(name) return objects[name] end,
+        remove_attachment=function(name) objects[name]=nil end,
+        add_attachment=function(name, model)
+          assert(not objects[name] and model==[[dynamics\devices\dev_bolt\dev_bolt]])
+          local object={
+            visible=true, root={x=0,y=0,z=0},
+            get_visible=get_visible,
+            ph_freeze=function(_,value) assert(value) end,
+            set_collidable=function(_,value) assert(not value) end,
+            set_obstacle=function(_,value) assert(not value) end,
+            set_cam_collide=function(_,value) assert(not value) end,
+            set_ph_contact_callback=function(_,callback) assert(not callback()) end,
+            set_position=function(self,x,y,z) self.root={x=x,y=y,z=z} end,
+            set_rotation=function(self,yaw,pitch,bank) self.yaw,self.pitch,self.bank=yaw,pitch,bank end,
+            get_attachment=function(self,child) return self[child] end,
+            add_attachment=function(self,child,asset)
+              assert(child=='body' and mesh_types[asset..'.ogf']==3)
+              self.body={
+                visible=true, get_visible=get_visible, model=asset, motions={},
+                play_motion=function(body,clip) body.motions[#body.motions+1]=clip; return 0 end,
+                force_update_xform=function(body) body.read_xform=true end,
+                get_transform=function(body) assert(body.read_xform); return {c=self.root} end
+              }
+              return self.body
+            end
+          }
+          objects[name]=object
+          return object
+        end
+      }
+      assert(loadstring(source))()
+      local function row(id,x,y,yaw,hp,kind,model)
+        return {id=id,x=x,y=y,z=3,yaw=yaw,hp=hp,kind=kind,model=model,section='stock',target='-'}
+      end
+      local function near(a,b) assert(math.abs(a-b)<0.001, a .. ' != ' .. b) end
+      ${checks}
+    `);
+  } finally {
+    lua.global.close();
+  }
+}
+
+test('population normalizes native visual paths and rejects traversal and unsafe local visuals', () => withReplicas(String.raw`
+  accept_population({
+    row('ok',0,2,0,1,'s','Actors/Stalker_Bandit/Stalker_Bandit1a.OGF'),
+    row('dog',0,2,0,1,'m',dog),
+    row('traversal',0,2,0,1,'s',[[actors\..\thing]]),
+    row('absolute',0,2,0,1,'s',[[C:\actors\thing]]),
+    row('double',0,2,0,1,'s',[[actors\\thing]]),
+    row('wrong_root',0,2,0,1,'m',human),
+    row('wrong_type',0,2,0,1,'s',flat),
+    row('short',0,2,0,1,'s',bad),
+    row('missing',0,2,0,1,'s',[[actors\not_present]])
+  },0)
+  assert(objects.zonem_population_ok.body.model==human)
+  assert(objects.zonem_population_dog.body.model==dog)
+  assert(#inspect_population()==2 and #paths==2)
+  accept_population({row('ok',0,2,0,1,'s',human)},100)
+  assert(#paths==2 and not objects.zonem_population_dog)
+  clear()
+  assert(not next(objects))
+`));
+
+test('population eases over 200 ms, reads live attachment transforms and keeps prone corpses', () => withReplicas(`
+  accept_population({row('bandit',0,2,3.1,1,'s',human),row('dog',0,2,0,1,'m',dog)},0)
+  local bandit,dog_object=objects.zonem_population_bandit,objects.zonem_population_dog
+  accept_population({row('bandit',2,2,-3.1,0.5,'s',human),row('dog',0,2,0,0,'m',dog)},100)
+  frame(200)
+  near(bandit.root.x,1)
+  near(bandit.yaw,180)
+  assert(bandit.body.motions[2]=='norm_run_fwd_0')
+  assert(dog_object.bank==90 and dog_object.pitch==0)
+  near(dog_object.root.y,2.32)
+  frame(300)
+  near(bandit.root.x,2)
+  bandit.root.x=2.1
+  local rows=inspect_population()
+  assert(rows[1]=='bandit 2.100000 2.000000 3.000000 0.500000 s')
+  assert(rows[2]=='dog 0.000000 2.320000 3.000000 0.000000 m')
+  accept_population({row('bandit',2,2,-3.1,0,'s',human),row('dog',0,2,0,1,'m',dog)},400)
+  assert(bandit.pitch==90 and dog_object.bank==0)
+  near(bandit.root.y,2.29)
+  near(dog_object.root.y,2)
+  dog_object.body.visible=false
+  assert(#inspect_population()==1)
+  accept_population({},600)
+  assert(not next(objects))
+`));

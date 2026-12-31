@@ -18,7 +18,11 @@ writeFileSync(
     .replaceAll("'../modules/", "'./modules/")
     .replaceAll("'../master/", "'./master/"),
 );
+writeFileSync(resolve(out,'worker.mjs'),readFileSync(resolve(root,'dedicated/worker.mjs'),'utf8')
+  .replace("'../launcher/controller.mjs'", "'./controller.mjs'"));
+cpSync(resolve(root,'launcher/controller.mjs'),resolve(out,'controller.mjs'));
 for (const file of [
+  'zonem_host.script',
   'start.bat',
   'setup.bat',
   'backup.mjs',
@@ -40,7 +44,8 @@ for (const file of [
   'store.mjs',
   'identity.mjs',
   'persistence.mjs',
-  'native.mjs',
+  'population.mjs',
+  'simulation.mjs',
   'scene.mjs',
   'geometry.mjs',
 ])

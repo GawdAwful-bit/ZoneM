@@ -6,7 +6,7 @@ local registered, hud_active = false, false
 local origin,last_minute,sky_error
 local native_clear
 local test_crouch=false
-local verbs = {idle=true, probe=true, screenshot=true, quit=true, step=true, walk=true, restore=true, alpha=true, bravo=true, turn=true, dropammo=true,takeammo=true,testweapon=true,npchealth=true,downplayer=true,revive=true,crouch=true,stand=true,lookdown=true}
+local verbs = {idle=true, probe=true, screenshot=true, quit=true, step=true, walk=true, restore=true, alpha=true, bravo=true, turn=true, dropammo=true,takeammo=true,testweapon=true,lootbody=true,aimnpc=true,downplayer=true,revive=true,crouch=true,stand=true,lookdown=true}
 local rendering, last_frame, refreshed, render_error
 local function reset()
     if rendering then pcall(zonem_render.clear) end
@@ -245,121 +245,78 @@ local function test_weapon()
 end
 
 
--- Each ID below is both a story ID and an exact character spawn section in stock Anomaly 1.5.3.
-local native_npc_ids = {
-    "esc_2_12_stalker_wolf",
-    "esc_2_12_stalker_fanat",
-    "devushka",
-    "esc_2_12_stalker_trader",
-    "esc_smart_terrain_5_7_loner_mechanic_stalker",
-    "esc_main_base_trader_mlr",
-    "esc_3_16_military_trader",
-}
-local native_npc_known = {}
-for _, id in ipairs(native_npc_ids) do native_npc_known[id] = true end
-
-local function native_npc_number(value, limit)
-    return type(value) == "number" and value == value and math.abs(value) <= limit
+-- The host runs Anomaly's ALife. Player processes never roll their own
+-- population. These hooks apply only to a launcher-managed connection.
+local function replica_mode()
+    return read_file('replica.txt',16)=='client'
+end
+-- Keep stock quest and squad lookups intact. Block their creatures from
+-- entering the player's local simulation after registration completes.
+local pending_local = {}
+local function local_creature(se)
+    return se.id~=db.actor:id() and (IsStalker(se) or IsMonster(se))
 end
 
-local function native_npc_ready()
-    return db and db.actor and level and level.name and level.name() == "l01_escape"
-        and db.OnlineStalkers
-end
-
-local function native_npc_lookup(id)
-    -- Stock _g.script resolves the story ID to the current engine ID and then
-    -- uses level.object_by_id. Offline objects never produce a game_object.
-    local object = get_story_object and get_story_object(id)
-    if object and object:section() == id then return object end
-    for _,handle in ipairs(db.OnlineStalkers) do
-        local npc=level.object_by_id(handle)
-        if npc and npc:section()==id then return npc end
+local function gate_local_creatures()
+    if not db.actor or not next(pending_local) then return end
+    local sim=alife()
+    if not sim then return end
+    for id in pairs(pending_local) do
+        local se=sim:object(id)
+        if se and local_creature(se) then
+            sim:set_switch_online(id,false)
+            sim:set_switch_offline(id,true)
+        end
+        pending_local[id]=nil
     end
 end
 
-local function native_npc_heading(yaw)
-    return (yaw + math.pi) % (2 * math.pi) - math.pi
-end
-
-local function native_npc_sample(id)
-    local npc = native_npc_lookup(id)
-    if not npc then return end
-    local p, dir = npc:position(), npc:direction()
-    local hp = npc:alive() and npc.health or 0
-    if not p or not dir or not native_npc_number(hp, 100)
-        or not native_npc_number(p.x, 100000) or not native_npc_number(p.y, 100000)
-        or not native_npc_number(p.z, 100000) then return end
-    local yaw = dir:getH()
-    if not native_npc_number(yaw, 2 * math.pi) then return end
-    return {id=id, x=p.x, y=p.y, z=p.z, yaw=native_npc_heading(yaw), hp=math.max(0, math.min(1, hp))}
-end
-
-local function native_npcs()
-    local rows = {}
-    if not native_npc_ready() then return rows end
-    for _, id in ipairs(native_npc_ids) do
-        local ok, row = pcall(native_npc_sample, id)
-        if ok and row then rows[#rows+1] = row end
+local function suppress_local_population()
+    if not replica_mode() then return end
+    sim_board.simulation_board.fill_start_position=function(self)
+        self.start_position_filled=true
     end
-    return rows
+    RegisterScriptCallback('on_try_respawn',function(_,flags) flags.disabled=true end)
+    RegisterScriptCallback('server_entity_on_register',function(se,kind)
+        if kind=='se_monster' or kind=='se_stalker' then pending_local[se.id]=true end
+    end)
+    RegisterScriptCallback('actor_on_update',gate_local_creatures)
+end
+local census_at,census_total,census_local,census_online
+local function replica_census()
+    local total,creatures,online=0,0,0
+    alife():iterate_objects(function(se)
+        total=total+1
+        if local_creature(se) then
+            creatures=creatures+1
+            if se.online or level.object_by_id(se.id) then online=online+1 end
+        end
+        return false
+    end)
+    if total>0 then return total,creatures,online end
 end
 
-local function native_npc_mapped(npc, p)
-    local vertex = level.vertex_id(p)
-    if type(vertex) ~= "number" or vertex < 0 or vertex >= 4294967295
-        or not npc:accessible(vertex) then return false end
-    local mapped = level.vertex_position(vertex)
-    return mapped and (mapped.x-p.x)^2 + (mapped.z-p.z)^2 <= 1.5^2
-        and math.abs(mapped.y-p.y) <= 1.5
-end
-
-local function native_npc_apply(row)
-    local npc = native_npc_lookup(row.id)
-    if not npc or not npc:alive() or npc:is_talking() or row.hp <= 0 then return false end
-    local changed = false
-    local hp = npc.health
-    -- Accept shared damage even on the machine controlling movement.
-    if native_npc_number(hp, 100) and hp - row.hp > 0.01 then
-        npc.health = row.hp
-        changed = true
+local function replica_probe()
+    if not read_file('test.flag',1024) then return end
+    local now=time_global()
+    if not census_at or now<census_at or now-census_at>2000 then
+        local ok,total,creatures,online=pcall(replica_census)
+        census_total,census_local,census_online=ok and total or -1,ok and creatures or -1,ok and online or -1
+        census_at=now
     end
-    if row.authority then return changed end
-    local p = npc:position()
-    if p then
-        local d2 = (p.x-row.x)^2 + (p.y-row.y)^2 + (p.z-row.z)^2
-        -- SetNpcPosition invalidates the AI path and animation movement.
-        -- Use it for bounded corrections onto the local navigation graph.
-        if d2 > 1^2 and d2 <= 12^2 then
-            local target = vector():set(row.x, row.y, row.z)
-            if native_npc_mapped(npc, target) then
-                npc:set_npc_position(target)
-                changed = true
-            end
+    local locals=0
+    for id in pairs(db.storage) do
+        if type(id)=='number' and id~=db.actor:id() then
+            local obj=level.object_by_id(id)
+            if obj and (IsMonster(obj) or IsStalker(obj)) then locals=locals+1 end
         end
     end
-    local direction = npc:direction()
-    if direction and math.abs(native_npc_heading(row.yaw - direction:getH())) > 0.2 then
-        npc:set_desired_direction(vector():set(-math.sin(row.yaw), 0, math.cos(row.yaw)))
-        changed = true
+    local visible=zonem_render.inspect_population()
+    local file=io.open(path('replicas.txt'),'wb')
+    if file then
+        file:write(table.concat({locals,census_total,census_local,census_online},' ')..'\n'..table.concat(visible,'\n')..'\nEND\n')
+        file:close()
     end
-    return changed
-end
-
-local function native_sync(rows)
-    if type(rows) ~= "table" or not native_npc_ready() then return 0 end
-    local seen, changed = {}, 0
-    for _, row in ipairs(rows) do
-        if type(row) == "table" and native_npc_known[row.id] and not seen[row.id]
-            and native_npc_number(row.x, 100000) and native_npc_number(row.y, 100000)
-            and native_npc_number(row.z, 100000) and native_npc_number(row.yaw, math.pi + 0.000001)
-            and native_npc_number(row.hp, 1) and row.hp >= 0 then
-            seen[row.id] = true
-            local ok, updated = pcall(native_npc_apply, row)
-            if ok and updated then changed = changed + 1 end
-        end
-    end
-    return changed
 end
 
 -- Read native stock on the actor update thread. Keep the returned scalars only.
@@ -710,6 +667,156 @@ local function drops_test(verb)
     return false
 end
 
+-- ZoneM local inventory grant. The caller must authenticate and deduplicate the
+-- server's grant before calling, on a game update with a live local actor.
+-- count is the number of items/boxes (default 1); ammo is rounds per box.
+-- On success returns true. On failure returns false, reason, and the number of
+-- known retained items, or nil when the native outcome could not be verified.
+-- Do not retry a failed grant automatically.
+
+local MAX_COUNT = 16
+local MAX_BOX_ROUNDS = 100
+
+-- Fixed section AND class allowlists from the stock item LTX files and
+-- class_registrator.script. Per-build clsid values are resolved at call time.
+local classes = {
+    II_FOOD = "obj_food",
+    II_ATTCH = "obj_attachable",
+    AMMO_S = "wpn_ammo_s"
+}
+
+local function stock_class(section)
+    if type(section)~='string' or not section:match('^[%w_%.%-]+$') or #section>96 then return end
+    local ini=system_ini()
+    if not ini:section_exist(section) or not ini:line_exist(section,'class') then return end
+    local class=ini:r_string(section,'class')
+    if class=='II_FOOD' or class=='II_ATTCH' or class=='AMMO_S' then return class end
+end
+
+local function integer_in(value, minimum, maximum)
+    return type(value) == "number" and value >= minimum and value <= maximum
+        and value == math.floor(value)
+end
+
+local function owns_created(item, section, class_id, owner_id)
+    return item and integer_in(item.id, 1, 65534) and item.parent_id == owner_id
+        and item:section_name() == section and item:clsid() == class_id
+end
+
+local function grant_native(section, count, condition, ammo)
+    if type(section) ~= "string" or not stock_class(section) then return false, "section-not-allowed", 0 end
+    if count == nil then count = 1 end
+    if not integer_in(count, 1, MAX_COUNT) then return false, "invalid-count", 0 end
+    if condition ~= nil and (type(condition) ~= "number" or not (condition >= 0 and condition <= 1)) then
+        return false, "invalid-condition", 0
+    end
+    if ammo ~= nil and not integer_in(ammo, 0, MAX_BOX_ROUNDS) then return false, "invalid-ammo", 0 end
+
+    local created = {}
+    local owner_id, class_id
+    local in_create = false
+    local applying_condition = false
+    local seen = {}
+
+    local function rollback()
+        local retained = #created
+        for i = #created, 1, -1 do
+            local item = created[i]
+            local ok, released = pcall(function()
+                if owns_created(item, section, class_id, owner_id) then
+                    return alife_release(item)
+                end
+            end)
+            if ok and released == true then retained = retained - 1 end
+        end
+        return retained
+    end
+
+    local ok, success, reason, retained = pcall(function()
+        local actor = db and db.actor
+        if not actor or not actor:alive() or not alife() then return false, "actor-unavailable", 0 end
+        owner_id = actor:id()
+        if not integer_in(owner_id, 0, 65534) then return false, "actor-unavailable", 0 end
+
+        local config = system_ini()
+        local expected = stock_class(section)
+        class_id = clsid and clsid[classes[expected]]
+        if type(class_id) ~= "number" or not config:section_exist(section)
+            or not config:line_exist(section, "class")
+            or config:r_string(section, "class") ~= expected
+            or config:r_clsid(section, "class") ~= class_id
+            or (config:line_exist(section, "quest_item") and config:r_bool(section, "quest_item")) then
+            return false, "unexpected-config", 0
+        end
+
+        local options
+        if expected == "AMMO_S" then
+            if not config:line_exist(section, "box_size") then return false, "unexpected-config", 0 end
+            local capacity = config:r_u32(section, "box_size")
+            if not integer_in(capacity, 1, MAX_BOX_ROUNDS) or IsItem("ammo", section) ~= capacity then
+                return false, "unexpected-config", 0
+            end
+            local rounds = ammo or capacity
+            if not integer_in(rounds, 1, capacity) then return false, "invalid-ammo", 0 end
+            options = { ammo = rounds }
+        elseif ammo ~= nil and ammo ~= 0 then
+            return false, "invalid-ammo", 0
+        end
+
+        if condition ~= nil and not utils_item.is_degradable(nil, section) then
+            if condition ~= 1 then return false, "condition-unsupported", 0 end
+            condition = nil
+        end
+        if type(alife_create_item) ~= "function" or type(alife_release) ~= "function"
+            or (condition ~= nil and type(alife_process_item) ~= "function") then
+            return false, "inventory-api-unavailable", 0
+        end
+
+        for _ = 1, count do
+            in_create = true
+            local result = alife_create_item(section, actor, options)
+            local item = result
+            if options and type(result) == "table" then
+                if #result == 0 then item = nil
+                elseif #result == 1 then item = result[1]
+                else return false, "unexpected-native-result", nil end
+            end
+            if not item then
+                in_create = false
+                return false, "create-failed", rollback()
+            end
+            if not owns_created(item, section, class_id, owner_id) or seen[item.id] then
+                return false, "unexpected-native-result", nil
+            end
+            seen[item.id] = true
+            created[#created + 1] = item
+            in_create = false
+        end
+
+        -- Queue condition only after all items have been created. This avoids
+        -- rolling back items whose IDs are already queued in the stock processor.
+        if condition ~= nil then
+            applying_condition = true
+            for _, item in ipairs(created) do
+                alife_process_item(section, item.id, { cond = condition })
+            end
+        end
+        return true
+    end)
+
+    if not ok then
+        if applying_condition then return false, "condition-queue-failed", #created end
+        if in_create then
+            rollback()
+            return false, "native-error", nil
+        end
+        return false, "native-error", rollback()
+    end
+    if not success and in_create then rollback() end
+    return success, reason, retained
+end
+
+
 local scene_key, scene_seq, scene_serial, scene_last, scene_actions, won, sound_seen
 local downed,recover,revives,ally_hp=false,0,0,{}
 local function scene_reset()
@@ -727,18 +834,13 @@ end
 
 native_clear=function()
     scene_reset()
+    if zonem_render and zonem_render.accept_population then zonem_render.accept_population({},time_global()) end
     drops_clear()
 end
 local sound
 local function native_sound(p)
     if not sound then sound=sound_object([[weapons\pm\pm_shoot1]]) end
     sound:play_at_pos(db.actor,vector():set(p.x,p.y+1.4,p.z),0,sound_object.s3d)
-end
-local function npc_hit(npc, amount, _, shooter)
-    if not scene_key or not shooter or not db.actor or shooter:id() ~= db.actor:id() then return end
-    if not npc or not amount or amount <= 0 then return end
-    local id=npc:section()
-    if native_npc_known[id] then scene_action('hit',id,0) end
 end
 local function before_death(_,flags)
     if not scene_key or not refreshed or time_global()-refreshed>1800 or level.name()~='l01_escape' then return end
@@ -748,7 +850,13 @@ local function before_death(_,flags)
     flags.ret_value=false
     downed=true
 end
+local nearest_body,aim_target,loot_probe
+local function loot_nearest()
+    if nearest_body and not downed then scene_action('loot',nearest_body,0) end
+end
 local function revive(key)
+    if scene_key and nearest_body and dik_to_bind(key)==key_bindings.kUSE
+        and not (level.get_target_obj and level.get_target_obj()) then loot_nearest() end
     if key~=44 or not scene_key or not refreshed then return end
     if downed then scene_action('revive','self',0); return end
     local pos=db.actor:position()
@@ -767,7 +875,7 @@ local function native_step(lvl,now)
     end
     if scene_last and now>=scene_last and now-scene_last<250 then return end
     scene_last=now
-    local data=read_file('scene.txt',16384)
+    local data=read_file('scene.txt',65536)
     if not data or data:sub(-4)~='END\n' then return end
     local key,ack,isdown,heals,cooldown=data:match('^([%x%-]+) (%d+) (%d) (%d+) (%d+)\n')
     if not key then return end
@@ -791,7 +899,17 @@ local function native_step(lvl,now)
         local t={}
         for v in line:gmatch('%S+') do t[#t+1]=v end
         if t[1]=='n' then
-            rows[#rows+1]={id=t[2],x=number(t[3]),y=number(t[4]),z=number(t[5]),yaw=number(t[6]),hp=number(t[7]),authority=t[8]=='1'}
+            rows[#rows+1]={id=t[2],x=number(t[3]),y=number(t[4]),z=number(t[5]),yaw=number(t[6]),hp=number(t[7]),kind=t[8],section=t[9],model=t[10],target=t[11]}
+        elseif t[1]=='r' and not won['r'..t[2]] then
+            won['r'..t[2]]=true
+            local before=read_file('test.flag',1024) and native_inventory()
+            local ok,reason=grant_native(t[3],number(t[4]),number(t[5]),number(t[6]))
+            if not ok then printf('ZoneM item delivery failed %s',tostring(reason)) end
+            if before then
+                local n=before.items[t[3]] or 0
+                local amount=number(t[4])*math.max(1,number(t[6]))
+                loot_probe={section=t[3],before=n,expected=n+amount,ok=ok,reason=reason}
+            end
         elseif t[1]=='d' then
             drops[#drops+1]={id=t[2],x=number(t[3]),y=number(t[4]),z=number(t[5]),count=number(t[6]),source=t[7]}
         elseif t[1]=='w' and not won[t[2]] then
@@ -808,26 +926,36 @@ local function native_step(lvl,now)
             sound_seen[t[2]]=value
         end
     end
-    local samples=native_npcs()
-    local applied=native_sync(rows)
+    nearest_body,aim_target=nil,nil
+    local aim=read_file('test.flag',1024) and read_file('aim.txt',64)
+    local origin,best=db.actor:position(),2.5^2
+    for _,row in ipairs(rows) do
+        local d2=(row.x-origin.x)^2+(row.y-origin.y)^2+(row.z-origin.z)^2
+        if aim and row.id==aim then aim_target=row end
+        if row.hp==0 and d2<=best then nearest_body,best=row.id,d2 end
+    end
+    zonem_render.accept_population(rows,now)
+    replica_probe()
     drops_update(drops,now,tonumber(ack))
     local inv,err=native_inventory()
     if not inv then error(err) end
+    if loot_probe and (not loot_probe.ok or inv.items[loot_probe.section]==loot_probe.expected) then
+        local result=io.open(path('loot-test.txt'),'wb')
+        if result then
+            result:write(table.concat({loot_probe.section,tostring(loot_probe.ok),loot_probe.before,
+                inv.items[loot_probe.section] or 0,tostring(loot_probe.reason)},' '))
+            result:close()
+            loot_probe=nil
+        end
+    end
     local pos=db.actor:position()
     scene_seq=scene_seq+1
     local lines={string.format('%s %d %.5f %s %d %d',scene_key,scene_seq,math.min(1,math.max(0,inv.hp)),
         inv.weapon,inv.loaded,inv.items.ammo_9x18_fmj or 0)}
-    local count=0
-    for _,v in ipairs(samples) do
-        if (pos.x-v.x)^2+(pos.y-v.y)^2+(pos.z-v.z)^2<118^2 and count<12 then
-            lines[#lines+1]=string.format('n %s %.4f %.4f %.4f %.6f %.5f',v.id,v.x,v.y,v.z,v.yaw,v.hp)
-            count=count+1
-        end
-    end
     for _,a in ipairs(scene_actions) do lines[#lines+1]=string.format('a %d %s %s %d',a.seq,a.action,a.id,a.count)..a.coords end
     local f=io.open(path('native.txt'),'wb')
     if f then f:write(table.concat(lines,'\n')..'\nEND\n'); f:close() end
-    return string.format('%d %d %d %d %d',count,#rows,applied,#drops,scene_seq)
+    return string.format('%d %d %d %d %d',0,#rows,0,#drops,scene_seq)
 end
 
 local function native_update(lvl,now)
@@ -894,6 +1022,7 @@ local function show_nearest(pos, now)
                 local hp=ally_hp[nearest.id]
                 text=text..(hp==0 and '  Down  |  Z revive nearby' or string.format('  HP %d',math.ceil(hp*100)))
             end
+            if nearest_body and not downed then text=text..'  |  Use to loot' end
             if downed then text=text..(recover>0 and ('  |  Down  '..recover..'s') or '  |  Z recover') end
             static:wnd():TextControl():SetText(text)
             hud_active = true
@@ -978,9 +1107,11 @@ local function update()
             elseif command == 'crouch' then test_crouch=true
             elseif command == 'stand' then test_crouch=false
             elseif command == 'lookdown' then db.actor:set_actor_direction(-device().cam_dir:getH(),0.88)
-            elseif command == 'npchealth' then
-                local npc=native_npc_lookup('esc_2_12_stalker_fanat')
-                if npc and npc:alive() then npc.health=0.90 end
+            elseif command == 'aimnpc' and aim_target then
+                local p,n=device().cam_pos,aim_target
+                local d=vector():set(n.x-p.x,n.y+(n.kind=='m' and 0.52 or 1.25)-p.y,n.z-p.z)
+                db.actor:set_actor_direction(-d:getH(),-math.atan2(d.y,math.sqrt(d.x*d.x+d.z*d.z)))
+            elseif command == 'lootbody' then loot_nearest()
             elseif command == 'downplayer' then bind_stalker_ext.actor_on_before_death(nil,db.actor:id())
             elseif command == 'revive' then revive(44)
             elseif command == 'testweapon' then
@@ -1002,8 +1133,13 @@ function on_game_start()
         rendering = level and type(level.add_attachment) == 'function'
         if rendering then RegisterScriptCallback('actor_on_net_destroy', reset) end
         if rendering then
-            pcall(register_weapon,function(id,count) scene_action('shot',id,count) end)
-            RegisterScriptCallback('npc_on_hit_callback',npc_hit)
+            pcall(register_weapon,function(id,count)
+                local seq=scene_action('shot',id,count)
+                if not seq then return end
+                local p,d=device().cam_pos,device().cam_dir
+                scene_actions[#scene_actions].coords=string.format(' %.4f %.4f %.4f %.6f %.6f %.6f',p.x,p.y,p.z,d.x,d.y,d.z)
+            end)
+            suppress_local_population()
             RegisterScriptCallback('actor_on_before_death',before_death)
             RegisterScriptCallback('on_key_press',revive)
         end

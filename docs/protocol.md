@@ -32,15 +32,15 @@ The server chooses profile authentication when `publicKey` is present. It reject
 
 The public key identifies the player across renames and servers. A player who changes keys receives a new ID. Each server keeps its own gameplay database. Display names can change without changing the character ID. Revoking an account blocks admission and disconnects an active session.
 
-## World state in 0.5
+## World state on the host simulation branch
 
 A dedicated welcome includes `worldId`, optional `characterId`, and a `restored` flag. Movement frames accept a three-bit `flags` value for crouching, outfit present and firearm drawn. These are cosmetic hints. A delta row may append a display name or null followed by the flags value. Clients map those hints to local assets.
 
 The `clock` message carries minutes since midnight and one of four local weather presets. A persisted epoch advances the clock at six game seconds per real second even with zero connected players. Local effects can temporarily override weather. Time reconciliation uses the engine's forward-only minute adjustment, so clients can drift after sleep or fast travel.
 
-A `scene` report contains a native health, weapon and ammo sample, up to 12 NPC observations and up to six sequenced actions. The server acknowledges processed actions, returns nearby player and NPC observations, and resolves the first eligible claim on each session drop. A report references an existing accepted Cordon pose. The server checks drop distance, observed reserve loss, pickup proximity and optional static geometry. A dropped item belongs to this connection and disappears from other games on departure.
+A `scene` report contains a native player health, weapon and ammo sample and up to six sequenced actions. The server acknowledges processed actions, returns nearby player and NPC observations, and resolves the first eligible claim on each session drop. A report references an existing accepted Cordon pose. The server checks drop distance, observed reserve loss, pickup proximity and optional static geometry. A dropped item belongs to this connection and disappears from other games on departure.
 
-For named NPCs, one observer supplies the movement sample until departure or timeout. Nonlethal damage from another observer requires a weapon event, a matching native hit report, a new health decrease, agreement on the NPC position and a facing check. Game reports are trusted inputs. These checks cannot prove a bullet trajectory or prevent a modified client from fabricating observations.
+The [host simulation](simulation.md) is the sole source of NPC and mutant snapshots. A player that includes nonempty NPC observations receives no acknowledgement for that frame. Player shots include an origin and direction. The server selects the closest eligible hit using host positions and requests a native hit on the private worker. Loot requests identify only the corpse. Only the host may choose and release the inventory object. A separate process feeds the server through a local directory, never the player port.
 
 Downed players stop moving on the server. A nearby teammate can request revival. A player can recover alone after 20 seconds. A short same-run reconnect keeps the original deadline. Restarting the host resets this session state. Only character identity, accepted pose and world clock persist across a host restart for the base playtest.
 

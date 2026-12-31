@@ -1,0 +1,594 @@
+-- This separate host process owns ALife. No peer can publish an entity snapshot.
+local function path(name)
+    return getFS():update_path('$app_data_root$', 'zonem/' .. name)
+end
+
+local function read_file(name, limit)
+    local f = io.open(path(name), 'rb')
+    if not f then return nil end
+    local data = f:read(limit + 1) or ''
+    f:close()
+    if #data > limit then return nil end
+    return data
+end
+
+local worker_records, worker_keys, worker_ALife_online = {}, {}, {}
+local worker_seq, worker_epoch, worker_generation = nil, nil, 0
+local worker_last_write, worker_last_scan
+local worker_active, worker_callbacks = false, false
+
+local function worker_cordon()
+    return db and db.actor and level and level.name and level.name() == 'l01_escape'
+end
+
+local function worker_number(value, bound)
+    return type(value) == 'number' and value == value and math.abs(value) <= bound
+end
+
+local function worker_engine_id(id)
+    return worker_number(id, 65534) and id >= 0 and id % 1 == 0
+end
+
+local function worker_init_sequence()
+    if worker_seq then return end
+    local previous = read_file('population-out.txt', 8 * 1024 * 1024)
+    local saved = previous and previous:sub(-4) == 'END\n' and tonumber(previous:match('^(%d+)\n'))
+    worker_seq = worker_number(saved, 9007199254740990) and saved or 0
+    -- A new Lua worker in the same mailbox starts a different identity epoch.
+    worker_epoch = string.format('%.0f%016.0f', os.time(), worker_seq)
+end
+
+local function worker_retire(id)
+    local record = worker_records[id]
+    if not record then return end
+    worker_keys[record.key] = nil
+    worker_records[id] = nil
+end
+
+local function worker_kind(npc)
+    if (npc.is_monster and npc:is_monster()) or (IsMonster and IsMonster(npc)) then return 'm' end
+    if (npc.is_stalker and npc:is_stalker()) or (IsStalker and IsStalker(npc)) then return 's' end
+end
+
+local function worker_resolve_id(npc)
+    local engine_id = npc:id()
+    if not worker_engine_id(engine_id) or engine_id == db.actor:id() then return end
+    local kind = worker_kind(npc)
+    if not kind then return end
+    local name, section = npc:name(), npc:section()
+    if type(name) ~= 'string' or type(section) ~= 'string' or #section > 96 or
+        not section:match('^[A-Za-z0-9_.%-]+$') then return end
+
+    local record = worker_records[engine_id]
+    if record and record.name == name and record.section == section and record.kind == kind then
+        return record.key
+    end
+    worker_retire(engine_id)
+    worker_init_sequence()
+    worker_generation = worker_generation + 1
+    local key = string.format('e%d_%s%08d', engine_id, worker_epoch, worker_generation)
+    worker_records[engine_id] = { key = key, name = name, section = section, kind = kind }
+    worker_keys[key] = engine_id
+    return key
+end
+
+local function worker_id(npc)
+    if not npc or not worker_cordon() then return end
+    local ok, id = pcall(worker_resolve_id, npc)
+    if ok then return id end
+end
+
+local function worker_lookup(id)
+    if type(id) ~= 'string' or not worker_cordon() then return end
+    local engine_id = worker_keys[id]
+    if not engine_id then return end
+    local npc = level.object_by_id(engine_id)
+    if npc and worker_id(npc) == id then return npc end
+end
+
+local function worker_on_unregister(se)
+    if not se then return end
+    local id = se.id
+    worker_retire(id)
+    worker_ALife_online[id] = nil
+end
+
+local function worker_ignore_actor(_, enemy, flags)
+    if worker_active and enemy and flags and db.actor and enemy:id() == db.actor:id() then
+        flags.override = true
+        flags.result = false
+    end
+end
+
+local function worker_scan_ALife(now)
+    if worker_last_scan and now >= worker_last_scan and now - worker_last_scan < 2000 then return end
+    worker_last_scan = now
+    local sim = alife and alife()
+    if not sim then return end
+    if sim.iterate_objects then
+        local online = {}
+        local ok = pcall(function()
+            sim:iterate_objects(function(se)
+                if se.online == true and worker_engine_id(se.id) then online[se.id] = true end
+                return false
+            end)
+        end)
+        if ok then worker_ALife_online = online end
+    end
+    -- Preserve the key of an offline CSE. A destroyed CSE can free its engine ID.
+    for id in pairs(worker_records) do
+        if not level.object_by_id(id) and not sim:object(id) then worker_retire(id) end
+    end
+end
+
+local function worker_model(npc)
+    local model = npc.get_visual_name and npc:get_visual_name()
+    if type(model) ~= 'string' or #model > 160 or model:find('..', 1, true) or
+        not model:match('^[A-Za-z0-9_][A-Za-z0-9_%.%-%/\\]*$') then return '-' end
+    return model
+end
+
+local function worker_target(npc, kind)
+    local enemy
+    if kind == 'm' then
+        enemy = npc.get_enemy and npc:get_enemy()
+    else
+        enemy = npc.best_enemy and npc:best_enemy()
+    end
+    if enemy then return enemy:id() end
+end
+
+local function worker_sample(engine_id)
+    local npc = level.object_by_id(engine_id)
+    local key = npc and worker_resolve_id(npc)
+    if not key then return end
+    local record = worker_records[engine_id]
+    local p = npc:position()
+    if not p or not worker_number(p.x, 100000) or not worker_number(p.y, 100000) or
+        not worker_number(p.z, 100000) then return end
+
+    local direction = npc:direction()
+    local yaw = direction and direction:getH()
+    if worker_number(yaw, 2 * math.pi) then
+        yaw = (yaw + math.pi) % (2 * math.pi) - math.pi
+        -- Keep the printed value inside the exact wire bounds after rounding.
+        record.yaw = math.max(-3.14159265, math.min(3.14159265, yaw))
+    end
+    local alive = npc:alive()
+    local hp = alive and npc.health or 0
+    if not worker_number(hp, 100) then return end
+    local have_model, model = pcall(worker_model, npc)
+    if have_model and model ~= '-' then record.model = model end
+    -- A missing visual should never invalidate every other entity in the frame.
+    if not record.model then return end
+    local target
+    if alive then
+        local ok, value = pcall(worker_target, npc, record.kind)
+        if ok then target = value end
+    end
+    return {
+        key = key, x = p.x, y = p.y, z = p.z, yaw = record.yaw or 0,
+        hp = math.max(0, math.min(1, hp)), kind = record.kind, section = record.section,
+        model = record.model, target = target,
+    }
+end
+
+local function worker_publish(lines)
+    local output = path('population-out.txt')
+    -- Monolith omits os.rename. Readers only consume a complete, strictly
+    -- increasing sequence with the final END marker and valid rows.
+    local f=io.open(output,'wb')
+    if not f then return false end
+    local ok=f:write(table.concat(lines,'\n'),'\nEND\n')
+    return f:close() and ok
+end
+
+local function worker_step(now)
+    worker_active = worker_cordon() and true or false
+    if not worker_active or not worker_number(now, 9007199254740991) then return false end
+    if worker_last_write and now >= worker_last_write and now - worker_last_write < 200 then return false end
+    worker_last_write = now
+    worker_init_sequence()
+    if not worker_callbacks and RegisterScriptCallback then
+        RegisterScriptCallback('server_entity_on_unregister', worker_on_unregister)
+        -- This affects only stock script enemy evaluations targeting the
+        -- private actor. All other targets and native ALife scheduling remain.
+        RegisterScriptCallback('on_enemy_eval', worker_ignore_actor)
+        worker_callbacks = true
+    end
+
+    worker_scan_ALife(now)
+    local candidates, rows, identities = {}, {}, {}
+    for id in pairs(db.storage or {}) do
+        if worker_engine_id(id) then candidates[id] = true end
+    end
+    for id in pairs(worker_ALife_online) do candidates[id] = true end
+    for id in pairs(candidates) do
+        local ok, row = pcall(worker_sample, id)
+        if ok and row then
+            rows[#rows + 1] = row
+            identities[id] = row.key
+        end
+    end
+    table.sort(rows, function(a, b) return a.key < b.key end)
+    local next_seq = worker_seq + 1
+    local actor_id = db.actor:id()
+    local lines = { string.format('%.0f', next_seq) }
+    for _, row in ipairs(rows) do
+        local target = row.target == actor_id and 'actor' or identities[row.target] or '-'
+        lines[#lines + 1] = string.format('n %s %.4f %.4f %.4f %.8f %.5f %s %s %s %s',
+            row.key, row.x, row.y, row.z, row.yaw, row.hp, row.kind, row.section, row.model, target)
+    end
+    if not worker_publish(lines) then return false end
+    worker_seq = next_seq
+    return true
+end
+
+-- body_items(npc) lists transferable corpse entries. body_release(npc, token) consumes one and
+-- returns its live row, or nil if the token/body/item is stale. Tokens are scoped to this worker
+-- run and corpse lifetime, so refresh the list after a level change or a failed claim.
+-- Each row counts one native inventory object or one virtual mutant part. Ammo is rounds in
+-- that box/magazine, otherwise zero. A virtual part has no native condition yet and reports 1.
+-- Human loot has to be online and generated by stock death handling. Ground weapons and
+-- actor/NPC inventories are never released. Mutants roll once into stock saved virtual loot,
+-- with no item creation, player harvest bonuses, animation, inventory transfer, or GUI calls.
+-- Stock AI can change a corpse's availability independently. Callers own range/interaction
+-- validation and delivery of the returned row; this helper only consumes the native source.
+
+local corpse_states = {}
+local corpse_serial = 0
+local corpse_registered = false
+local corpse_decay
+
+local function corpse_integer(value, max)
+    return type(value) == 'number' and value >= 0 and value <= max and value % 1 == 0
+end
+
+local function corpse_section(value)
+    return type(value) == 'string' and #value > 0 and #value <= 128
+end
+
+local function corpse_token(prefix, index)
+    corpse_serial = corpse_serial + 1
+    return prefix .. '-' .. tostring(index) .. '-' .. string.format('%.0f', corpse_serial)
+end
+
+local function corpse_forget(npc)
+    if npc then corpse_states[npc:id()] = nil end
+end
+
+local function corpse_reset()
+    corpse_states = {}
+end
+
+local function corpse_state(npc, create)
+    if not npc then return nil end
+    local kind
+    if IsStalker(npc) then kind = 'stalker'
+    elseif IsMonster(npc) or (clsid and clsid.crow ~= nil and npc:clsid() == clsid.crow) then kind = 'mutant' end
+    if not kind or npc:alive() ~= false then return nil end
+    local id, name = npc:id(), npc:name()
+    local actor = db and db.actor
+    if not corpse_integer(id, 65534) or (actor and actor:id() == id) then return nil end
+    local current = level.object_by_id(id)
+    if not current or current:name() ~= name or current:alive() ~= false then return nil end
+    local state = corpse_states[id]
+    if state and (state.name ~= name or state.kind ~= kind) then
+        corpse_states[id] = nil
+        state = nil
+    end
+    if not state and create then
+        if not corpse_registered then
+            RegisterScriptCallback('npc_on_net_destroy', corpse_forget)
+            RegisterScriptCallback('monster_on_net_destroy', corpse_forget)
+            RegisterScriptCallback('on_before_level_changing', corpse_reset)
+            RegisterScriptCallback('actor_on_net_destroy', corpse_reset)
+            corpse_registered = true
+        end
+        state = { id = id, name = name, kind = kind, native = {}, parts = {}, tokens = {}, section_index = 0 }
+        corpse_states[id] = state
+    end
+    return state, current
+end
+
+local function corpse_owned(item, body_id)
+    if not item then return nil end
+    local parent = item:parent()
+    if not parent or parent:id() ~= body_id then return nil end
+    local server = alife_object(item:id())
+    if server and server.parent_id == body_id then return server end
+    return nil
+end
+
+local function corpse_native_row(item, token)
+    local condition = item:condition()
+    if type(condition) ~= 'number' or condition ~= condition then condition = 1 end
+    local ammo = 0
+    if item:is_ammo() then ammo = item:ammo_get_count()
+    elseif item:is_weapon() then ammo = item:get_ammo_in_magazine() end
+    if not corpse_integer(ammo, 2147483647) then ammo = 0 end
+    return {
+        token = token, section = item:section(), count = 1,
+        condition = math.max(0, math.min(1, condition)), ammo = ammo,
+    }
+end
+
+local function corpse_native_items(npc, state)
+    local present, rows = {}, {}
+    npc:iterate_inventory(function(_, item)
+        if not item then return false end
+        local id, section = item:id(), item:section()
+        if present[id] or not corpse_integer(id, 65534) or not corpse_section(section) then return false end
+        -- Consider an asynchronously released object present until it disappears from the native iterator.
+        present[id] = true
+        if not corpse_owned(item, state.id) then return false end
+        local record = state.native[id]
+        if record and record.section ~= section then
+            state.tokens[record.token], state.native[id] = nil, nil
+            record = nil
+        end
+        if not record then
+            record = { id = id, section = section, token = corpse_token('i', id) }
+            state.tokens[record.token], state.native[id] = record, record
+        end
+        if not record.spent and not record.busy then rows[#rows + 1] = corpse_native_row(item, record.token) end
+        return false
+    end, npc)
+    for id, record in pairs(state.native) do
+        if not present[id] and not record.busy then state.tokens[record.token], state.native[id] = nil, nil end
+    end
+    table.sort(rows, function(a, b) return a.token < b.token end)
+    return rows
+end
+
+local function corpse_looted(value)
+    return value == true or value == 'true'
+end
+
+local function corpse_mutant_loot(npc, state, roll)
+    if corpse_looted(se_load_var(state.id, state.name, 'looted')) or corpse_looted(load_var(npc, 'looted', nil)) then
+        return nil
+    end
+    local storage = db and db.storage and db.storage[state.id]
+    if not storage then return nil end
+    if storage.death_time and game and game.get_game_time then
+        if not corpse_decay then
+            local settings = ini_file('items\\settings\\mutant_loot.ltx')
+            corpse_decay = settings:r_float_ex('mutant_loot_mod', 'decay_time') or 7200
+        end
+        if game.get_game_time():diffSec(storage.death_time) > corpse_decay then return nil end
+    end
+    local loot = load_var(npc, 'loot', nil)
+    if type(loot) == 'table' then return loot end
+    if not roll or state.rolling or (loot ~= nil) then return nil end
+    if not ui_mutant_loot or type(ui_mutant_loot.loot_mutant) ~= 'function' then return nil end
+    loot = {}
+    state.rolling = true
+    -- Pass the corpse as the unused recipient to avoid updating the worker actor's guide.
+    local ok = pcall(ui_mutant_loot.loot_mutant, npc:section(), npc:clsid(), loot, npc, true, npc)
+    state.rolling = false
+    if not ok then return nil end
+    save_var(npc, 'loot', loot)
+    if load_var(npc, 'loot', nil) ~= loot then return nil end
+    return loot
+end
+
+local function corpse_part_count(row)
+    return type(row) == 'table' and corpse_integer(row.count, 256) and row.count or 0
+end
+
+local function corpse_part_row(record)
+    return { token = record.token, section = record.section, count = 1, condition = 1, ammo = 0 }
+end
+
+local function corpse_sync_parts(loot, state)
+    local sections = {}
+    for section, part in pairs(state.parts) do
+        local count = corpse_part_count(loot[section])
+        while #part.slots > count do
+            state.tokens[table.remove(part.slots).token] = nil
+        end
+    end
+    for section, row in pairs(loot) do
+        if corpse_section(section) and corpse_part_count(row) > 0 then sections[#sections + 1] = section end
+    end
+    table.sort(sections)
+    local output = {}
+    for _, section in ipairs(sections) do
+        local part = state.parts[section]
+        if not part then
+            state.section_index = state.section_index + 1
+            part = { index = state.section_index, slots = {} }
+            state.parts[section] = part
+        end
+        while #part.slots < corpse_part_count(loot[section]) do
+            local record = { token = corpse_token('m', part.index), section = section }
+            part.slots[#part.slots + 1] = record
+            state.tokens[record.token] = record
+        end
+        for _, record in ipairs(part.slots) do output[#output + 1] = corpse_part_row(record) end
+    end
+    return output
+end
+
+local function body_items(npc)
+    local state, current = corpse_state(npc, true)
+    if not state then return {} end
+    if state.kind == 'stalker' then return corpse_native_items(current, state) end
+    local loot = corpse_mutant_loot(current, state, true)
+    return corpse_sync_parts(loot or {}, state)
+end
+
+local function corpse_release_native(state, record)
+    if record.busy or record.spent then return nil end
+    local item = level.object_by_id(record.id)
+    if not item or item:section() ~= record.section then return nil end
+    local server = corpse_owned(item, state.id)
+    if not server then return nil end
+    local row = corpse_native_row(item, record.token)
+    record.busy = true
+    local ok, released = pcall(alife_release, server)
+    record.busy = false
+    if not ok or released ~= true then return nil end
+    record.spent = true
+    state.tokens[record.token] = nil
+    return row
+end
+
+local function corpse_release_part(npc, state, token)
+    local loot = corpse_mutant_loot(npc, state, false)
+    corpse_sync_parts(loot or {}, state)
+    local record = state.tokens[token]
+    if not loot or not record then return nil end
+    local row = loot[record.section]
+    local count = corpse_part_count(row)
+    if count < 1 then return nil end
+    local slots = state.parts[record.section].slots
+    for i, slot in ipairs(slots) do
+        if slot == record then table.remove(slots, i); break end
+    end
+    state.tokens[token] = nil
+    row.count = count - 1
+    if row.count == 0 then loot[record.section] = nil end
+    save_var(npc, 'loot', loot)
+    if next(loot) == nil then
+        -- AI looting checks for the string 'true'; the stock actor also treats it as looted.
+        se_save_var(state.id, state.name, 'looted', 'true')
+        if xr_corpse_detection then xr_corpse_detection.set_valuable_loot(state.id, false) end
+    end
+    return corpse_part_row(record)
+end
+
+local function body_release(npc, token)
+    if type(token) ~= 'string' or #token > 48 or not token:match('^[im]%-%d+%-%d+$') then return nil end
+    local state, current = corpse_state(npc, false)
+    local record = state and state.tokens[token]
+    if not record then return nil end
+    if state.kind == 'stalker' then return corpse_release_native(state, record) end
+    return corpse_release_part(current, state, token)
+end
+
+local function zm_death_target(npc)
+    local actor = db and db.actor
+    if not npc or not actor or not level or not level.object_by_id then return end
+    local id = npc:id()
+    if id == actor:id() then return end
+    local current = level.object_by_id(id)
+    if not current or current:name() ~= npc:name() or current:section() ~= npc:section() then return end
+
+    -- Prefer the stock Monolith class bindings. Anomaly also exposes CLSID
+    -- checks for builds without those exports. IsStalker can include the actor.
+    local stalker = current.is_stalker and current:is_stalker()
+    local mutant = current.is_monster and current:is_monster()
+    if not stalker and not mutant then
+        stalker = type(IsStalker) == "function" and IsStalker(current)
+        mutant = type(IsMonster) == "function" and IsMonster(current)
+    end
+    if not stalker and not mutant then return end
+    if not current:alive() or current:death_time() ~= 0 then return end
+    return current, actor
+end
+
+local zm_hurt_bones = {"bip01_spine", "bip01_spine1", "bip01_pelvis", "bip01"}
+
+local function apply_hit(npc, amount)
+    if type(amount) ~= "number" or amount ~= amount or amount <= 0 or amount > 10 then return false end
+    local ok, queued = pcall(function()
+        local target, actor = zm_death_target(npc)
+        if not target or not actor:alive() then return false end
+        local bone
+        for _, name in ipairs(zm_hurt_bones) do
+            local id = target:get_bone_id(name)
+            if type(id) == "number" and id >= 0 and id < 65535 then
+                bone = name
+                break
+            end
+        end
+        if not bone then return false end
+
+        local a, b = actor:position(), target:position()
+        local x, y, z = b.x-a.x, b.y-a.y, b.z-a.z
+        local length2 = x*x + y*y + z*z
+        local direction = vector():set(0, 1, 0)
+        if length2 > 1e-8 and length2 < math.huge then
+            local length = math.sqrt(length2)
+            direction:set(x/length, y/length, z/length)
+        end
+
+        local impact = hit()
+        impact.type = hit.wound
+        impact.power = amount
+        impact.direction = direction
+        impact.draftsman = actor
+        impact.impulse = 0
+        impact.bone = bone
+        target:hit(impact)
+        return true
+    end)
+    return ok and queued == true
+end
+
+local last_command=0
+local function respond(text)
+    local f=io.open(path('results.txt'),'wb')
+    if f then f:write(text..'\n');f:close() end
+end
+
+local function serve(verb,npc,weapon)
+    if verb=='loot' and not npc:alive() then
+        for _,row in ipairs(body_items(npc)) do
+            local class=ini_sys:r_string_ex(row.section,'class')
+            if (class=='II_FOOD' or class=='II_ATTCH' or class=='AMMO_S') and
+                not ini_sys:r_bool_ex(row.section,'quest_item') and row.ammo<=100 and
+                (class~='AMMO_S' or row.ammo>0) and
+                (row.condition==1 or utils_item.is_degradable(nil,row.section)) then
+                local item=body_release(npc,row.token)
+                if item then
+                    return table.concat({'item',item.section,item.count,item.condition,item.ammo},' ')
+                end
+            end
+        end
+    elseif verb=='hit' and npc:alive() and weapon:match('^wpn_[%w_]+$') and ini_sys:section_exist(weapon) then
+        local power=ini_sys:r_string_ex(weapon,'hit_power')
+        local value=power and tonumber(power:match('^[%d%.]+'))
+        if value and value>0 and value<=10 and apply_hit(npc,value) then return 'hit' end
+    end
+    return 'none'
+end
+
+local function commands()
+    local line=read_file('commands.txt',256)
+    if not line then return end
+    local seq,verb,id,weapon=line:match('^(%d+) (%a+) ([%w_]+) ([%w_%-]+)\n$')
+    if not seq or tonumber(seq)<=last_command then return end
+    last_command=tonumber(seq)
+    local npc=worker_lookup(id)
+    local ok,result=pcall(serve,verb,npc,weapon)
+    respond(seq..' '..(ok and result or 'error'))
+end
+
+local last_step
+local function run()
+    local now=time_global()
+    if last_step and now>=last_step and now-last_step<80 then return end
+    last_step=now
+    if read_file('quit.txt',32) then get_console():execute('quit');return end
+    if not worker_cordon() then return end
+    commands()
+    worker_step(now)
+end
+
+local function update()
+    local ok,err=pcall(run)
+    if not ok then
+        local f=io.open(path('worker-error.txt'),'wb')
+        if f then f:write(tostring(err));f:close() end
+    end
+end
+function on_game_start()
+    RegisterScriptCallback('actor_on_update',update)
+    RegisterScriptCallback('actor_on_before_death',function(_,flags)
+        flags.ret_value=false
+        db.actor.health=1
+    end)
+end

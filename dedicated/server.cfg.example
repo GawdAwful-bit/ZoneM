@@ -33,3 +33,6 @@ tags=
 region=
 # Optional private text file containing the server password for profile logins.
 passwordFile=
+
+# Private Anomaly installation created by worker.mjs setup. Empty disables host AI.
+simulationGame=

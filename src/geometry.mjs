@@ -222,11 +222,11 @@ function parseCollision(bytes) {
     return fraction > grace && fraction < 1 - grace;
   }
 
-  function allows(from, to) {
+  function allows(from, to, range = MAX_MOVE, lift = WAIST_HEIGHT) {
     if (!inBounds(from) || !inBounds(to)) return false;
     const dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
     const distance = Math.hypot(dx, dy, dz);
-    if (distance > MAX_MOVE + 1e-6) return false;
+    if (distance > range + 1e-6) return false;
     const horizontal = Math.hypot(dx, dz);
     if (horizontal < 0.001) return true;
 
@@ -234,7 +234,7 @@ function parseCollision(bytes) {
     const minZ = tileZ(Math.min(from.z, to.z)), maxZ = tileZ(Math.max(from.z, to.z));
     const tested = minX === maxX && minZ === maxZ ? null : new Set();
     const grace = Math.min(ENDPOINT_GRACE / horizontal, 0.2);
-    const y = from.y + WAIST_HEIGHT;
+    const y = from.y + lift;
     for (let x = minX; x <= maxX; x++) {
       for (let z = minZ; z <= maxZ; z++) {
         const tile = x * depth + z;
@@ -249,7 +249,7 @@ function parseCollision(bytes) {
     return true;
   }
 
-  return { allows, stats: { vertexCount, triangleCount, wallTriangles: walls.length } };
+  return { allows, clearShot: (a,b) => allows(a,b,120,0), stats: { vertexCount, triangleCount, wallTriangles: walls.length } };
 }
 
 export function loadGeometry(folder) {
@@ -257,6 +257,7 @@ export function loadGeometry(folder) {
   const collision = parseCollision(readFileSync(join(folder, 'level.cform')));
   return {
     allows: collision.allows,
+    clearShot: collision.clearShot,
     nearestNode: graph.nearest,
     stats: {
       nodes: graph.count, cellSize: graph.cellSize, directedLinks: graph.directedLinks,

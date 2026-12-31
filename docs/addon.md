@@ -39,8 +39,6 @@ Run the standalone stubs from the repository root with `lua test/addon.lua` usin
 
 Run `node --test test/renderer.test.mjs test/pair.test.mjs` for renderer Lua mocks and paired harness readback checks. Verify the visual blend and gait timing in a running two-client session.
 
-## Native game state
+## Host-owned population
 
-The launcher uses ordinary Anomaly character creation in Cordon. ALife populates the level. The addon looks up existing named characters by story ID or unique stock section. It never spawns a replacement population. Every 250–350 ms it writes native observations to `native.txt` and consumes a complete `scene.txt` matching the current connection. The owner continues running local AI. Other clients limit position corrections to 1–12 metres on accessible navigation vertices, skip dialogue and leave dead NPCs alone. AI decisions, squad creation, loot and death can still diverge.
-
-The stock drop and pickup callbacks handle 9×18 FMJ. Only a settled, unparented box near the actor can be shared. The dropping player retains the original object until a claim succeeds. An unaccepted drop stays local. The other player receives a physical replica, with pickup gated on a server grant. Camps, stashes and other inventory are untouched. Disconnects during a claim are not transactional. The [playtest guide](playtest.md) documents the disposable two-game checks.
+The development protocol [moves population to the host](simulation.md). A private worker runs stock ALife. The player addon skips the initial population and disables terrain respawns when launched in replica mode. Rendered characters use local models. Only the server supplies identity, health, movement and death. Native player shots, standard FMJ drops and corpse interactions travel through the scene mailbox. The 0.5.0 tag documents the prior client-observer protocol.
