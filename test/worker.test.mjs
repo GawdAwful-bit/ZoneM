@@ -62,10 +62,10 @@ async function mockWorker(t, clock = { now: 0 }, io = {}) {
     now: () => clock.now,
     open: (...args) => (io.open ?? open)(...args),
     delay: (...args) => (io.delay ?? delay)(...args),
-    spawn(_, args) {
+    spawn(_, args, {env}) {
       const child = new EventEmitter();
       Object.assign(child, {
-        args, exitCode: null, signalCode: null,
+        args, env, exitCode: null, signalCode: null,
         close(code) {
           this.exitCode = code;
           this.emit('close', code, null);
@@ -164,6 +164,23 @@ test('startup releases its own lock when the mailbox directory cannot be created
     readFileSync(join(destination, 'appdata/zonem'), 'utf8'),
     'File in place of mailbox directory',
   );
+});
+
+test('peer vision is confined to the requested worker and never mutates the process environment',async t=>{
+  const {source,destination}=fixture(t);
+  const start=await mockWorker(t);
+  await assert.rejects(start(destination,{peerVision:'yes'}),/peerVision must be a boolean/);
+  provisionWorker(source,destination);
+  const keys=['ZONEM_WORKER_ACTIVE_OBJECTS','ZONEM_WORKER_PEER_SCHEDULE','ZONEM_WORKER_PEER_LIGHT'];
+  const original=keys.map(key=>process.env[key]);
+  for(const enabled of [true,false]){
+    const worker=await start(destination,{peerVision:enabled});
+    assert.deepEqual(keys.map(key=>worker.child.env[key]),enabled?['0','1','1']:original);
+    assert.deepEqual(keys.map(key=>process.env[key]),original);
+    const stopping=worker.stop();
+    worker.child.close(0);
+    await stopping;
+  }
 });
 
 test('startup rejects unsupported levels before touching the destination', async (t) => {

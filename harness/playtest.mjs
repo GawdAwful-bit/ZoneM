@@ -1,6 +1,6 @@
 // Run against two disposable, fully installed launcher directories and a fresh
 // server package. Exercise the same controller and TLS path as the Join button.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -37,6 +37,8 @@ const { values } = parseArgs({
     mixed: {type:'string'},
     'mixed-seconds': {type:'string'},
     pacing: {type:'boolean',default:false},
+    background: {type:'boolean',default:false},
+    'mixed-restart': {type:'boolean',default:false},
     compact: {type:'boolean',default:false},
     lag: {type:'boolean',default:false},
     held: {type:'boolean',default:false},
@@ -53,6 +55,7 @@ const { values } = parseArgs({
     combat: { type: 'boolean', default: false },
     worker: { type: 'string' },
     patrols: { type: 'string' },
+    'peer-light': {type:'boolean'},
     spawn: { type: 'string' },
     garbage: { type: 'string' },
     duplicate: { type: 'boolean', default: false },
@@ -65,12 +68,18 @@ const { values } = parseArgs({
 });
 if (!values.alpha || !values.bravo || !values.server)
   throw Error('Provide --alpha, --bravo and --server package directories.');
+const windowHelper=resolve(values.server,'WorkerWindow.exe');
+if(values.background && (process.platform!=='win32' || values.internet || !values.native || !existsSync(windowHelper)))
+  throw Error('Use --background with two private --native games and a Windows server package with WorkerWindow.exe');
 if (values.returning && !values.garbage) throw Error('Use --returning with --garbage');
 if (values.duplicate && values.internet) throw Error('Use --duplicate with private test identities');
 if (values.simultaneous && (!values.garbage || values.returning))
   throw Error('Use --simultaneous with --worker and --garbage for a cold map load');
 if (values.garbage && (!values.worker || values.combat || values.mutant || values.internet))
   throw Error('Use --garbage with --worker and private test identities');
+if (values['peer-light']) {
+  if(!values.patrols) throw Error('Use --peer-light with --patrols and a compatible worker');
+}
 if (values.spawn && !values.patrols) throw Error('Use --spawn ALL_SPAWN with --patrols');
 if (values.patrols) {
   if(!values.dual || !values.native || !values.worker || values.internet || values.mutant || values.ballistic)
@@ -101,7 +110,7 @@ if(values.incoming && !values.mutant) values.bandit=true;
 if (values.mutant || values.bandit || values.reactions) values.combat = true;
 if (values.combat && (!values.worker || !values.native)) throw Error('Combat requires --worker and --native');
 const mixedSeconds=Number(values['mixed-seconds']??60);
-if(values.mixed!==undefined || values['mixed-seconds']!==undefined) {
+if(values.mixed!==undefined || values['mixed-seconds']!==undefined || values['mixed-restart']) {
   if (!values.mixed || !values.native || !values.lag || values.internet || values.garbage || values.dual ||
       values.gear || values.rejoin || values.duplicate || values.combat || values.stash ||
       !Number.isInteger(mixedSeconds) || mixedSeconds<30 || mixedSeconds>28800)
@@ -327,7 +336,7 @@ try {
       workerGame = provisionWorker(values.worker,join(report,'patrol-worker'));
       result.fixture = copyFixture(values.patrols,workerGame);
     }
-    worker = await startWorker(workerGame,{persist:!!values.patrols,spawnPath:values.spawn});
+    worker = await startWorker(workerGame,{persist:!!values.patrols,spawnPath:values.spawn,peerVision:!!values['peer-light']});
     simulation = connectSimulation(worker.dir,'l01_escape',{npcCombat:values.incoming,registry:storyWorld.registry});
     console.log('Host simulation PID', worker.child.pid);
     if (values.native)
@@ -454,6 +463,15 @@ try {
         signal,
         onStart({ bridge, child, dir }) {
           c.pid = child.pid;
+          if(values.background && child.pid) {
+            const helper=spawn(windowHelper,['-WorkerId',String(child.pid),'-WorkerExe',join(c.path,'Game','bin','AnomalyDX11.exe')],
+              {windowsHide:true,stdio:'ignore'});
+            helper.once('error',error=>control.abort(error));
+            helper.once('exit',code=>{
+              if(code!==0 && child.exitCode===null) control.abort(Error('Test window helper failed for '+c.id));
+            });
+            helper.unref();
+          }
           c.bridge = bridge;
           writeFileSync(join(dir, 'test.flag'), '', { flag: 'wx' });
         },
@@ -686,8 +704,25 @@ try {
     }
     if(mixed) {
       const {runMixedSoak}=await import('./mixed-soak.mjs');
-      result.mixed=await runMixedSoak({plan:mixed,relay,server:host.server,localInvites:local,humans:clients,
-        output:join(report,'mixed-soak.ndjson'),disposable:true,signal,durationMs:mixedSeconds*1000});
+      let restarting;
+      const restartServer=values['mixed-restart'] ? ({signal:restartSignal})=>{
+        restarting=(async()=>{
+          await readyForInterruption();
+          restartSignal.throwIfAborted();
+          await stop();
+          restartSignal.throwIfAborted();
+          host=await run(root,{simulation});
+          return host.server;
+        })();
+        return restarting;
+      } : undefined;
+      try {
+        result.mixed=await runMixedSoak({plan:mixed,relay,server:host.server,localInvites:local,humans:clients,
+          output:join(report,'mixed-soak.ndjson'),disposable:true,signal,durationMs:mixedSeconds*1000,restartServer});
+      } finally {
+        // A late start on timeout still belongs to this test. Let outer cleanup see it.
+        await restarting?.catch(()=>{});
+      }
       await check('both native clients see only each other after synthetic clients leave',()=>
         host.server.stats().online===2 && both() && clients.every(c=>c.render?.objects.length===1));
     }
@@ -1380,6 +1415,21 @@ try {
   simulation?.close();
   storyWorld?.close();
   await worker?.stop();
+  if (worker && values['peer-light']) {
+    try {
+      const {checkSchedule}=await import('./native-duel.mjs');
+      const logs=join(report,'patrol-worker','appdata','logs');
+      const log=readdirSync(logs).filter(file=>file.endsWith('.log'))
+        .map(file=>readFileSync(join(logs,file),'latin1')).join('\n');
+      result.workerMarkers=checkSchedule(log,{peers:true,light:true});
+      if(!result.workerMarkers.matched) throw Error('Peer scheduler or lighting marker mismatch');
+    } catch (e) {
+      result.ok=false;
+      result.error ??= e.message;
+      console.error(e.message);
+      process.exitCode=1;
+    }
+  }
   await master?.close();
   for (const c of clients) {
     if (c.file) c.cli('remove', c.file);
@@ -1387,7 +1437,7 @@ try {
     if (c.owned) {
       c.stopPacing?.();
       for (const name of [
-        'pacing.flag','pacing.txt',
+        'pacing.flag','pacing.txt','crowd-render.txt',
         'actor.txt',
         'sync-status.txt',
         'world.txt',

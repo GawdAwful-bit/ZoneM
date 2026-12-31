@@ -93,3 +93,32 @@ The optional `--sight` instrument checks the stock script hash and wraps its vis
 - Original PvP's [visual memory manager](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/visual_memory_manager.cpp#L290) and [xrRazom](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/visual_memory_manager.cpp#L339) read the render object's luminance. A dedicated PvP match does not exercise Anomaly's full ALife combat. xrRazom retains the host renderer. Its player targeting also checks native sight.
 - In [pinned Monolith](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/visual_memory_manager.cpp#L339), the getter clamps the base to 0.001 before applying the configured exponent. [LightTrack](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/Layers/xrRender/LightTrack.cpp#L183) initializes its estimate to zero and refreshes it from environment colors, sky, sun, and lights. [Scene dispatch](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/Layers/xrRender/r__dsgraph_render.cpp#L1244) normally services this path.
 - Add `--light` to the command above to request the existing calculation on the active worker's own ready target objects. The function looks up the current object for each call, excludes destroyed and unready instances, and never retains a native pointer. The switch requires peer scheduling and `ZONEM_WORKER_PEER_LIGHT=1` in the experimental worker. The harness checks the engine marker. The default build settings stay unchanged. A successful compile alone cannot establish a combat fix.
+
+### Matched daylight trials
+
+Six fresh 35-second Cordon runs used the same experimental DX11 worker built from 358232f, stopped checkpoint, graph, spawn table, stock sight instrumentation, peer scheduling and first test shot at 1.5 seconds. Only the peer light switch changed. Two earlier copies carried an old report from the source and are excluded. The harness now rejects any source containing duel.json before provisioning.
+
+| Light update | First bandit selection (s) | First soldier selection (s) | Routed strikes, bandit / soldier groups |
+|---|---|---|---|
+| On | 1.078 | 2.405 | 22 / 89 |
+| On | 1.142 | 2.418 | 5 / 114 |
+| On | 1.155 | 2.152 | 7 / 120 |
+| Off | 3.317 | 11.445 | 10 / 66 |
+| Off | 3.962 | 11.348 | 2 / 64 |
+| Off | 1.975 | No selection | 4 / 0 |
+
+All three enabled trials reached a measured light input of 0.395183 for both proxies. Static sight lines varied as the AI moved. The last control had just nine clear soldier samples. These are times from probe startup with stationary targets, not a guarantee for moving players, night, shade or interiors. Strike counts measure the worker stream without player death or client acknowledgement.
+
+To exercise the same switch in two actual games, add `--peer-light` to the private `--dual --patrols` command. It checks the fresh worker's engine markers after shutdown and fails the run if the requested modes do not match. It does not modify the installed server.
+
+For this paired check use the current server package and a compatible worker executable, with the other paths from the single-worker guide. The worker root supplied below is a clean source, and the separate checkpoint is stopped.
+
+```powershell
+node harness/playtest.mjs --server $package --alpha $alpha --bravo $bravo --native --background --worker $game --dual --patrols $stoppedWorker --geometry $cordon --spawn $stockSpawn --peer-light
+```
+
+The first two runs used 0.6.5 clients, the 358232f worker and the current host scripts. Each passed 87 checks including isolated encounters, loss of health, per-client acknowledgements, both worker markers and both clean exits. First run health fell from 1 to 0.05 and 0.67015. The background repeat reached 0.05 and 0.58738. The tests require at least one acknowledged strike from the intended group and reject any duplicate or crossed strike. They do not require every in-flight strike to arrive before the test ends.
+
+The managed server requests peer scheduling and native light updates for each compatible worker only when `npcCombat=true`. The combat option still defaults to false. As in xrRazom's xrr_sched_views.cpp, scheduling considers remote player positions. CoP PvP and pinned Monolith run CCustomMonster::shedule_Update but lack that peer view cache. The worker receives the options in its own process environment. The host and normal clients retain their settings. Older stock executables ignore these flags and cannot pass the harness marker check.
+
+A third 87-check background run passed using the child-specific launch option in startWorker. Observed player health fell to 0.05 and 0.83497. All three trials used the same private daylight checkpoint. The server and both clients used loopback TLS on one PC. Repeating this in darkness and on other maps, and with a player moving out of cover, remains necessary.

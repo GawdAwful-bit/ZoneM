@@ -38,6 +38,10 @@ Omit both mode flags to run the cold-start checks followed by the full tour. `--
 
 The report is `report.json` in the selected work folder. The probe requests the native engine transition directly from a living actor. This exercises load, autosave and reconnect in a single native world. Exact source trigger contact, route discovery and quest gates, multiplayer travel authority, actor-volume collision, and handoff between independent saved worker worlds need separate verification.
 
+## Independent cold starts
+
+A separate Windows DX11 run using --startup-only passed 21 of 21 fresh map starts. Readiness took 17.92–27.93 seconds, with 8–69 living entities in the observed frames. All 21 landing points accepted all four static cardinal steps and all workers exited with code zero. These were private disposable instances. The result does not certify quest access, travel between concurrent maps, or joining with a second PC.
+
 ## Reference comparison and evidence
 
 - CoP PvP's `game_sv_mp::CheckPlayerMapName` checks the shared match map. `ReconnectPlayer` sends `M_CHANGE_LEVEL_GAME` and `CLevel::ClientReceive` reconnects. This supplies a map/reconnect boundary for a single match. [CoP server](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/game_sv_mp.cpp#L416-L443) · [CoP client](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/Level_network_messages.cpp#L364)

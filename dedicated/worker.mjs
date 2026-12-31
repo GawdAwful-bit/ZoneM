@@ -377,11 +377,12 @@ async function fingerprintGeneration(saves, level, stem, mode, current) {
   return next;
 }
 
-export async function startWorker(root, { level = 'l01_escape', persist = false, spawnPath, peerBones = false } = {}) {
+export async function startWorker(root, { level = 'l01_escape', persist = false, spawnPath, peerBones = false, peerVision = false } = {}) {
   const location = startLocations.get(level);
   if (!location) throw Error('Unsupported worker level');
   if (typeof persist !== 'boolean') throw Error('Worker persist must be a boolean.');
-  if (typeof peerBones !== 'boolean' || (peerBones && process.env.ZONEM_WORKER_PEER_SCHEDULE !== '1'))
+  if (typeof peerVision !== 'boolean') throw Error('Worker peerVision must be a boolean.');
+  if (typeof peerBones !== 'boolean' || (peerBones && !peerVision && process.env.ZONEM_WORKER_PEER_SCHEDULE !== '1'))
     throw Error('The peer bone experiment requires the peer scheduler');
   const game = realpathSync(resolve(root));
   requireFile(join(game, marker));
@@ -457,7 +458,11 @@ export async function startWorker(root, { level = 'l01_escape', persist = false,
     child = spawn(join(game, executable), boot.args, {
       cwd: game, windowsHide: true, stdio: 'ignore',
       // Only the separately compiled worker experiment understands this flag.
-      env: {...process.env,ZONEM_WORKER_MODE:'1'},
+      env: {
+        ...process.env,ZONEM_WORKER_MODE:'1',
+        // Keep the experiment local to this child. Older stock engines ignore the flags.
+        ...(peerVision && {ZONEM_WORKER_ACTIVE_OBJECTS:'0',ZONEM_WORKER_PEER_SCHEDULE:'1',ZONEM_WORKER_PEER_LIGHT:'1'}),
+      },
     });
   } catch (error) {
     cleanup();

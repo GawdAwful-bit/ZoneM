@@ -1,0 +1,22 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+for (const [options,reason] of [
+  [['--mixed-restart'],/Use --mixed 8/],
+  [['--peer-light'],/Use --peer-light with --patrols/],
+  [['--peer-light','--patrols','test','--internet'],/Use --patrols STOPPED_CHECKPOINT/],
+  [['--background','--native'],/Use --background/],
+  [['--background','--native','--internet'],/Use --background/],
+]) test('reject unsafe or incomplete playtest before launching ' + options.join(' '),t=>{
+  const root=mkdtempSync(join(tmpdir(),'zonem-modes-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const child=spawnSync(process.execPath,['harness/playtest.mjs','--alpha',root,'--bravo',root,
+    '--server',root,...options],{encoding:'utf8'});
+  assert.equal(child.status,1);
+  assert.match(child.stderr,reason);
+  assert.deepEqual(readdirSync(root),[]);
+});

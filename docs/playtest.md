@@ -51,3 +51,9 @@ npm run playtest -- --alpha C:/Test/A --bravo C:/Test/B --server C:/Test/Server 
 ```
 
 Add `--internet` to exercise directory discovery and persistent player identities through a temporary loopback HTTPS directory. The harness runs the launcher backend. Test the WPF controls, remote connectivity and how animations look in the manual check. Keep `artifacts/playtest-*/` private because it contains temporary credentials.
+
+### Background paired tests
+
+Use `--background` with `harness/playtest.mjs --native` on Windows for private, disposable client installations. Supply a server package containing WorkerWindow.exe. This mode never applies to the normal launcher. The helper checks that the new process and helper have the same parent, verifies the full image path and process lifetime, and only hides the matching Anomaly window. It polls every 200 ms, so a window can appear briefly. Both games still need graphics hardware.
+
+CoP PvP, xrRazom and pinned Monolith handle window activation in xrEngine/device.cpp, CRenderDevice::OnWM_Activate. The latter two can remain active on focus loss. None manages both local clients' windows from a paired harness. ZoneM reuses the worker window monitor and treats a helper failure while playing as a test error. Use normal visible launches for manual inspection.

@@ -31,11 +31,44 @@ Pass each live playtest record with `id`, `dir`, `actor`, `state`, `scene`, `wel
 
 The default run lasts 60 seconds after ramp-up, churns one bot at a time, and drops all relay sessions once halfway through for 450 ms. `dropAtMs: []` disables relay drops, and `churnEveryMs: 0` disables single-peer churn. The `durationMs` range is 600 ms to eight hours. It excludes setup, cleanup and optional zone legs, and scheduled recovery can run past the steady deadline. Give the enclosing playtest deadline enough time for those operations. Set `timeoutMs`, `sampleMs`, and an optional integer `p95Ms` to suit the test machine.
 
+## Restart the dedicated server during load
+
+For a restart, pass `restartServer` and optionally `restartAtMs`. When omitted, the offset defaults to two-thirds of `durationMs`. Relay drops and the restart are serialized and use distinct offsets. Keep the existing relay running and reopen the same disposable dedicated root, port, database, accounts, TLS certificate, and simulation configuration. The callback must return the replacement `host.server` and honor its abort signal. The caller owns the dedicated lifecycle, including stopping any replacement that finishes starting after cancellation.
+
+Initialize `retries: 0` on each human record. In the existing controller `onEvent`, increment it when `m.type === 'retry'` and continue storing `welcome`, `state`, and `scene` as before. Use persistent accounts and start with live scene data on both clients.
+
+```js
+const summary = await runMixedSoak({
+  plan, relay, server: host.server, localInvites: local, humans: clients,
+  output: join(report, 'mixed-soak.ndjson'), disposable: true, signal,
+  durationMs: 2 * 60 * 60_000,
+  restartAtMs: 60 * 60_000,
+  dropAtMs: [30 * 60_000],
+  restartTimeoutMs: 30_000,
+  maxHumanRetries: 6,
+  async restartServer({ signal: restartSignal }) {
+    await stop();
+    await sleep(1100, undefined, { signal: restartSignal });
+    const next = await run(root, { simulation });
+    if (restartSignal.aborted) {
+      await next.stop();
+      restartSignal.throwIfAborted();
+    }
+    host = next;
+    return host.server;
+  },
+});
+```
+
+`restartTimeoutMs` covers the callback and full recovery. Each human gets one successful welcome and at most `maxHumanRetries` retry events during the planned recovery window. A reconnect outside that window fails the run. After both humans restore the same world and character IDs, the harness waits for fresh snapshots, fresh scenes, and both render views without bots before rejoining the cohort. Each bot makes one explicit reconnect attempt. The phase completes after the same bot characters restore and both humans see fresh bot movement, with new move acknowledgements and scene replies for every bot. `restart-start` and `restart-end` record the transition. `serverEpoch` distinguishes dedicated counters before and after they reset.
+
 ## Assertions and report
 
 Bots send bounded motions around their authoritative spawn and request live scenes with compact NPC decoding enabled. Each waits for its last move acknowledgement and scene reply before sending the next of that type. Synthetic inputs cover movement and scene polling. Combat and inventory interactions stay with the two human clients. The harness verifies that both human network views see every bot move and that the renderer reports the intended attachments. During single-peer churn it waits for server departure and absence in both network and renderer views before opening one replacement connection. During a relay drop it verifies the old bot connections close and both human sessions regain an empty bot view, then restores the cohort using paced single attempts. An unexpected stream failure, correction, missing view, attachment, or timeout fails the run. Final cleanup verifies the synthetic cohort has gone and both human sessions are still online.
 
 The output is a new, versioned NDJSON file. `sample` records contain both human view counts and cumulative timing histograms summarized as positive sample count, p95 rounded up to a millisecond, and maximum. They also report stale ages, missed telemetry batches, each bot's acknowledged move and scene counts and maximum response times, production server counters, and Node process RSS, heap and CPU. The human telemetry is cumulative across startup, ramp, steady load, and recovery. Missing batches are counted, since Lua overwrites the latest sample file. `churn-*`, `drop-*` and `zone-*` bracket operations, and the final `summary` includes the loaded and cleaned-up states. Credentials and raw mailbox contents are excluded. Node process measures can include the in-process server and relay. Game and separate worker CPU are outside this sampler.
+
+Memory in the harness is independent of run length. Each observer has a fixed histogram, a 24 KiB telemetry read limit, the latest snapshot and sample, and one motion record per bot. Each bot holds one active session and a fixed set of counters. Reports append one record at a time, so log disk usage grows with the sample count. Set `sampleMs` to control report size for a two-hour run and account separately for any histories collected by the enclosing playtest.
 
 ## Optional zone churn
 
@@ -45,12 +78,13 @@ Supply `zoneLevels: ['l02_garbage', 'l01_escape']` for a separate phase after st
 
 - **Original CoP PvP and pinned Monolith.** `xrServer::client_Destroy` erases the connection from the live client list, clears old delayed packets and game events, and can pool reconnect state. `MakeUpdatePackets` filters owned, network-ready relevant entities. The harness checks authoritative removal and both end-client views before reuse of the same ZoneM identity. The native `M_CHANGE_LEVEL` path drives an engine transition. The optional soak phase uses the already-authorized ZoneM travel path with no launcher changes. [CoP server](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/xrServer.cpp) · [Monolith server](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/xrServer.cpp) · [Monolith level handling](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/Level_network_messages.cpp)
 - **xrRazom.** `drain_pending_disconnects` clears deferred ready work and `unregister_peer` releases the avatar, prunes the AI state cache, and drops the roster entry. The proxy path sends full player state on readiness. Its peer views also feed native scheduler distance and visibility. Those paths guide the assertions for attachment cleanup, fresh post-reconnect views, and scene traffic at capacity. ZoneM's relay and synthetic actor loop exercise its Node protocol. They do not exercise Steam transport or native xrRazom scheduling. [Disconnect handling](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom/net/xrr_net_manager.cpp) · [Peer proxy](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom/player/xrr_peer_proxy.cpp) · [Scheduler views](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom/net/xrr_sched_views.cpp)
+- **Restart.** Original CoP and Monolith call `GetPooledState` from `xrServer_Connect.cpp` to recover state from the running server's disconnected-client pool. xrRazom's `xrr_host_save_load_refused` begins a world reload transition, with client readiness deferred until the new world is live and old connections pruned by `drop_conn`. ZoneM shuts down its dedicated listener and checkpoints its characters to SQLite. The restart assertion therefore requires persistent IDs on the replacement listener and new post-welcome snapshots and scenes. [CoP connect](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/xrServer_Connect.cpp) · [Monolith connect](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/xrServer_Connect.cpp) · [xrRazom level transitions](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom/net/xrr_net_level_change.cpp)
 
 ```powershell
 node --test --test-concurrency=1 test/mixed-soak.test.mjs test/network-proxy.test.mjs
 ```
 
-The focused run passed 14 tests. The 8-connection fixture exercised real provisioning, production TLS, synthetic scene traffic, single-peer churn, a shared outage, and a scripted transfer in both directions. At 32 connections both observers saw movement from all 30 synthetic peers and the server returned to two connections. Failure cases verify that missing telemetry removes the markers and that a rejected bot also removes already admitted bots. The fixture supplies synthetic observer mailboxes and a stub zone worker. Live Monolith frame timings, real worker transitions, and sustained playtest load remain to be measured in the disposable playtest.
+The focused run passed 17 tests. An eight-connection fixture using the real dedicated `run` and `stop` recovered on the same TLS port with the same SQLite world and character IDs. Both observers received fresh scenes and saw all six bots move again. A two-hour schedule exercised retry-budget exhaustion and stopped early. A separate test verified that a stalled callback receives cancellation at the restart deadline. The fixtures use synthetic observer mailboxes and a stub simulation. Live Monolith recovery, real worker transitions, and sustained two-hour measurements remain for the disposable playtest.
 
 ## Live two-client results
 
@@ -63,3 +97,9 @@ The temporary [frame observer](../harness/frame-pacing.script) records host pose
 The [analyzer](../harness/frame-pacing.mjs) counts a stationary frame when the horizontal transform changes by less than 0.1 mm. It scores intervals between consecutive moving samples spaced 40–650 ms apart at 0.35–12 m/s. Genuine stops, despawns, long gaps and teleports are excluded. Frame gaps are reported separately. These tests do not measure animation quality or camera occlusion.
 
 Across the post-join portion of the mixed run, both observers tracked three moving stalkers. Alpha measured 921 ms stationary in 237,500 ms of combined movement, with a longest hold of 139 ms. Bravo measured 288 ms in 240,040 ms, with a longest hold of 67 ms. Both clients had p95 frame intervals of 17 ms. Maximum post-join frame gaps were 187 and 188 ms. The largest gap including startup was 3,051 ms. The longest pose holds remain under investigation.
+
+### Paired restart command
+
+On a disposable pair, add `--mixed 32 --mixed-seconds 90 --mixed-restart --lag --compact --background` to the private native Cordon run. Keep the window helper in the Windows server package. The playtest runner stops and reopens the same dedicated listener after the relay outage while keeping the native world worker and both game clients alive. It waits for the restart to settle before cleanup. This checks recovery from an orderly server restart under load. A power failure or worker crash requires a different test.
+
+CoP PvP handles M_RELOAD_GAME and network disconnection via Level_network_messages.cpp, Level_network.cpp and xrServer.cpp. Pinned Monolith retains these match events. xrRazom xrr_net_level_change.cpp keeps a host save across a level reconnect and xrr_net_script.cpp distinguishes a net ID from a transient connection. Here the existing persistent ZoneM server database and fresh TLS welcome messages supply the identities for both observers and each returning synthetic character.

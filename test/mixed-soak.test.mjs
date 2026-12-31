@@ -8,6 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
 import { connect } from '../client/session.mjs';
 import { provision } from '../dedicated/provision.mjs';
+import { run as runDedicated } from '../dedicated/server.mjs';
 import { planMixedSoak, runMixedSoak } from '../harness/mixed-soak.mjs';
 import { startNetworkProxy } from '../harness/network-proxy.mjs';
 import { startServer } from '../src/server.mjs';
@@ -16,15 +17,16 @@ import { cordonSpawn, PLAYTEST } from '../src/world.mjs';
 const host = '127.0.0.1';
 const cordon = 'l01_escape', garbage = 'l02_garbage';
 
-async function makeFixture(t, { frames = true, totalPlayers = 8 } = {}) {
+async function makeFixture(t, { frames = true, totalPlayers = 8, dedicated = false } = {}) {
   const plan = planMixedSoak(totalPlayers);
   const dir = mkdtempSync(join(tmpdir(), 'zonem-mixed-test-'));
-  let server, relay;
+  let server, relay, runtime;
   const stops = [];
   t.after(async () => {
     for (const stop of stops) stop();
     await relay?.close();
-    await server?.close();
+    if (runtime) await runtime.stop();
+    else await server?.close();
     rmSync(dir, { recursive: true, force: true });
   });
   const probe = net.createServer().listen(0, host);
@@ -34,8 +36,6 @@ async function makeFixture(t, { frames = true, totalPlayers = 8 } = {}) {
   copyFileSync(new URL('../dedicated/server.cfg.example', import.meta.url), join(dir, 'server.cfg'));
   const { local } = provision(dir, { name: 'Mixed soak fixture', bind: host, host, port: String(port), players: plan.players });
   const invite = (id) => JSON.parse(readFileSync(join(local, `player-${id}.json`), 'utf8'));
-  const accounts = Object.fromEntries(plan.players.split(',').map((id) => [id, invite(id).token]));
-  const privateRoot = join(local, '..', '..');
   const start = cordonSpawn(0);
   const zoneSimulation = {
     leave() {}, collect() { return []; },
@@ -48,28 +48,46 @@ async function makeFixture(t, { frames = true, totalPlayers = 8 } = {}) {
   const portals = { destination(pose, level) {
     if (pose.level !== level && Math.abs(pose.x - start.x) < 3) return { ...start, level };
   }, enteringChanger() { return false; } };
-  server = await startServer({ host, port, playtest: true, persistCharacters: false, accounts, zones, portals,
-    maxPlayers: plan.totalPlayers, transport: { cert: readFileSync(join(privateRoot, 'server-cert.pem')),
-      key: readFileSync(join(privateRoot, 'server-key.pem')) } });
+  if (dedicated) {
+    runtime = await runDedicated(dir, { simulation: zoneSimulation });
+    server = runtime.server;
+  } else {
+    const accounts = Object.fromEntries(plan.players.split(',').map((id) => [id, invite(id).token]));
+    const privateRoot = join(local, '..', '..');
+    server = await startServer({ host, port, playtest: true, persistCharacters: false, accounts, zones, portals,
+      maxPlayers: plan.totalPlayers, transport: { cert: readFileSync(join(privateRoot, 'server-cert.pem')),
+        key: readFileSync(join(privateRoot, 'server-key.pem')) } });
+  }
   relay = await startNetworkProxy({ targetPort: port, maxConnections: plan.totalPlayers, latencyMs: 8 });
   const humans = plan.humanIds.map((id) => {
-    const client = { id, dir: join(dir, id), welcomes: 0 };
+    const client = { id, dir: join(dir, id), welcomes: 0, retries: 0 };
     mkdirSync(client.dir);
     writeFileSync(join(client.dir, 'test.flag'), '');
-    let session, retry, seq = 0, reconnects = 0;
+    let session, retry, seq = 0, reconnects = 0, sceneSeq = 0, online = false;
     function startClient() {
-      session = connect({ ...invite(id), port: relay.port, build: PLAYTEST, run: `fixture-${id}` }, cordonSpawn(0),
+      session = connect({ ...invite(id), port: relay.port, build: PLAYTEST, run: `fixture-${id}`, liveWorld: true }, cordonSpawn(0),
         (frame) => {
-          if (frame.type === 'welcome') { client.welcomes++; client.actor = frame.spawn; }
+          if (frame.type === 'welcome') {
+            client.welcomes++;
+            client.welcome = frame;
+            client.actor = frame.spawn;
+            sceneSeq = reconnects = 0;
+            online = true;
+          }
           if (frame.type === 'state') client.state = frame;
+          if (frame.type === 'scene') client.scene = frame;
           if (frame.type === 'error') throw Error(`Fixture human rejected (${frame.code})`);
         }, (error) => {
-          if (reconnects++) { client.exited = true; client.error = error; }
+          client.retries++;
+          online = false;
+          if (++reconnects > 5) { client.exited = true; client.error = error; }
           else retry = setTimeout(startClient, 230);
         });
     }
     startClient();
     const timer = setInterval(() => {
+      if (online) session.send({ type: 'scene', seq: ++sceneSeq, restored: true,
+        inventory: { hp: 1, weapon: 'none', loaded: 0, reserve: 0 }, actions: [] });
       if (!frames || !client.state || !existsSync(join(client.dir, 'crowd-token.txt'))) return;
       const token = readFileSync(join(client.dir, 'crowd-token.txt'), 'utf8').trim();
       const rows = client.state.players.filter((player) => player.id !== id).map((player) => `p ${player.id} 1 1 1 1`);
@@ -81,12 +99,19 @@ async function makeFixture(t, { frames = true, totalPlayers = 8 } = {}) {
     return client;
   });
   const startAt = Date.now();
-  while (!humans.every((client) => client.state)) {
+  while (!humans.every((client) => client.state && client.scene)) {
     if (Date.now() - startAt > 2000) throw Error(`Fixture humans did not join: ${humans.map((client) => client.error)}`);
     await sleep(20);
   }
   const output = join(dir, 'metrics.ndjson');
-  return { plan, relay, server, humans, output, disposable: true, localInvites: local };
+  const restart = async ({ signal }, downtimeMs) => {
+    await runtime.stop();
+    await sleep(downtimeMs, undefined, { signal });
+    runtime = await runDedicated(dir, { simulation: zoneSimulation });
+    server = runtime.server;
+    return server;
+  };
+  return { plan, relay, server, humans, output, disposable: true, localInvites: local, restart, currentServer: () => server };
 }
 
 test('provisioning plan enforces the shared relay capacity and unique IDs', () => {
@@ -147,4 +172,57 @@ test('both observers and 30 moving bots fit the same bounded TLS relay', { timeo
   assert.ok(result.humans.every((human) => human.visibleBots === 30 && human.movingBots === 30));
   assert.ok(result.bots.every((bot) => bot.welcomes === 1 && bot.scenes > 0));
   assert.equal(fixture.server.stats().online, 2);
+});
+
+test('dedicated restart restores existing TLS identities and fresh scenes and motion on the same relay', { timeout: 14000 }, async (t) => {
+  const fixture = await makeFixture(t, { dedicated: true });
+  const identities = fixture.humans.map(({ welcome }) => [welcome.worldId, welcome.characterId]);
+  let calls = 0;
+  const result = await runMixedSoak({ ...fixture, durationMs: 3400, timeoutMs: 2500, joinSpacingMs: 25,
+    churnEveryMs: 600, dropAtMs: [], restartAtMs: 550, restartTimeoutMs: 4500, maxHumanRetries: 4,
+    restartServer: (options) => { calls++; return fixture.restart(options, 400); } });
+  assert.equal(calls, 1);
+  assert.equal(result.restarts, 1);
+  assert.equal(result.serverEpoch, 1);
+  assert.equal(result.server.online, 8);
+  assert.ok(result.churns >= 1);
+  assert.equal(fixture.server.stats().online, 0);
+  assert.notEqual(fixture.server, fixture.currentServer());
+  assert.equal(fixture.currentServer().stats().online, 2);
+  assert.deepEqual(fixture.humans.map(({ welcome }) => [welcome.worldId, welcome.characterId]), identities);
+  assert.ok(fixture.humans.every(({ welcomes, retries, welcome }) => welcomes === 2 && retries >= 2 && retries <= 4 && welcome.restored));
+  const records = readFileSync(fixture.output, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  const restarted = records.find((row) => row.type === 'restart-end');
+  assert.ok(restarted.recoveryMs < 4500 && restarted.serverEpoch === 1);
+  assert.ok(restarted.humans.every(({ movingBots, visibleBots, npcRows }) => movingBots === 6 && visibleBots === 6 && npcRows === 1));
+  assert.ok(restarted.bots.every(({ welcomes, moves, scenes }) => welcomes === 2 && moves > 0 && scenes > 0));
+  assert.equal(records.at(-1).after.server.online, 2);
+});
+
+test('two-hour schedule aborts an over-budget dedicated outage and cleans up telemetry', { timeout: 10000 }, async (t) => {
+  const fixture = await makeFixture(t, { dedicated: true });
+  let restartSignal;
+  await assert.rejects(runMixedSoak({ ...fixture, durationMs: 2 * 60 * 60_000, timeoutMs: 2200, joinSpacingMs: 25,
+    churnEveryMs: 0, dropAtMs: [], restartAtMs: 250, restartTimeoutMs: 4500, maxHumanRetries: 1,
+    restartServer: (options) => { restartSignal = options.signal; return fixture.restart(options, 2000); } }), /retry budget/);
+  assert.equal(restartSignal.aborted, true);
+  assert.equal(fixture.server.stats().online, 0);
+  assert.equal(fixture.currentServer(), fixture.server);
+  assert.ok(fixture.humans.every(({ dir }) => !existsSync(join(dir, 'crowd-token.txt'))));
+  const records = readFileSync(fixture.output, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(records[0].durationMs, 7_200_000);
+  assert.equal(records.at(-1).type, 'failure');
+  assert.ok(!records.some((row) => row.type === 'restart-end'));
+});
+
+test('a stalled restart callback is aborted at the total recovery deadline', { timeout: 6500 }, async (t) => {
+  const fixture = await makeFixture(t, { dedicated: true });
+  let restartSignal;
+  await assert.rejects(runMixedSoak({ ...fixture, durationMs: 1000, timeoutMs: 2000, joinSpacingMs: 25,
+    churnEveryMs: 0, dropAtMs: [], restartAtMs: 250, restartTimeoutMs: 500,
+    restartServer: ({ signal }) => { restartSignal = signal; return sleep(4000, undefined, { signal }); } }),
+  /Timed out recovering from planned restart/);
+  assert.equal(restartSignal.aborted, true);
+  assert.equal(fixture.server.stats().online, 2);
+  assert.ok(fixture.humans.every(({ dir }) => !existsSync(join(dir, 'crowd-token.txt'))));
 });

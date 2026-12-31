@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { closeSync, lstatSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, lstatSync, openSync, readFileSync, readSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { connect } from '../client/session.mjs';
@@ -9,6 +9,7 @@ import { readCrowdFrame } from './crowd.mjs';
 const loopback = '127.0.0.1';
 const idPattern = /^[A-Za-z0-9_-]{1,40}$/;
 const levelPattern = /^[a-zA-Z0-9_-]{1,64}$/;
+const crowdFrameLimit = 24_576;
 const plans = new WeakSet();
 const round = (value) => Math.round(value * 100) / 100;
 
@@ -57,9 +58,10 @@ function markObserver(client) {
   const handle = openSync(file, 'wx', 0o600);
   try { try { writeFileSync(handle, token + '\n'); } finally { closeSync(handle); } }
   catch (error) { unlinkSync(file); throw error; }
-  return { client, token, dir, file, timing: new Uint32Array(60001), samples: 0, peakVisible: 0,
+  return { client, token, dir, file, input: Buffer.alloc(crowdFrameLimit + 1),
+    timing: new Uint32Array(60001), samples: 0, peakVisible: 0,
     lastFrameAt: performance.now(), lastStateAt: performance.now(), state: client.state,
-    welcomes: client.welcomes, motion: new Map() };
+    welcomes: client.welcomes, retries: client.retries, motion: new Map() };
 }
 
 function updateObserver(observer, now, botIds) {
@@ -77,7 +79,12 @@ function updateObserver(observer, now, botIds) {
   }
   let frame;
   try {
-    frame = readCrowdFrame(readFileSync(join(observer.dir, 'crowd-render.txt'), 'utf8'), observer.token);
+    const handle = openSync(join(observer.dir, 'crowd-render.txt'), 'r');
+    try {
+      const bytes = readSync(handle, observer.input);
+      if (bytes > crowdFrameLimit) throw Error(`${client.id} exceeded the frame telemetry size limit`);
+      frame = readCrowdFrame(observer.input.toString('utf8', 0, bytes), observer.token);
+    } finally { closeSync(handle); }
   } catch (error) {
     if (!['ENOENT', 'EBUSY'].includes(error.code)) throw error;
   }
@@ -101,7 +108,8 @@ function observerReport(observer, botIds, now) {
   const count = (rows, predicate) => rows?.filter(predicate).length ?? 0;
   let cumulative = 0;
   const p95 = samples ? observer.timing.findIndex((n) => (cumulative += n) >= Math.ceil(samples * 0.95)) : null;
-  return { id: client.id, welcomes: client.welcomes, level: client.actor?.level ?? null, tick: state?.tick ?? null,
+  return { id: client.id, welcomes: client.welcomes, retries: client.retries ?? null,
+    level: client.actor?.level ?? null, tick: state?.tick ?? null,
     snapshotAgeMs: round(now - observer.lastStateAt), telemetryAgeMs: round(now - observer.lastFrameAt),
     networkBots: count(state?.players, (row) => botIds.has(row.id)),
     movingBots: [...observer.motion.values()].filter((movement) => movement.moved).length,
@@ -120,7 +128,7 @@ function sees(observer, id, present) {
   return present ? network && peer?.expected && peer.visible : !network && !peer?.expected && !peer?.root;
 }
 
-function openBot(bot, fail, timeoutMs, moveMs, sceneMs) {
+function openBot(bot, fail, timeoutMs, moveMs, sceneMs, restore = false) {
   const link = { start: performance.now(), nextMove: 0, nextScene: 0, seq: 0, sceneSeq: 0, direction: 1,
     motion: 0, suspended: false, expectedClose: false };
   function spawn(pose) {
@@ -139,6 +147,10 @@ function openBot(bot, fail, timeoutMs, moveMs, sceneMs) {
       case 'error': throw Error(`server rejected the session (${frame.code})`);
       case 'welcome':
         if (frame.id !== bot.id || link.base) throw Error('unexpected welcome');
+        if ((restore && (!bot.identity || !frame.restored)) || (bot.identity &&
+            (frame.worldId !== bot.identity.worldId || frame.characterId !== bot.identity.characterId)))
+          throw Error('persistent identity was not restored');
+        if (frame.worldId && frame.characterId) bot.identity ??= { worldId: frame.worldId, characterId: frame.characterId };
         bot.welcomes++;
         link.hp = frame.vitals?.hp ?? 1;
         if (frame.vitals?.down) throw Error('disposable bot was down at login');
@@ -217,7 +229,8 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
   signal, build = PLAYTEST, durationMs = 60_000, timeoutMs = 12_000, sampleMs = 1000,
   churnEveryMs = Math.min(15_000, Math.floor(durationMs / 4)), dropAtMs = [Math.floor(durationMs / 2)],
   outageMs = 450, joinSpacingMs = 75, moveMs = 100, sceneMs = 165, zoneLevels = [], zoneTimeoutMs = 90_000,
-  p95Ms,
+  restartServer, restartAtMs = restartServer ? Math.floor(durationMs * 2 / 3) : undefined,
+  restartTimeoutMs = 30_000, maxHumanRetries = 6, p95Ms,
 } = {}) {
   if (disposable !== true || !plans.has(plan) || relay?.host !== loopback ||
       typeof relay.disconnectFor !== 'function' || typeof server?.stats !== 'function' ||
@@ -237,6 +250,7 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
     [outageMs, 50, 5000, 'Outage duration'], [joinSpacingMs, 20, 1000, 'Join spacing'],
     [moveMs, 50, 1000, 'Move interval'], [sceneMs, 100, 1000, 'Scene interval'],
     [zoneTimeoutMs, 500, 180_000, 'Zone timeout'],
+    [restartTimeoutMs, 500, 180_000, 'Restart recovery timeout'], [maxHumanRetries, 1, 10, 'Human retry budget'],
   ]) bounded(value, min, max, name);
   if (p95Ms !== undefined) bounded(p95Ms, 1, 60_000, 'Frame budget');
   if (churnEveryMs && churnEveryMs < 100) throw Error('Churn interval must be zero or at least 100 ms');
@@ -245,6 +259,14 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
     throw Error('Scripted drops must be increasing offsets within the steady load duration and spaced beyond the outage duration');
   if (!Array.isArray(zoneLevels) || zoneLevels.length > 8 || zoneLevels.some((level) =>
     typeof level !== 'string' || !levelPattern.test(level))) throw Error('Invalid zone itinerary');
+  if (restartAtMs !== undefined || restartServer !== undefined) {
+    if (typeof restartServer !== 'function') throw Error('A dedicated restart requires a restartServer callback');
+    bounded(restartAtMs, 100, durationMs - 1, 'Restart offset');
+    if (dropAtMs.includes(restartAtMs)) throw Error('Schedule the restart and relay drop at distinct offsets');
+    if (humans.some((client) => !Number.isSafeInteger(client.retries) || client.retries < 0 ||
+        !client.welcome?.worldId || !client.welcome?.characterId || !Array.isArray(client.scene?.rows)))
+      throw Error('Dedicated restart requires persistent human welcomes, live scenes and cumulative retry counts');
+  }
 
   const botIds = new Set(plan.botIds);
   const roster = () => new Set(server.getPlayers().map(({ id }) => id));
@@ -259,7 +281,8 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
 
   const outputHandle = openSync(output, 'wx', 0o600);
   const observers = [], started = performance.now();
-  let allDrops = 0, churns = 0, phase = 'baseline', nextSample = 0, failure, outage = false;
+  let allDrops = 0, churns = 0, restarts = 0, serverEpoch = 0;
+  let phase = 'baseline', nextSample = 0, failure, interruption;
   let summary, runError;
   const fail = (error) => { failure ??= error; };
   const cpuStart = process.cpuUsage();
@@ -268,7 +291,7 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
   const report = (now) => {
     const cpu = process.cpuUsage(cpuStart);
     const { rss, heapUsed } = process.memoryUsage();
-    return { churns, drops: allDrops, server: server.stats(), process: { rssBytes: rss,
+    return { churns, drops: allDrops, restarts, serverEpoch, server: server.stats(), process: { rssBytes: rss,
       heapUsedBytes: heapUsed, cpuUserUs: cpu.user, cpuSystemUs: cpu.system },
     humans: observers.map((observer) => observerReport(observer, botIds, now)),
     bots: bots.map(({ id, welcomes, moves, scenes, maxMoveMs, maxSceneMs, peakNpcRows, transfers, link }) =>
@@ -279,12 +302,18 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
     signal?.throwIfAborted();
     if (failure) throw failure;
     const now = performance.now();
+    if (interruption && now >= interruption.deadline) throw Error(`Timed out recovering from planned ${interruption.kind}`);
+    const awaitingHumans = interruption?.awaitingHumans === true;
     for (const observer of observers) {
       updateObserver(observer, now, botIds);
-      if (!outage && observer.client.welcomes !== observer.welcomes)
-        throw Error(`${observer.client.id} rejoined outside a scripted drop`);
-      if (now - observer.lastFrameAt > timeoutMs || (!outage && now - observer.lastStateAt > timeoutMs))
-        throw Error(`${observer.client.id} lost renderer or network telemetry`);
+      const { client, welcomes, retries } = observer;
+      if (client.welcomes - welcomes > Number(awaitingHumans) || client.welcomes < welcomes)
+        throw Error(`${client.id} joined outside the expected reconnect budget`);
+      if (retries !== undefined && (!Number.isSafeInteger(client.retries) || client.retries < retries ||
+          client.retries - retries > (awaitingHumans ? maxHumanRetries : 0)))
+        throw Error(`${client.id} exceeded the expected network retry budget`);
+      if (now - observer.lastFrameAt > timeoutMs || (!awaitingHumans && now - observer.lastStateAt > timeoutMs))
+        throw Error(`${client.id} lost renderer or network telemetry`);
     }
     for (const bot of bots) bot.link?.step(now);
     if (now >= nextSample) { write('sample', report(now)); nextSample = now + sampleMs; }
@@ -306,9 +335,10 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
   const seen = (id, present) => observers.every((observer) => sees(observer, id, present));
   const ready = (bot) => bot.link?.scene && bot.link.pose && !bot.link.expectedClose;
   const visible = () => bots.every((bot) => ready(bot) && seen(bot.id, true));
-  async function joinAll() {
+  const moving = () => observers.every((observer) => bots.every((bot) => observer.motion.get(bot.id)?.moved));
+  async function joinAll(restore = false) {
     for (const bot of bots) {
-      bot.link = openBot(bot, fail, timeoutMs, moveMs, sceneMs);
+      bot.link = openBot(bot, fail, timeoutMs, moveMs, sceneMs, restore);
       const at = performance.now() + joinSpacingMs;
       await until('paced TLS join', () => performance.now() >= at, timeoutMs + joinSpacingMs);
     }
@@ -324,30 +354,79 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
     churns++;
     write('churn-end', { id: bot.id, recoveryMs: round(performance.now() - started) });
   }
-  async function drop() {
-    const welcomed = humans.map((client) => client.welcomes);
-    const previousViews = humans.map((client) => client.state);
+  async function recover(kind) {
+    const restarting = kind === 'restart';
     const started = performance.now();
-    write('drop-start', { durationMs: outageMs });
+    const bound = restarting ? restartTimeoutMs : (bots.length * (joinSpacingMs + 20) + 4 * timeoutMs + outageMs);
+    const controller = new AbortController();
+    const restartSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    const previousServer = server;
+    const previousHumans = humans.map(({ welcome, state }) => ({ welcome, state }));
+    const previousBots = bots.map(({ welcomes, moves, scenes }) => ({ welcomes, moves, scenes }));
+    const postWelcome = new Map();
+    if (restarting && bots.some((bot) => !bot.identity)) throw Error('Dedicated restart requires persistent synthetic characters');
+    write(`${kind}-start`, restarting ? { serverEpoch, timeoutMs: bound, server: server.stats() } : { durationMs: outageMs });
     for (const bot of bots) bot.link.expectedClose = true;
-    outage = true;
+    interruption = { kind, deadline: started + bound, awaitingHumans: true };
+    let recovered = false;
     try {
-      if (!await relay.disconnectFor(outageMs)) throw Error('Mixed soak relay did not reopen');
-      await until('relay closes every old bot connection', () => bots.every((bot) => bot.link.outageClosed));
+      if (restarting) {
+        let outcome;
+        void Promise.resolve().then(() => restartServer({ signal: restartSignal })).then(
+          (replacement) => { outcome = { replacement }; }, (error) => { outcome = { error }; });
+        await until('the dedicated restart callback', () => outcome, bound);
+        if (Object.hasOwn(outcome, 'error')) throw outcome.error ?? Error('Dedicated restart callback rejected without an error');
+        const { replacement } = outcome;
+        if (!replacement || replacement === previousServer || replacement.port !== previousServer.port ||
+            typeof replacement.stats !== 'function' || typeof replacement.getPlayers !== 'function' ||
+            previousServer.getPlayers().length)
+          throw Error('Restart must stop the original dedicated server and return a new server on its original port');
+        server = replacement;
+        serverEpoch++;
+      } else if (!await relay.disconnectFor(outageMs)) throw Error('Mixed soak relay did not reopen');
+
+      await until('all old bot connections to close', () => bots.every((bot) => bot.link.outageClosed));
       for (const bot of bots) stop(bot);
       await until('human TLS recovery and empty bot views', () => {
         const online = roster();
-        return humans.every((client, i) => client.welcomes > welcomed[i] && client.state !== previousViews[i]) &&
+        const restored = observers.map((observer, i) => {
+          const { client } = observer;
+          if (!online.has(client.id) || client.welcomes !== observer.welcomes + 1) return false;
+          const previous = previousHumans[i];
+          if (previous.welcome?.characterId && (client.welcome?.characterId !== previous.welcome.characterId ||
+              client.welcome.worldId !== previous.welcome.worldId)) throw Error(`${client.id} changed persistent identity`);
+          if (!restarting) return client.state !== previous.state;
+          if (!client.welcome?.restored) throw Error(`${client.id} did not restore its checkpoint`);
+          if (!postWelcome.has(client.id)) {
+            postWelcome.set(client.id, { state: client.state, scene: client.scene, frame: observer.frame?.seq });
+          }
+          const first = postWelcome.get(client.id);
+          return client.state !== first.state && client.scene !== first.scene && Array.isArray(client.scene?.rows) &&
+            observer.frame?.seq > first.frame && sees(observer, humans[1 - i].id, true);
+        });
+        return restored.every(Boolean) &&
           bots.every((bot) => !online.has(bot.id) && seen(bot.id, false));
       });
-      for (const [i, observer] of observers.entries()) {
-        if (observer.client.welcomes !== welcomed[i] + 1) throw Error(`${observer.client.id} joined repeatedly after the drop`);
+      const retryDeltas = observers.map(({ client, retries }) => retries === undefined ? null : client.retries - retries);
+      if (retryDeltas.includes(0)) throw Error('A human client did not report an interruption retry');
+      for (const observer of observers) {
+        observer.motion.clear();
         observer.welcomes = observer.client.welcomes;
+        observer.retries = observer.client.retries;
       }
-    } finally { outage = false; }
-    await joinAll();
-    allDrops++;
-    write('drop-end', { recoveryMs: round(performance.now() - started), welcomes: humans.map((client) => client.welcomes) });
+      interruption.awaitingHumans = false;
+      await joinAll(restarting);
+      await until('fresh synthetic motion and scenes after interruption', () => moving() && bots.every((bot, i) =>
+        bot.welcomes === previousBots[i].welcomes + 1 && bot.moves > previousBots[i].moves && bot.scenes > previousBots[i].scenes));
+      if (restarting) restarts++;
+      else allDrops++;
+      write(`${kind}-end`, { recoveryMs: round(performance.now() - started), retryDeltas,
+        welcomes: humans.map((client) => client.welcomes), ...report(performance.now()) });
+      recovered = true;
+    } finally {
+      interruption = undefined;
+      if (!recovered) controller.abort();
+    }
   }
   async function zones() {
     if (!zoneLevels.length) return;
@@ -373,7 +452,8 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
   }
 
   try {
-    write('start', { totalPlayers: plan.totalPlayers, durationMs, churnEveryMs, dropAtMs, zoneLevels });
+    write('start', { totalPlayers: plan.totalPlayers, durationMs, churnEveryMs, dropAtMs, zoneLevels,
+      restartAtMs: restartAtMs ?? null, restartTimeoutMs, maxHumanRetries });
     for (const client of humans) observers.push(markObserver(client));
     await until('frame timing from both human clients', () => observers.every((observer) => observer.samples > 0));
     phase = 'ramp';
@@ -381,26 +461,29 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
     phase = 'steady';
     write('steady-start', report(performance.now()));
     const measured = performance.now();
-    let nextChurn = churnEveryMs ? churnEveryMs : Infinity, dropIndex = 0;
-    while (dropIndex < dropAtMs.length || performance.now() - measured < durationMs) {
-      const nextDrop = dropAtMs[dropIndex] ?? Infinity;
-      const due = Math.min(nextChurn, nextDrop, durationMs);
-      await until('scheduled soak event', () => performance.now() - measured >= due, Math.max(20, due - (performance.now() - measured)) + 3000);
-      if (nextDrop <= Math.min(nextChurn, durationMs)) {
-        await drop();
-        dropIndex++;
+    const events = dropAtMs.map((at) => ({ at, kind: 'drop' }));
+    if (restartAtMs !== undefined) events.push({ at: restartAtMs, kind: 'restart' });
+    events.sort((a, b) => a.at - b.at);
+    let nextChurn = churnEveryMs ? churnEveryMs : Infinity, eventIndex = 0;
+    for (;;) {
+      const elapsed = performance.now() - measured;
+      const event = events[eventIndex];
+      if (event && elapsed >= event.at) {
+        await recover(event.kind);
+        eventIndex++;
         nextChurn = churnEveryMs ? performance.now() - measured + churnEveryMs : Infinity;
-      } else if (nextChurn < durationMs && performance.now() - measured < durationMs) {
+        continue;
+      }
+      if (elapsed >= durationMs) break;
+      if (elapsed >= nextChurn) {
         await churn(bots[churns % bots.length]);
         nextChurn = performance.now() - measured + churnEveryMs;
-      } else if (dropIndex < dropAtMs.length) {
-        await drop();
-        dropIndex++;
-        nextChurn = Infinity;
+        continue;
       }
+      const due = Math.min(nextChurn, event?.at ?? Infinity, durationMs);
+      await until('scheduled soak event', () => performance.now() - measured >= due, Math.max(20, due - (performance.now() - measured)) + 3000);
     }
-    await until('all synthetic movement replicated to both humans', () => visible() && bots.every((bot) => bot.moves > 0) &&
-      observers.every((observer) => bots.every((bot) => observer.motion.get(bot.id)?.moved)));
+    await until('all synthetic movement replicated to both humans', () => visible() && moving() && bots.every((bot) => bot.moves > 0));
     if (churnEveryMs && churnEveryMs < durationMs && !churns)
       throw Error('No periodic churn completed during the steady phase');
     await zones();
