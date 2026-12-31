@@ -3,6 +3,14 @@ local id = "task_fanat_training_1"
 local epoch, seq, tick, last = 0, 0, nil, nil
 local broken = false
 
+function fresh_baseline_observed()
+    return not broken and last == "l01_escape missing - - 0 0 0 0"
+end
+
+function acceptance_observed()
+    return not broken and last == "l01_escape in_progress 0 selected 1 0 0 0"
+end
+
 local function first_update()
     epoch = epoch + 1
     tick, last = nil, nil
@@ -59,7 +67,7 @@ local function update()
     if row ~= last then
         last = row
         seq = seq + 1
-        printf("ZONEM_PROGRESSION_V1 %s %d %d %s", run, epoch, seq, row)
+        printf("ZONEM_PROGRESSION_V1 %s %s %s %s", run, epoch, seq, row)
     end
 end
 

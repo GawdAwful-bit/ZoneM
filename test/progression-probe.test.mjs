@@ -64,7 +64,10 @@ test('Lua 5.1 observer emits read-only, throttled snapshots and handles an ALife
       function device() return {precache_frame=precache} end
       function has_alife_info(id) return flags[id] == true end
       function RegisterScriptCallback(name, fn) callbacks[name] = fn end
-      function printf(format, ...) logs[#logs+1] = string.format(format, ...) end
+      function printf(format, ...)
+        local args, i = {...}, 0
+        logs[#logs+1] = (format:gsub("%%s", function() i = i + 1; return tostring(args[i]) end))
+      end
 
       assert(loadstring(probe))()
       on_game_start()
