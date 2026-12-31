@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
+import { backgroundClient } from './background-client.mjs';
 import { randomBytes } from 'node:crypto';
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -207,7 +208,7 @@ function disposableGame(root, _dir, npcWalk, powers, ownerMenu, busyPm) {
       child.once('error', (error) => { spawnError = error; });
       child.once('close', (code, signal) => { closed = true; done({ code, signal, error: spawnError }); });
     });
-    return { pid: child.pid, exited, async dispose() {
+    return { child, pid: child.pid, exited, async dispose() {
       if (!closed) child.kill();
       if (!closed && !(await Promise.race([exited.then(() => true), sleep(5000, false, { ref: false })])))
         throw Error('Could not stop the disposable game');
@@ -277,6 +278,9 @@ function startCpuSampling(game, sampleProcess, getPhase) {
       const now = performance.now();
       const phase = samples.get(label) ?? { samples: 0, cpuMs: 0, wallMs: 0, peakWorkingSetBytes: 0, peakPrivateBytes: 0 };
       phase.samples++;
+      phase.initialPrivateBytes??=value.privateBytes;
+      phase.finalPrivateBytes=value.privateBytes;
+      phase.privateDeltaBytes=value.privateBytes-phase.initialPrivateBytes;
       phase.peakWorkingSetBytes = Math.max(phase.peakWorkingSetBytes, value.workingSetBytes);
       phase.peakPrivateBytes = Math.max(phase.peakPrivateBytes, value.privateBytes);
       if (previous?.label === label && value.cpuMs >= previous.cpuMs) {
@@ -300,6 +304,14 @@ function startCpuSampling(game, sampleProcess, getPhase) {
 
 export async function runCrowd(options, { launchGame = disposableGame, sampleProcess = sampleWorkerProcess, signal } = {}) {
   const root = realpathSync(options.game);
+  let helper;
+  if(options.backgroundServer) {
+    if (process.platform!=='win32' || basename(root).toLowerCase()!=='game')
+      throw Error('Background tests require a disposable Windows launcher Game directory');
+    helper=join(realpathSync(options.backgroundServer),'WorkerWindow.exe');
+    const file=lstatSync(helper);
+    if(!file.isFile() || !file.size)throw Error('Expected the packaged worker window helper');
+  }
   const app = join(root, 'appdata'), dir = join(app, 'zonem');
   const output = resolve(realpathSync(dirname(options.output)), basename(options.output));
   if (inside(dir, output)) throw Error('Place the report outside the game mailbox');
@@ -387,6 +399,7 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
     const firstFrame = latest.frame;
     let batches = 0, lastSeq = latest.seq;
     const observed = new Set();
+    let heap;
     do {
       const frame = poll();
       const now = performance.now();
@@ -400,8 +413,13 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
         lastSeq = frame.seq;
         batches++;
         addTiming(timing, frame.durations);
+        if(frame.luaKiB!==undefined) {
+          heap??={first:frame.luaKiB,peak:frame.luaKiB};
+          heap.last=frame.luaKiB;
+          heap.peak=Math.max(heap.peak,frame.luaKiB);
+        }
         report.phases[label] = { elapsedMs: Math.round(now - begin), batches, engineFrames: frame.frame - firstFrame,
-          expectedPerBatch: count, distinctPeers: observed.size, timing: timingReport(timing) };
+          expectedPerBatch: count, distinctPeers: observed.size, timing: timingReport(timing), ...(heap && {luaKiB:heap}) };
       }
       if (now >= deadline && batches) break;
       await sleep(25, undefined, { signal });
@@ -455,6 +473,7 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
       panel = startOwnerUi(local);
     }
     game = await launchGame(root, dir, options.npcWalk, options.powers, options.ownerMenu, options.busyPm);
+    if(helper) backgroundClient(helper,dirname(root),game.child,{abort:fail});
     game.exited.then(({ code, signal, error }) => {
       if (!expectExit) fail(error ?? Error(`Disposable game exited during ${phase} (${code ?? signal})`));
     });
@@ -587,6 +606,7 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
     for (const bot of bots.splice(0)) bot.close();
     await settle('crowd departure and attachment cleanup', 0, () => recent.at(-1)?.roster === '');
     report.departureVerified = true;
+    if(options.afterSeconds)await measure('after',options.afterSeconds,0);
     if (options.p95Ms !== undefined && report.phases.crowd.timing.p95MsUpper > options.p95Ms)
       throw Error(`Crowd p95 frame time exceeded the ${options.p95Ms} ms budget`);
   } catch (error) {
@@ -637,9 +657,9 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
 }
 
 export function parseCrowdArgs(args) {
-  const settings = { peers: [24, 1, maxPeers], seconds: [15, 0.5, 900], 'baseline-seconds': [3, 0.5, 120],
+  const settings = { 'after-seconds': [undefined,0.5,300], peers: [24, 1, maxPeers], seconds: [15, 0.5, 900], 'baseline-seconds': [3, 0.5, 120],
     'startup-ms': [120000, 500, 300000], 'min-samples': [30, 1, 5000], 'p95-ms': [undefined, 1, 60000] };
-  const { values } = parseArgs({ args, options: { game: { type: 'string' }, output: { type: 'string' },
+  const { values } = parseArgs({ args, options: { 'background-server':{type:'string'}, game: { type: 'string' }, output: { type: 'string' },
     disposable: { type: 'boolean' }, powers: { type: 'boolean' }, 'owner-menu': { type: 'boolean' }, 'busy-pm': { type: 'boolean' }, 'npc-walk': { type: 'boolean' }, ...Object.fromEntries(Object.keys(settings).map((key) => [key, { type: 'string' }])) } });
   if (!values.game || !values.output || !values.disposable)
     throw Error('Supply --game, --disposable, and a new --output report');
@@ -651,6 +671,7 @@ export function parseCrowdArgs(args) {
       throw Error(`--${key} must be within ${min}–${max}`);
     options[key.replace(/-(\w)/g, (_, letter) => letter.toUpperCase())] = value;
   }
+  if(values['background-server'])options.backgroundServer=resolve(values['background-server']);
   if (values.powers) options.powers = true;
   if (values['owner-menu']) {
     if (values.powers) throw Error('Run the power and UI probes separately');
@@ -671,7 +692,7 @@ if (import.meta.main) {
   const args = process.argv.slice(2);
   if (args.includes('--help')) {
     console.log('Usage: node harness/crowd.mjs --game DIR --disposable --output REPORT [--peers N] [--seconds N] ' +
-      '[--npc-walk] [--powers | --owner-menu [--busy-pm]] [--baseline-seconds N] [--startup-ms N] [--min-samples N] [--p95-ms N]');
+      '[--npc-walk] [--powers | --owner-menu [--busy-pm]] [--baseline-seconds N] [--after-seconds N] [--background-server DIR] [--startup-ms N] [--min-samples N] [--p95-ms N]');
   } else {
     const control = new AbortController();
     const interrupt = () => control.abort(Error('Crowd run interrupted'));

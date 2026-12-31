@@ -15,6 +15,18 @@ Each output row covers one observed process lifetime. CPU is the change in all-t
 
 The paired crowd harness now also samples Lua's reported heap in KiB on test clients. It calls `collectgarbage('count')` only when a valid crowd test is active. Older launchers omit this field. Use it with the process time series and repeat on the same map with and without moving peers to separate Lua growth from native allocations. Do not infer GPU use or total free memory from those counters.
 
+## Comparing occupied and empty phases
+
+Run a short controlled comparison with a single disposable launcher and its matching packaged server helper. The script requires a fresh mailbox. The optional after phase begins only once the departing attachments have disappeared.
+
+```powershell
+node harness/crowd.mjs --disposable --game .local/alpha/Game --background-server .local/test-server --output .local/usage-check.json --peers 30 --baseline-seconds 45 --seconds 90 --after-seconds 45
+```
+
+Compare the change in private bytes over the sampled duration of each phase with the first, peak and last Lua readings. Account for loading and caching. The seven crowd tests passed on Windows, including a synthetic rise in Lua allocation during occupancy followed by a return to baseline.
+
+CoP's `Actor_Network.cpp` and xrRazom's `xrr_peer_avatar.cpp` implement `net_Destroy` for actors. ZoneM uses script attachments, so the relevant pinned engine cleanup is `CLevel::remove_child` and `script_attachment` destruction. The harness checks the actual attachment hierarchy during departure. That check cannot prove that native allocation was reclaimed.
+
 ## References and limits
 
 CoP draws frame and renderer statistics in `xrEngine/Stats.cpp`. Its level loop advances Lua collection. xrRazom's `net/xrr_perf_probe.cpp` reports windowed frame time and stutters. Both xrRazom and pinned Monolith run the collector in `src/xrGame/Level.cpp`. These paths do not supply a continuous comparison across independent game processes that exit and restart. ZoneM retains the in-game frame samples, reads the Lua counter without advancing the collector, and uses Windows process counters for native private memory. See [source revisions](references.md) and [mixed run](mixed-soak.md).

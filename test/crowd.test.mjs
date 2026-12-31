@@ -79,7 +79,7 @@ function syntheticGame(_root, dir) {
     writeFileSync(join(dir, 'actor.txt'), `ZM2 ${frame} ${level} ${x} ${y} ${z} ${ack} ${ids.length} ${yaw}\n`);
     if (frame % 4) return;
     const telemetry = [`ZMC1 ${token} ${++seq} ${frame} ${frame * 50} 0`, 'dt 50 50 50 50',
-      ...ids.map((id) => `p ${id} 1 1 1 1`), 'END', ''];
+      'heap '+(200+ids.length), ...ids.map((id) => `p ${id} 1 1 1 1`), 'END', ''];
     writeFileSync(join(dir, 'crowd-render.txt'), telemetry.join('\n'));
   }, 50);
   return { pid: process.pid, exited, dispose: stop };
@@ -94,9 +94,12 @@ function demo(t, settings) {
 }
 
 test('real loopback server and bridge cap a moving crowd and clean up after departure', { timeout: 20000 }, async (t) => {
-  const instance = demo(t, { peers: 48, p95Ms: 50 });
+  const instance = demo(t, { peers: 48, p95Ms: 50, afterSeconds:0.6 });
   const report = await instance.execute();
   assert.equal(report.phases.baseline.expectedPerBatch, 0);
+  assert.equal(report.phases.baseline.luaKiB.first,200);
+  assert.equal(report.phases.crowd.luaKiB.peak,247);
+  assert.deepEqual(report.phases.after.luaKiB,{first:200,peak:200,last:200});
   assert.equal(report.phases.crowd.expectedPerBatch, 47);
   assert.equal(report.phases.crowd.distinctPeers, 47);
   assert.equal(report.phases.crowd.timing.p95MsUpper, 50);
