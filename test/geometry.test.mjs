@@ -32,9 +32,9 @@ function makeGraph() {
   return graph;
 }
 
-function makeCollision() {
+function makeCollision(wallX = 0) {
   const quads = [
-    [[0, 0, -2], [0, 2, -2], [0, 2, 2], [0, 0, 2]],
+    [[wallX, 0, -2], [wallX, 2, -2], [wallX, 2, 2], [wallX, 0, 2]],
     [[-5, 0, -5], [5, 0, -5], [5, 0, 5], [-5, 0, 5]],
     [[-2.5, 0, -1], [-2.5, 0.3, -1], [-2.5, 0.3, 1], [-2.5, 0, 1]],
     [[1, 0, 2.4], [2, 0, 2.4], [2, 1.5, 4.4], [1, 1.5, 4.4]],
@@ -104,6 +104,32 @@ test('rejects non-finite, out-of-world and wrong-map poses', (t) => {
   assert.equal(geometry.allows(pose(-1), pose(-1, 0, NaN)), false);
   assert.equal(geometry.allows(pose(-1), { ...pose(-1), level: 'l02_garbage' }), false);
   assert.equal(geometry.allows(pose(-1), { x: -1, y: 0, z: 0 }), true);
+});
+
+test('keeps Cordon and Garbage movement and sight queries on their own geometry', (t) => {
+  const cordon = loadGeometry(makeFixture(t));
+  const garbage = loadGeometry(makeFixture(t, makeGraph(), makeCollision(2)), 'l02_garbage');
+  const inGarbage = (x, y = 0, z = 0) => ({ x, y, z, level: 'l02_garbage' });
+  assert.equal(cordon.allows(pose(-1), pose(1)), false);
+  assert.equal(garbage.allows(inGarbage(-1), inGarbage(1)), true);
+  assert.equal(garbage.allows(inGarbage(1), inGarbage(3)), false);
+  assert.equal(garbage.allows(inGarbage(-1), { x: 1, y: 0, z: 0 }), true);
+  assert.equal(garbage.allows(pose(-1), inGarbage(1)), false);
+  assert.equal(garbage.allows(inGarbage(-1), pose(1)), false);
+  assert.equal(cordon.allows(inGarbage(-1), inGarbage(-1)), false);
+  assert.equal(cordon.clearShot(pose(-1, 1), pose(1, 1)), false);
+  assert.equal(garbage.clearShot(inGarbage(-1, 1), inGarbage(1, 1)), true);
+  assert.equal(garbage.clearShot(inGarbage(1, 1), inGarbage(3, 1)), false);
+  assert.equal(garbage.clearShot(inGarbage(-1, 1), pose(1, 1)), false);
+  assert.equal(garbage.nearestNode(inGarbage(1, 3), { maxVertical: 0.1 }).id, 3);
+});
+
+test('accepts other canonical zone names and rejects invalid labels before loading files', (t) => {
+  const marsh = loadGeometry(makeFixture(t), 'k00_marsh');
+  assert.equal(marsh.allows({ ...pose(-1), level: 'k00_marsh' }, { x: -0.9, y: 0, z: 0 }), true);
+  for (const level of ['', '../l01_escape', 'l01/escape', 'l01_escape\n', 'L02_GARBAGE', null, 1]) {
+    assert.throws(() => loadGeometry('files are intentionally absent', level), /Invalid geometry level name/);
+  }
 });
 
 test('rejects malformed inputs instead of creating an incomplete validator', (t) => {

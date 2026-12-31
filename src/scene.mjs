@@ -11,7 +11,7 @@ export function createScene(cordonGeometry, simulation) {
   const sessions = new Map();
 
   function update(pose, m, now, recordLoot) {
-    const geometry = pose.level === 'l01_escape' ? cordonGeometry : undefined;
+    const geometry = typeof cordonGeometry==='function'?cordonGeometry(pose.level):pose.level === 'l01_escape' ? cordonGeometry : undefined;
     const { inventory, actions } = m;
     if (!inventory || !validId(inventory.weapon) || !finite(inventory.loaded, 4096) ||
         !finite(inventory.reserve, 100000) || !Number.isFinite(inventory.hp) ||
@@ -82,7 +82,8 @@ export function createScene(cordonGeometry, simulation) {
       const { owner, source, level, ...item } = drop;
       (owner === id ? own : nearby).push({ ...item, source: owner === id ? source : '-' });
     }
-    return { type: 'scene', ack: player.ack, rows: simulation?.view(pose, now) ?? [], rewards: simulation?.collect(id, pose.level) ?? [], peers, drops: own.concat(nearby).slice(0, 16), grants,
+    const strikes=simulation?.defend?.(pose,now,player.down,m.strikeAck);
+    return { type: 'scene', ...(strikes?.length && {strikes}), ack: player.ack, rows: simulation?.view(pose, now) ?? [], rewards: simulation?.collect(id, pose.level) ?? [], peers, drops: own.concat(nearby).slice(0, 16), grants,
       down: !!player.down, revives: player.revives ?? 0,
       recover: player.down ? Math.max(0, Math.ceil((player.recoverAt - now) / 1000)) : 0 };
   }
@@ -98,5 +99,5 @@ export function createScene(cordonGeometry, simulation) {
   function resumeDown(id, recoverAt) {
     sessions.set(id, { ack: 0, spent: 0, shots: 0, down: true, recoverAt });
   }
-  return { update, leave, transfer: (id) => sessions.delete(id), downUntil, resumeDown, down: (id) => downUntil(id) !== undefined };
+  return { update, leave, transfer: (id) => {simulation?.leave?.(id);sessions.delete(id);}, downUntil, resumeDown, down: (id) => downUntil(id) !== undefined };
 }

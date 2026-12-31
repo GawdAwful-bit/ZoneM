@@ -1,0 +1,11 @@
+# Experimental host combat
+
+Enable `npcCombat=true` only on disposable simulation workers. The setting defaults to false and is incompatible with `persistSimulation=true`. The private host gives up to eight active players per zone an invisible-to-clients native stalker target. It suppresses movement, autonomous combat, inventory collection and normal interaction, strips starting items, and omits those targets from the published population. This lets ordinary Anomaly enemies evaluate relations, visibility and attacks against the accepted player positions. These targets use the worker actor's community. They can still influence AI and scripted state. Never use them in a world you intend to keep.
+
+The server gives each active connection a random target handle, scoped to its current worker. The host accepts only recent position snapshots, retires departed targets, attributes incoming hits to the struck handle, and reports the raw native power and direction. The server routes matching pending hits only to that session. The receiving game submits each event once using its own actor as the local source placeholder and a torso bone, leaving local armor, wounds and health callbacks in effect. A native attacker ID is meaningful only on the host. It cannot identify the same object on a client. Client armor and resulting health are still client-resolved. The Lua hit path cannot preserve bullet penetration or reconstruct precise bone hits, and the placeholder changes killer attribution.
+
+## Verification
+
+Add `--incoming` to the native [two-client harness](../harness/playtest.mjs). One player approaches a native bandit while the other stays in Rookie Village. The test records the host hit sequence, source, direction, recipient acknowledgement and measured health loss. A Windows DX11 run on 2026-12-30 recorded a close-range strike by the wounded bandit. Exposed health moved from 1 to 0.92560. The distant teammate received no hit.
+
+Use `--ballistic` for the stricter ranged test and `--incoming --mutant` for the creature test. A wandering or passive group can leave the test area. A timeout is a failed run. The [routing test](../test/host-combat.test.mjs) checks stale sessions, wrong levels, duplicate delivery and malformed events.

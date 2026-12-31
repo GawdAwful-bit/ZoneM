@@ -19,7 +19,7 @@ function Get-ConfiguredPort {
     }
 
     $allowed = @('name', 'host', 'port', 'maxPlayers', 'enabledModules', 'accounts', 'database', 'log', 'tlsCert', 'tlsKey', 'public', 'allowProfiles', 'directory', 'description', 'tags', 'region', 'passwordFile',
-        'tickRate', 'visibilityRadius', 'maxVisible', 'persistCharacters', 'operatorReports', 'bannedFile', 'geometryDir', 'simulationGame', 'garbageGame', 'localAdmin', 'persistSimulation')
+        'tickRate', 'visibilityRadius', 'maxVisible', 'persistCharacters', 'operatorReports', 'bannedFile', 'geometryDir', 'garbageGeometryDir', 'portalDir', 'packManifest', 'simulationGame', 'garbageGame', 'localAdmin', 'persistSimulation', 'npcCombat')
     $settings = [System.Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
     $utf8 = [System.Text.UTF8Encoding]::new($false, $true)
     try {

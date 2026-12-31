@@ -1,3 +1,4 @@
+import { openInventory } from './inventory.mjs';
 import { openLoot } from './loot.mjs';
 import { randomUUID } from 'node:crypto';
 import { validPosition, validYaw } from './world.mjs';
@@ -61,5 +62,24 @@ export function openWorld(db) {
     }
   }
 
-  return { worldId, character, checkpoint, clock, loot:openLoot(db) };
+  const loot=openLoot(db);
+  // The trusted host adapter has already matched an actual native item to the
+  // authenticated looter. No client inventory observation can credit a lot.
+  let confirming;
+  const inventory=openInventory(db,{isStockSection:section=>section===confirming});
+  function confirmLoot(characterId,grant) {
+    db.exec('SAVEPOINT native_item');
+    try {
+      const status=loot.enqueue(characterId,grant);
+      confirming=grant.section;
+      const {id,...item}=grant;
+      inventory.grant(characterId,id,item);
+      db.exec('RELEASE native_item');
+      return status;
+    } catch(error) {
+      db.exec('ROLLBACK TO native_item; RELEASE native_item');
+      throw error;
+    } finally { confirming=undefined; }
+  }
+  return { worldId, character, checkpoint, clock, loot, confirmLoot, inventory };
 }

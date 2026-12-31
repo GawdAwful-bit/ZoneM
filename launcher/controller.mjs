@@ -29,6 +29,7 @@ export const payloadFiles = [
   'launcher/browser.mjs',
   'launcher/updater.mjs',
   'launcher/content.mjs',
+  'launcher/packs.mjs',
   'launcher/profiles.mjs',
   'launcher/swap.mjs',
   'client/session.mjs',
@@ -82,6 +83,10 @@ const loadIdentity = () =>
   existsSync(join(payload, 'src/identity.mjs'))
     ? import('./payload/src/identity.mjs')
     : import('../src/identity.mjs');
+const loadPacks = () =>
+  existsSync(join(payload, 'launcher/packs.mjs'))
+    ? import('./payload/launcher/packs.mjs')
+    : import('./packs.mjs');
 export async function query(
   { host, port, secure, caPem, id, token, identity, password },
   build,
@@ -98,12 +103,16 @@ export async function query(
     socket.setEncoding('utf8');
     const frame = verify ? { type: 'check', v: 1, id, token, build } : { type: 'status', v: 1 };
     socket.write(JSON.stringify(auth ? auth.authenticate(socket, frame, identity, password) : frame) + '\n');
+    // The authenticated reply can carry an 8 KiB pack manifest. Public status stays small.
+    const limit = verify ? 12288 : 4096;
     let line = '';
     for await (const chunk of socket) {
       line += chunk;
-      if (line.length > 4096) break;
-      if (!line.includes('\n')) continue;
-      const msg = JSON.parse(line.split('\n')[0]);
+      const end = line.indexOf('\n');
+      if (end !== -1) line = line.slice(0, end);
+      if (Buffer.byteLength(line) > limit) break;
+      if (end === -1) continue;
+      const msg = JSON.parse(line);
       if (verify) {
         if (msg.type === 'ready' && msg.v === 1 && msg.build === build) {
           if (
@@ -115,7 +124,8 @@ export async function query(
               !Array.isArray(msg.manifest?.modules))
           )
             throw Error('Server content manifest does not match this build.');
-          return;
+          if (Object.hasOwn(msg, 'packs')) return (await loadPacks()).sessionPackManifest(msg);
+          return undefined;
         }
         throw Error(
           {
@@ -311,43 +321,59 @@ export async function play(
   console.log('Verifying Monolith and game files. The first check can take several minutes…');
   const { verifyContent } = await import('./payload/launcher/content.mjs');
   await verifyContent(home);
-  await query(config, PLAYTEST, true);
+  const packManifest = await query(config, PLAYTEST, true);
+  const packTools = packManifest === undefined ? null : await loadPacks();
   for (const script of scripts) {
     if (!readFileSync(join(payload, script)).equals(readFileSync(join(game, script.slice(7)))))
       throw Error('Installed ZoneM scripts do not match this build. Restore them from the launcher payload.');
   }
   const dir = join(game, 'appdata', 'zonem');
-  mkdirSync(dir, { recursive: true });
   if (existsSync(join(dir, 'test.flag'))) throw Error('Game is in test mode.');
-  for (const name of [
-    'actor.txt',
-    'travel.txt',
-    'world.txt',
-    'world.txt.tmp',
-    'link.txt',
-    'scene.txt',
-    'scene.txt.tmp',
-    'native.txt',
-    'native-test.txt',
-    'weapon-test.txt',
-    'sky-target.txt',
-    'sky.txt',
-  ]) {
-    const old = join(dir, name);
-    if (existsSync(old)) unlinkSync(old);
-  }
-  signal?.throwIfAborted();
   const marker = join(dir, 'replica.txt');
-  const boot = prepareGame(game);
-  let bridge, child, failure;
+  let bridge, child, exited, failure, boot, packs, markerWritten, playError;
   const cancel = () => {
-    if (child && child.exitCode === null) child.kill();
+    if (child && child.exitCode === null && child.signalCode === null) child.kill();
   };
   try {
+    signal?.throwIfAborted();
+    if (packTools) {
+      console.log('Verifying required assets in the local Packs folder…');
+      packs = await packTools.installLocalPacks(home, packManifest);
+    }
+    signal?.throwIfAborted();
+    mkdirSync(dir, { recursive: true });
+    for (const name of [
+      'actor.txt',
+      'travel.txt',
+      'world.txt',
+      'world.txt.tmp',
+      'link.txt',
+      'scene.txt',
+      'scene.txt.tmp',
+      'native.txt',
+      'native-test.txt',
+      'weapon-test.txt',
+      'sky-target.txt',
+      'sky.txt',
+    ]) {
+      const old = join(dir, name);
+      if (existsSync(old)) unlinkSync(old);
+    }
+    boot = prepareGame(game);
     writeFileSync(marker, 'client');
+    markerWritten = true;
     bridge = startBridge(dir, config, {
       onEvent(msg) {
         if (msg.type === 'welcome') {
+          try {
+            if (packTools) packTools.checkWelcomePacks(packManifest, msg);
+            else if (Object.hasOwn(msg, 'packs'))
+              throw Error('The host must advertise its asset packs in the launch check before you can join.');
+          } catch (error) {
+            failure = error;
+            try { bridge.stop(); } finally { cancel(); }
+            return;
+          }
           console.log('Connected as ' + (config.identity?.name ?? msg.id) + (msg.spawn?.level === 'l02_garbage' ? ' in Garbage.' : ' in Cordon.'));
           try {
             personal.record(file);
@@ -369,20 +395,34 @@ export async function play(
       },
     });
     child = spawn(executable, boot.args, { cwd: game, windowsHide: true, stdio: 'ignore' });
+    exited = once(child, 'exit');
     signal?.addEventListener('abort', cancel, { once: true });
-    const exited = once(child, 'exit');
     console.log('Starting Anomaly in Cordon…');
     onStart?.({ bridge, child, dir });
     const [code] = await exited;
     if (failure) throw failure;
     if (code !== 0) throw Error('Anomaly closed with exit code ' + code + '. Check Game/appdata/logs.');
+  } catch (error) {
+    playError = error;
+    throw error;
   } finally {
     signal?.removeEventListener('abort', cancel);
-    cancel();
-    try {
-      bridge?.stop();
-    } finally {
-      try { if (existsSync(marker)) unlinkSync(marker); } finally { boot.restore(); }
+    const cleanupErrors = [];
+    for (const cleanup of [
+      () => bridge?.stop(),
+      async () => {
+        cancel();
+        await exited?.catch(() => {});
+      },
+      () => { if (markerWritten && existsSync(marker)) unlinkSync(marker); },
+      () => boot?.restore(),
+      () => packs?.cleanup(),
+    ]) {
+      try { await cleanup(); } catch (error) { cleanupErrors.push(error); }
+    }
+    if (cleanupErrors.length) {
+      throw new AggregateError(playError ? [playError, ...cleanupErrors] : cleanupErrors,
+        playError ? playError.message + ' Launcher cleanup was incomplete.' : cleanupErrors[0].message);
     }
   }
 }

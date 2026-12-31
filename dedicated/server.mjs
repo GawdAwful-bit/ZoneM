@@ -94,12 +94,15 @@ export function loadConfig(directory) {
     persistCharacters: 'true',
     operatorReports: 'false',
     localAdmin:'false',
-    persistSimulation:'false',
+    persistSimulation:'false',npcCombat:'false',
     enabledModules: '',
     accounts: 'accounts.json',
     bannedFile: 'bans.txt',
     database: 'data/world.sqlite',
     geometryDir: '',
+    garbageGeometryDir: '',
+    portalDir: '',
+    packManifest: '',
     simulationGame: '',
     garbageGame: '',
     log: 'logs/server.log',
@@ -146,7 +149,7 @@ export function loadConfig(directory) {
   if (!!config.tlsCert !== !!config.tlsKey) throw Error('Set both tlsCert and tlsKey, or leave both empty');
   if (!config.tlsCert && !['127.0.0.1', '::1'].includes(config.host))
     throw Error('A non-loopback host requires tlsCert and tlsKey');
-  for (const key of ['public', 'allowProfiles', 'persistCharacters', 'operatorReports','localAdmin','persistSimulation']) {
+  for (const key of ['public', 'allowProfiles', 'persistCharacters', 'operatorReports','localAdmin','persistSimulation','npcCombat']) {
     if (!['true', 'false'].includes(config[key])) throw Error(key + ' must be true or false');
     config[key] = config[key] === 'true';
   }
@@ -170,6 +173,9 @@ export function loadConfig(directory) {
     simulationGame: config.simulationGame && path(config.simulationGame),
     garbageGame: config.garbageGame && path(config.garbageGame),
     geometryDir: config.geometryDir && path(config.geometryDir),
+    garbageGeometryDir: config.garbageGeometryDir && path(config.garbageGeometryDir),
+    portalDir: config.portalDir && path(config.portalDir),
+    packManifest: config.packManifest && path(config.packManifest),
     log: path(config.log),
     directory: path(config.directory || defaultDescriptor),
     passwordFile: config.passwordFile && path(config.passwordFile),
@@ -253,9 +259,31 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
       console.warn(`Audit ${type}${player} (could not write server log)`);
     }
   };
+  let packs,portals;
+  if(config.packManifest) {
+    if(lstatSync(config.packManifest).size>65536) throw Error('Pack manifest file is too large');
+    packs=JSON.parse(readFileSync(config.packManifest,'utf8'));
+    const {sessionPackManifest}=await import('../launcher/packs.mjs');
+    sessionPackManifest({packs});
+  }
+  if(config.portalDir) {
+    if(!zones && !config.garbageGame) throw Error('Portal data requires both zones');
+    const {loadPortals}=await import('../src/portals.mjs');
+    portals=loadPortals({
+      spawnPath:resolve(config.portalDir,'spawns/all.spawn'),
+      sectionsPath:resolve(config.portalDir,'configs/sr_teleport_sections.ltx'),
+      levels:['l01_escape','l02_garbage'],
+    });
+    if(!portals.routes.some(r=>r.from==='l01_escape') || !portals.routes.some(r=>r.from==='l02_garbage'))
+      throw Error('Missing stock Cordon or Garbage routes');
+  }
+  const garbageGeometry = config.garbageGeometryDir
+    ? (await import('../src/geometry.mjs')).loadGeometry(config.garbageGeometryDir,'l02_garbage')
+    : undefined;
   const geometry = config.geometryDir
     ? await (await import('../src/geometry.mjs')).loadGeometry(config.geometryDir)
     : undefined;
+  if(config.npcCombat && config.persistSimulation) throw Error('Experimental NPC combat requires disposable native worlds');
   if (config.garbageGame && (!config.simulationGame || config.garbageGame === config.simulationGame))
     throw Error('Garbage requires a separate worker directory alongside simulationGame');
   let managed,
@@ -270,7 +298,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
         const path = level === 'l01_escape' ? config.simulationGame : config.garbageGame;
         if (!path) throw Error('No worker installed for ' + level);
         const worker = await startWorker(path, { level,persist:config.persistSimulation });
-        const instance = connectSimulation(worker.dir, level);
+        const instance = connectSimulation(worker.dir, level, {npcCombat:config.npcCombat});
         let closing = false;
         async function stop() {
           closing = true;
@@ -321,7 +349,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
   const server = await startServer({
     simulation,
     zones,
-    geometry,
+    geometry,garbageGeometry,portals,packs,
     playtest: true,
     profiles: config.allowProfiles,
     metadata,

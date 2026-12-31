@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { backupWorld, restoreWorld } from '../dedicated/backup.mjs';
+import { backupWorkerBundle, backupWorld, restoreWorkerBundle, restoreWorld } from '../dedicated/backup.mjs';
 import { openStore } from '../src/store.mjs';
 import { cordonSpawn } from '../src/world.mjs';
 
@@ -64,6 +65,118 @@ function read(path, sql) {
 function close(listener) {
   return new Promise((resolve) => listener.close(resolve));
 }
+
+function workerFixture(directory, level, { companion = true } = {}) {
+  const root = join(directory, 'game ' + level);
+  const saves = join(root, 'appdata', 'zonem_saves');
+  const stem = `zonem_${level}_0123456789abcdef0123456789abcdef`;
+  const writeSave = (ext, text) => {
+    writeFileSync(join(saves, stem + ext), text);
+    return { size: Buffer.byteLength(text), sha256: createHash('sha256').update(text).digest('hex') };
+  };
+  mkdirSync(saves, { recursive: true });
+  writeFileSync(join(root, '.zonem-host'), 'ZoneM host worker\n');
+  writeFileSync(join(root, 'private.txt'), 'Do not include');
+  writeFileSync(join(saves, 'abandoned.scop'), 'Do not include');
+  const committed = { version: 1, level, stem, ...writeSave('.scop', 'native state'),
+    companion: companion ? writeSave('.scoc', 'script state') : null };
+  writeFileSync(join(saves, `zonem-${level}.json`), JSON.stringify(committed));
+  return { root, saves, stem, committed, level };
+}
+
+const workerPath = (bundle, level) => join(bundle, 'workers', level, 'appdata', 'zonem_saves');
+
+function runBundleCli(directory, args) {
+  const cli = join(directory, 'backup.mjs');
+  if (!existsSync(cli)) {
+    copyFileSync(script, cli);
+    const server = new URL('../dedicated/server.mjs', import.meta.url).href;
+    writeFileSync(join(directory, 'server.mjs'), `export { loadConfig } from ${JSON.stringify(server)};\n`);
+  }
+  const result = spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', timeout: 10000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout;
+}
+
+test('stopped worker bundle captures committed saves and restores only into a new folder', async (t) => {
+  const { directory, database, listener, cfg, world } = await fixture(t);
+  world.close();
+  const cordon = workerFixture(directory, 'l01_escape');
+  const garbage = workerFixture(directory, 'l02_garbage', { companion: false });
+  const configured = cfg + `simulationGame=${cordon.root}\ngarbageGame=${garbage.root}\n`;
+  writeFileSync(join(directory, 'server.cfg'), configured);
+  const bundle = join(directory, 'bundle folder');
+  const restored = join(directory, 'restored folder');
+  await assert.rejects(backupWorkerBundle(directory, bundle), /Stop the dedicated server/);
+  await close(listener);
+
+  const lock = join(garbage.root, '.zonem-host.lock');
+  writeFileSync(lock, 'Running worker');
+  await assert.rejects(backupWorkerBundle(directory, bundle), /Worker lock already exists/);
+  assert.equal(readFileSync(lock, 'utf8'), 'Running worker');
+  assert.ok(!existsSync(join(cordon.root, '.zonem-host.lock')));
+  assert.ok(!existsSync(bundle));
+  rmSync(lock);
+  assert.match(runBundleCli(directory, ['backup', '--with-worker-saves', bundle]), /World and worker saves backed up/);
+  assert.deepEqual(readdirSync(bundle).sort(), ['bundle.json', 'workers', 'world.sqlite']);
+  const changed = new DatabaseSync(database);
+  changed.exec('UPDATE characters SET x = 216');
+  changed.close();
+  assert.match(runBundleCli(directory, ['restore', '--with-worker-saves', bundle, restored]), /World and worker saves restored/);
+  assert.equal(read(join(restored, 'world.sqlite'), 'SELECT x FROM characters'), 100);
+  assert.equal(read(database, 'SELECT x FROM characters'), 216);
+  assert.equal(readFileSync(join(directory, 'server.cfg'), 'utf8'), configured);
+  assert.equal(readFileSync(join(directory, 'custom-accounts.json'), 'utf8'), '{"fake":"test credential"}\n');
+  for (const worker of [cordon, garbage]) {
+    const path = workerPath(restored, worker.level);
+    const files = [worker.stem + '.scop', `zonem-${worker.level}.json`];
+    if (worker.committed.companion) files.push(worker.stem + '.scoc');
+    assert.deepEqual(readdirSync(path).sort(), files.sort());
+    assert.equal(readFileSync(join(path, worker.stem + '.scop'), 'utf8'), 'native state');
+    assert.deepEqual(JSON.parse(readFileSync(join(path, `zonem-${worker.level}.json`), 'utf8')), worker.committed);
+    assert.equal(readFileSync(join(worker.root, 'private.txt'), 'utf8'), 'Do not include');
+    assert.ok(!existsSync(join(worker.root, '.zonem-host.lock')));
+  }
+  assert.equal(readFileSync(join(workerPath(restored, cordon.level), cordon.stem + '.scoc'), 'utf8'), 'script state');
+  await assert.rejects(restoreWorkerBundle(directory, bundle, restored), { code: 'EEXIST' });
+  await assert.rejects(restoreWorkerBundle(directory, bundle, join(bundle, 'nested')), /outside/);
+  await assert.rejects(restoreWorkerBundle(directory, bundle, join(cordon.root, 'nested')), /outside/);
+});
+
+test('worker bundles reject missing or tampered files and generations swapped between snapshots', async (t) => {
+  const { directory, listener, cfg, world } = await fixture(t);
+  world.close();
+  await close(listener);
+  const worker = workerFixture(directory, 'l01_escape');
+  writeFileSync(join(directory, 'server.cfg'), cfg + `simulationGame=${worker.root}\n`);
+  const bundle = join(directory, 'bundle');
+  const target = join(directory, 'restore');
+  const sourceCompanion = join(worker.saves, worker.stem + '.scoc');
+  const companion = join(workerPath(bundle, worker.level), worker.stem + '.scoc');
+  rmSync(sourceCompanion);
+  await assert.rejects(backupWorkerBundle(directory, bundle), /Missing file/);
+  assert.ok(!existsSync(bundle));
+  writeFileSync(sourceCompanion, 'script state');
+  await backupWorkerBundle(directory, bundle);
+
+  writeFileSync(companion, 'script fake!');
+  await assert.rejects(restoreWorkerBundle(directory, bundle, target), /checksum mismatch/);
+  assert.ok(!existsSync(target));
+  writeFileSync(companion, 'script state');
+  const manifest = join(workerPath(bundle, worker.level), `zonem-${worker.level}.json`);
+  const original = readFileSync(manifest, 'utf8');
+  writeFileSync(manifest, original.replace('0123456789abcdef0123456789abcdef', '1123456789abcdef0123456789abcdef'));
+  await assert.rejects(restoreWorkerBundle(directory, bundle, target), /checksum mismatch/);
+  assert.ok(!existsSync(target));
+  writeFileSync(manifest, original);
+  const snapshot = join(bundle, 'world.sqlite');
+  const altered = new DatabaseSync(snapshot);
+  altered.exec('UPDATE characters SET x = 43');
+  altered.close();
+  await assert.rejects(restoreWorkerBundle(directory, bundle, target), /checksum mismatch/);
+  assert.ok(!existsSync(target));
+});
 
 test('recover committed character positions after a crash and restore both populated snapshots', async (t) => {
   const { directory, database, listener, world: legacy } = await fixture(t, { legacy: true });

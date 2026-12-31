@@ -49,6 +49,7 @@ export function createZones({ start }) {
     view(pose, now) {
       return at(pose?.level)?.view(pose, now) ?? [];
     },
+    defend(pose,...args) { return at(pose.level)?.defend?.(pose,...args); },
     shoot(pose, action, now, geometry) {
       return at(pose?.level)?.shoot(pose, action, now, geometry);
     },

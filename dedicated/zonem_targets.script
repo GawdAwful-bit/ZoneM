@@ -1,0 +1,277 @@
+-- Host-only player targets for the pinned Anomaly DX11 / Monolith build.
+local target_section = "sim_default_stalker_0"
+local target_limit, target_radius = 8, 2000
+local target_running
+local function target_no_enemy() return false end
+
+local function target_id(id)
+    return type(id) == "string" and #id <= 40 and id:match("^[A-Za-z0-9_-]+$") ~= nil
+end
+
+local function target_number(value, limit)
+    return type(value) == "number" and math.abs(value) <= limit
+end
+
+local function target_distance(a, b)
+    return (a.x - b.x)^2 + (a.y - b.y)^2 + (a.z - b.z)^2
+end
+
+function start(host_active)
+    if target_running then return nil, "already_running" end
+    if type(host_active) ~= "function" or host_active() ~= true then return nil, "host_gate" end
+    local actor = db and db.actor
+    local sim = alife()
+    if not actor or not actor:alive() or not sim then return nil, "world_unavailable" end
+    local actor_id, world = actor:id(), level.name()
+    local by_player, by_engine, loose = {}, {}, {}
+    local hits, hit_seq, overflow = {}, 0, 0
+    local closed = false
+
+    local function server_for(record)
+        if not record.engine then return end
+        local server = sim:object(record.engine)
+        if server and server:section_name() == target_section and server:name() == record.name then return server end
+    end
+
+    local function record_for(npc)
+        local record = npc and by_engine[npc:id()]
+        if record and server_for(record) then return record end
+    end
+
+    local function strip(server)
+        local children = {}
+        for id in sim:get_children(server) do children[#children + 1] = id end
+        for _, id in ipairs(children) do
+            local child = sim:object(id)
+            if child and child.parent_id == server.id then alife_release(child) end
+        end
+    end
+
+    local function release(record)
+        record.ready, record.retiring = false, true
+        local server = server_for(record)
+        if server and not record.releasing then
+            strip(server)
+            -- Stock alife_release returns false for an unsquadded stalker.
+            alife_record(server, false)
+            sim:release(server, true)
+            record.releasing = true
+        end
+        if record.engine and not server_for(record) and by_engine[record.engine] == record then
+            by_engine[record.engine] = nil
+        end
+    end
+
+    local function configure(npc, record)
+        if record.retiring or record.failed then return end
+        local ok = pcall(function()
+            npc:set_movement_hold(true)
+            npc:enable_vision(false)
+            npc:set_enemy_callback(target_no_enemy)
+            npc:take_items_enabled(false)
+            npc:set_enable_movement_collision(false)
+            npc:set_nonscript_usable(false)
+            npc:death_sound_enabled(false)
+            if npc.set_view_distance_factor then npc:set_view_distance_factor(0) end
+            if npc.set_sound_threshold_floor then npc:set_sound_threshold_floor(1000000) end
+            if object and object.idle then npc:set_item(object.idle, nil) end
+            local community = actor:character_community()
+            -- A normal NPC community keeps the native game relation tables in play.
+            community = type(community) == "string" and community:match("^actor_([a-z_]+)$")
+            if community and community ~= "stalker" then npc:set_character_community(community, 0, 0) end
+            local server = server_for(record)
+            if server then
+                server:brain():can_choose_alife_tasks(false)
+                strip(server)
+            end
+        end)
+        record.configured = ok
+        if not ok then record.failed = "suppression_api" end
+    end
+
+    local function on_spawn(npc, server)
+        local record = by_engine[server.id]
+        if record and server:name() == record.name and server:section_name() == target_section then
+            record.configured, record.ready = false, false
+            configure(npc, record)
+        end
+    end
+
+    local function on_destroy(npc)
+        local record = by_engine[npc:id()]
+        if record then record.configured, record.ready = false, false end
+    end
+
+    local function on_item_drop(npc, item)
+        if not item or not record_for(npc) then return end
+        local server = sim:object(item:id())
+        if server then
+            loose[server.id] = { name = server:name(), section = server:section_name(), expires = time_global() + 700 }
+        end
+    end
+
+    local function clean_loose()
+        for id, item in pairs(loose) do
+            local server = sim:object(id)
+            if not server or server:name() ~= item.name or server:section_name() ~= item.section then
+                loose[id] = nil
+            elseif server.parent_id == 65535 then
+                alife_release(server)
+                loose[id] = nil
+            elseif time_global() >= item.expires then
+                loose[id] = nil
+            end
+        end
+    end
+
+    local types={[hit.fire_wound]=1,[hit.wound]=2,[hit.strike]=3}
+    local function capture(record, hit, bone)
+        local power, attacker = hit and hit.power, hit and hit.draftsman
+        if not record.ready or not hit or not types[hit.type] or not target_number(power, 10000) or power <= 0 or not attacker then return end
+        local source = attacker:id()
+        if source == actor_id or by_engine[source] or not (IsStalker(attacker) or IsMonster(attacker)) then return end
+        if #hits >= 128 then overflow = overflow + 1; return end
+        hit_seq = hit_seq + 1
+        hits[#hits + 1] = {
+            seq = hit_seq, target = record.player, source = source,
+            power = power, bone = bone, hitType = types[hit.type], direction = {hit.direction.x,hit.direction.y,hit.direction.z},
+        }
+    end
+
+    local function on_before_hit(npc, hit, bone, flags)
+        local record = record_for(npc)
+        if not record then return end
+        flags.ret_value = false
+        capture(record, hit, bone)
+    end
+
+    -- The pinned engine calls this global entry before ordinary stalker damage processing.
+    -- Preserve the original route for real NPCs and keep their gameplay callbacks unchanged.
+    local stock_before_hit = CAI_Stalker__BeforeHitCallback
+    if type(stock_before_hit) ~= "function" then return nil, "missing_before_hit" end
+    local function before_hit(npc, hit, bone)
+        if not closed then
+            local record = record_for(npc)
+            if record then
+                capture(record, hit, bone)
+                return false
+            end
+        end
+        return stock_before_hit(npc, hit, bone)
+    end
+
+    local function spawn(record, pos, lvid, gvid, now)
+        -- Track the unregistered native entity before the binder can report its online spawn.
+        local server = alife_create(target_section, pos, lvid, gvid, 65535, false)
+        if not server then record.failed = "spawn_failed"; return end
+        record.engine, record.name, record.deadline = server.id, server:name(), now + 3500
+        by_engine[record.engine] = record
+        sim:register(server)
+        sim:set_switch_offline(record.engine, false)
+        sim:set_switch_online(record.engine, true)
+    end
+
+    local function clear()
+        if closed then return end
+        closed = true
+        for _, record in pairs(by_player) do release(record) end
+        for _, record in pairs(by_engine) do release(record) end
+        clean_loose()
+        UnregisterScriptCallback("npc_on_net_spawn", on_spawn)
+        UnregisterScriptCallback("npc_on_net_destroy", on_destroy)
+        UnregisterScriptCallback("npc_on_item_drop", on_item_drop)
+        UnregisterScriptCallback("npc_on_before_hit", on_before_hit)
+        if CAI_Stalker__BeforeHitCallback == before_hit then CAI_Stalker__BeforeHitCallback = stock_before_hit end
+        by_player, by_engine, hits = {}, {}, {}
+        target_running = false
+    end
+
+    local function update(rows, now)
+        if closed then return {}, 0 end
+        if host_active() ~= true or db.actor ~= actor or not actor:alive() or level.name() ~= world then
+            clear()
+            return {}, 0
+        end
+        if type(rows) ~= "table" then return {}, 0 end
+        now = now or time_global()
+        local origin = actor:position()
+        local candidates = {}
+        for _, row in ipairs(rows) do
+            if type(row) == "table" and target_id(row.id) and (row.level == nil or row.level == world)
+                and target_number(row.x, 100000) and target_number(row.y, 100000) and target_number(row.z, 100000) then
+                local d2 = target_distance(origin, row)
+                if d2 <= target_radius^2 then candidates[#candidates + 1] = { row = row, d2 = d2 } end
+            end
+        end
+        table.sort(candidates, function(a, b)
+            return a.d2 < b.d2 or (a.d2 == b.d2 and a.row.id < b.row.id)
+        end)
+        local desired, selected = {}, {}
+        for _, candidate in ipairs(candidates) do
+            local row = candidate.row
+            if not desired[row.id] then
+                desired[row.id] = true
+                selected[#selected + 1] = row
+                if #selected == target_limit then break end
+            end
+        end
+        clean_loose()
+        for id, record in pairs(by_player) do
+            if not desired[id] then release(record); by_player[id] = nil end
+        end
+        for _, record in pairs(by_engine) do if record.retiring then release(record) end end
+        for _, row in ipairs(selected) do
+            local pos = vector():set(row.x, row.y, row.z)
+            local vertex = level.vertex_id(pos)
+            local record = by_player[row.id]
+            if not record then record = { player = row.id }; by_player[row.id] = record end
+            record.ready = false
+            if type(vertex) == "number" and vertex >= 0 and vertex < 4294967295 and not record.failed then
+                if not record.engine then
+                    spawn(record, pos, vertex, actor:game_vertex_id(), now)
+                end
+                local npc = server_for(record) and level.object_by_id(record.engine)
+                if npc and npc:alive() then
+                    if not record.configured then configure(npc, record) end
+                    if record.configured then
+                        -- Generic scheme resets can replace the stalker's enemy filter.
+                        npc:set_enemy_callback(target_no_enemy)
+                        if target_distance(npc:position(), pos) > 0.0004 then npc:set_npc_position(pos) end
+                        record.ready = target_distance(npc:position(), pos) <= 0.65^2
+                    end
+                elseif record.deadline and now >= record.deadline then
+                    record.failed = "offline_or_dead"
+                end
+            elseif record.engine and not record.failed then
+                record.failed = "invalid_vertex"
+            end
+            if record.failed and record.engine then release(record) end
+        end
+        local batch, skipped = hits, overflow
+        hits, overflow = {}, 0
+        return batch, skipped
+    end
+
+    local function object_for(id)
+        local record = by_player[id]
+        if record and record.ready and server_for(record) then
+            local npc = level.object_by_id(record.engine)
+            if npc and npc:alive() then return npc end
+        end
+    end
+
+    local function status(id)
+        local record = by_player[id]
+        if record then
+            return { ready = record.ready == true, engineId = record.engine, error = record.failed }
+        end
+    end
+
+    RegisterScriptCallback("npc_on_net_spawn", on_spawn)
+    RegisterScriptCallback("npc_on_net_destroy", on_destroy)
+    RegisterScriptCallback("npc_on_item_drop", on_item_drop)
+    RegisterScriptCallback("npc_on_before_hit", on_before_hit)
+    CAI_Stalker__BeforeHitCallback = before_hit
+    target_running = true
+    return { owns = function(id) return by_engine[id] ~= nil end, update = update, object = object_for, status = status, clear = clear }
+end

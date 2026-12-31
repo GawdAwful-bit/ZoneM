@@ -14,7 +14,7 @@ const lockName = marker + '.lock';
 const hostScript = 'zonem_host.script';
 const zoneFile = 'worker-level.txt';
 const savedFile = 'worker-saved.txt';
-const mailboxes = ['population-out.txt', 'commands.txt', 'quit.txt', 'inventory.txt', 'results.txt', 'worker-error.txt', zoneFile, savedFile];
+const mailboxes = ['target-status.txt','targets.txt','attacks.txt','population-out.txt', 'commands.txt', 'quit.txt', 'inventory.txt', 'results.txt', 'worker-error.txt', zoneFile, savedFile];
 const executable = join('bin', 'AnomalyDX11.exe');
 const startLocations = new Map([['l01_escape', 'rookie_village'], ['l02_garbage', 'train_hangar']]);
 const maxSaveBytes = 512 * 1024 * 1024;
@@ -99,7 +99,7 @@ export function provisionWorker(sourceGame, destination) {
   }
 }
 
-function installScript(scripts) {
+function installScript(scripts,hostScript) {
   const source = fileURLToPath(new URL(hostScript, import.meta.url));
   requireFile(source);
   const staged = mkdtempSync(join(scripts, '.zonem-host-'));
@@ -217,7 +217,7 @@ export async function startWorker(root, { level = 'l01_escape', persist = false 
     directory(join(app, 'screenshots'));
     const gamedata = directory(join(game, 'gamedata'));
     const configs = directory(join(gamedata, 'configs'));
-    installScript(directory(join(gamedata, 'scripts')));
+    for (const file of [hostScript, 'zonem_targets.script']) installScript(directory(join(gamedata, 'scripts')),file);
     for (const name of mailboxes) rmSync(join(dir, name), { force: true });
     rmSync(join(game, 'zonem-fs.ltx'), { force: true });
     boot = prepareGame(game);

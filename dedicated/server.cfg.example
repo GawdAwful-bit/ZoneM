@@ -10,6 +10,10 @@ maxVisible=47
 persistCharacters=true
 # Optional local directory with Cordon level.ai and level.cform (see docs/geometry.md).
 geometryDir=
+# Optional Garbage level.ai and level.cform, stock routes and client asset manifest.
+garbageGeometryDir=
+portalDir=
+packManifest=
 # Write health.json and player audit events to the local server log.
 operatorReports=false
 enabledModules=
@@ -40,5 +44,7 @@ simulationGame=
 garbageGame=
 # Save the worker's native world on a clean shutdown and resume it at next start.
 persistSimulation=false
+# Experimental native enemy targeting. Only use on disposable workers.
+npcCombat=false
 # Local operator CLI. Requires a private server folder. See docs/admin.md.
 localAdmin=false

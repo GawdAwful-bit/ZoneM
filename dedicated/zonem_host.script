@@ -27,6 +27,44 @@ local function worker_in_zone()
     return db and db.actor and level and level.name and level.name() == worker_level
 end
 
+-- Host-only target keys are random per connection. They never enter the NPC list.
+local targets, target_seq, target_time, target_rows
+local attacks = {}
+local function target_step(now)
+    local raw=read_file('targets.txt',4096)
+    local seq=raw and raw:match('^(%d+)\n')
+    if seq and raw:sub(-4)=='END\n' and seq~=target_seq then
+        target_seq,target_time,target_rows=seq,now,raw
+    elseif not targets then return end
+    local peers={}
+    if target_rows and now-target_time<=1600 and now>=target_time then
+        for key,x,y,z in target_rows:gmatch('([a-f0-9]+) ([%d%.%-]+) ([%d%.%-]+) ([%d%.%-]+)\n') do
+            if #key==32 then peers[#peers+1]={id=key,x=tonumber(x),y=tonumber(y),z=tonumber(z)} end
+        end
+    end
+    if not targets and #peers==0 then return end
+    if not targets then targets=assert(zonem_targets.start(worker_in_zone)) end
+    local batch=targets.update(peers,now)
+    local debug=io.open(path('target-status.txt'),'wb')
+    if debug then
+        for _,p in ipairs(peers) do
+            local s=targets.status(p.id) or {}
+            local npc=s.engineId and level.object_by_id(s.engineId)
+            local delta=npc and npc:position():distance_to(vector():set(p.x,p.y,p.z))
+            debug:write(string.format('%s %s %s %s %s\n',p.id,tostring(s.engineId),tostring(s.ready),tostring(delta),tostring(s.error)))
+        end
+        debug:close()
+    end
+    if #batch==0 then return end
+    for _,a in ipairs(batch) do
+        local d=a.direction
+        attacks[#attacks+1]=string.format('%d %s %d %.7f %d %.7f %.7f %.7f',a.seq,a.target,a.source,a.power,a.hitType,d[1],d[2],d[3])
+        if #attacks>64 then table.remove(attacks,1) end
+    end
+    local f=io.open(path('attacks.txt'),'wb')
+    if f then f:write(table.concat(attacks,'\n'),'\nEND\n'); f:close() end
+end
+
 local function worker_number(value, bound)
     return type(value) == 'number' and value == value and math.abs(value) <= bound
 end
@@ -58,7 +96,7 @@ end
 
 local function worker_resolve_id(npc)
     local engine_id = npc:id()
-    if not worker_engine_id(engine_id) or engine_id == db.actor:id() then return end
+    if (targets and targets.owns(engine_id)) or not worker_engine_id(engine_id) or engine_id == db.actor:id() then return end
     local kind = worker_kind(npc)
     if not kind then return end
     local name, section = npc:name(), npc:section()
@@ -538,6 +576,12 @@ local function apply_hit(npc, amount, ray)
         end
         if not bone then return false end
 
+        local path,key=ray:match('^( .+) ([a-f0-9]+)$')
+        if key and #key==32 then
+            actor=targets and targets.object(key)
+            if not actor then return false end
+            ray=path
+        end
         local dx,dy,dz=ray:match('^ ([%d%.%-]+) ([%d%.%-]+) ([%d%.%-]+)$')
         local x,y,z=tonumber(dx),tonumber(dy),tonumber(dz)
         if not x or not y or not z or math.abs(x*x+y*y+z*z-1)>0.025 then return false end
@@ -599,6 +643,7 @@ local function worker_shutdown()
     if quit_sent then return true end
     local request = read_file('quit.txt', 96)
     if not request then return false end
+    if targets then targets.clear(); targets=nil end
     if request == 'quit\n' then
         quit_sent = true
         get_console():execute('quit')
@@ -641,6 +686,7 @@ local function run()
     last_step=now
     if worker_shutdown() then return end
     if not worker_in_zone() then return end
+    target_step(now)
     commands()
     worker_step(now)
 end

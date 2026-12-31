@@ -32,7 +32,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [ ] Add configurable maps and map rotation.
 - [x] Show compatibility and map, preflight credentials and automatically start fresh Cordon sessions from **Join server**. Check loopback TLS, two independent launcher installations and server restart recovery. [Playtest harness](harness/playtest.mjs)
 - [x] Return a server manifest for the pinned game, engine, optional geometry and module schemas. Verify the supported game files before launch. [Content tests](test/content.test.mjs)
-- [ ] Support additional server-specific client asset packs and dependency resolution.
+- [x] Resolve and verify optional server-selected [sound and texture packs](docs/packs.md) from local files. Test preflight, dependency resolution and safe cleanup.
 - [x] Exercise failed downloads, stale partial imports and retries with [installer fixtures](test/installer.test.mjs). Reject [incompatible builds](test/playtest.test.mjs) before launch. Keep game archives, credentials, settings and saves out of distribution.
 - [x] Run two independent archive imports with the packaged bridges and server core on one PC. Both fresh DX11 clients passed all 19 [paired checks](docs/pair-setup.md#verified-package-run).
 - [ ] Verify two clean PCs joining a separately installed server through the launcher without editing files or using developer tools.
@@ -64,7 +64,8 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Verify the [packaged server](harness/worker.mjs) starts, advances and stops a stock Anomaly simulation with zero players.
 - [x] Drive hit reactions from host damage events. Measure actual skeletal movement and recovery to idle or walking in two clients for blind dogs and bandits. [Reaction checks](docs/simulation.md#hit-reactions)
 - [ ] Verify hit reactions across the remaining creatures, including lethal hits and late joins in real clients. Synchronize attacks, firing and transitions into death poses.
-- [ ] Make individual players visible to the host AI. Verify independent targeting, return fire, mutant attacks and damage received by the correct player. Preserve Anomaly's loot menu, tool requirements and item metadata.
+- [x] Verify that a stock bandit can hit one player on the host and only that client takes native damage. [Experimental targeting](docs/targeting.md).
+- [ ] Expand individual player targeting to the full host population. Verify independent targeting, return fire, mutant attacks and damage received by the correct player. Preserve Anomaly's loot menu, tool requirements and item metadata.
 - [x] Preserve a native stalker corpse and its identity through a clean, full process restart using opt-in [native saves](docs/worker-saves.md). Reproduce with the [restart harness](harness/native-save.mjs).
 - [ ] Check all creature families, late joins, stale data, simultaneous looting, missing visuals, distant squads and recovery after a host restart. [Simulation limits](docs/simulation.md#current-limits)
 - [x] Keep player sessions connected across Cordon and Garbage. Reuse a shared process on arrival, isolate players on different maps, reunite them and return to the original Cordon session. [Two-map harness](docs/simulation.md#cordon-and-garbage)
@@ -80,7 +81,8 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [ ] Exercise actual lethal damage and contested transfers across latency and disconnects. Synchronize existing camps and stashes through native interactions.
 
 - [x] Queue confirmed NPC loot for the authenticated character in SQLite and deduplicate completed deliveries. [Receipts and boundaries](docs/loot.md) and [reconnect tests](test/limits.test.mjs).
-- [ ] Implement server-owned inventory, equipment, containers, pickups, drops and transfers. Race two clients for the same item and test disconnects mid-transfer.
+- [x] Commit native corpse grants and persistent delivery receipts together. Test single ownership, [transactional pickups and transfers](docs/inventory.md) through separate database connections.
+- [ ] Implement the remaining native inventory integration for equipment, containers, pickups, drops and transfers. Race two clients for the same item and test disconnects mid-transfer.
 - [ ] Validate weapon use, ammunition, damage, hazards, healing, death and corpse state on the server. Test simultaneous hits and latency compensation.
 - [ ] Synchronize world interactions, dialogue and baseline progression. Test conflicts and resynchronization after a client reload.
 
@@ -91,7 +93,8 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 
 - [x] Migrate legacy worlds, recover committed state after a writer crash and restore populated backups. The [recovery test](test/backup.test.mjs) checks both characters, their positions, the world ID, entity counts and the legacy balance.
 - [x] Add opt-in [local operator controls](docs/admin.md) and [admission and abuse tests](test/limits.test.mjs).
-- [ ] Provide administration, permissions, bans, audit logs, health metrics and graceful restarts. Test abusive traffic and resource limits.
+- [x] Test ban, unban, status, restart, stop and audit completion through [separate operator and server processes](test/cli-admin.test.mjs). Include committed worker saves in [offline backups](docs/backups.md).
+- [ ] Verify delegated operator permissions and supervised recovery with live players.
 - [x] Add [versioned lifecycle events and private module settings](docs/modules.md) on main after 0.4. Verify a [separate example](examples/visits.mjs) upgrading from schema 1 to 2, stable character IDs, observer rollback and failure reports on a [dedicated server](test/dedicated.test.mjs). The signed 0.4 playtest remains unchanged.
 
 ## 6. Scale and release · active
@@ -99,7 +102,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Exercise 32 loopback connections against live Cordon population snapshots. [Load harness and results](docs/population-load.md).
 - [ ] Measure CPU, memory, bandwidth, tick latency and client frame time across spread-out and crowded populations with real world simulation enabled. Establish an initial supported population from measured budgets.
 - [x] Add a [bounded soak harness](docs/soak.md) for simulated movement, churn, stalled readers, mixed replication and telemetry.
-- [ ] Run multi-hour soaks with mixed real and synthetic clients, map churn, network degradation and recovery from server failure. Record builds, configuration and results for repeatability.
+- [ ] Run [multi-hour soaks](docs/soak.md) with mixed real and synthetic clients, map churn, network degradation and recovery from server failure. Record builds, configuration and results for repeatability.
 - [x] Publish [0.4 Windows packages](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.4.0-playtest.1), [build instructions, compatibility and rollback](docs/releases.md). Verify fresh private provisioning, a staged legacy world upgrade, a signed 0.3 launcher update and two-client recovery with optional gameplay modules off.
 
 - [x] Verify [0.5 Windows packages](docs/releases.md#two-client-results) in two Monolith processes. All 56 private invite checks and 60 local directory checks passed. Verify a signed update from 0.4 and a private host migration on a copy.

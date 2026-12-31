@@ -30,6 +30,8 @@ const { values } = parseArgs({
     internet: { type: 'boolean', default: false },
     mutant: { type: 'boolean', default: false },
     bandit: {type:'boolean',default:false},
+    ballistic: {type:'boolean',default:false},
+    incoming: {type:'boolean',default:false},
     reactions: {type:'boolean',default:false},
     combat: { type: 'boolean', default: false },
     worker: { type: 'string' },
@@ -44,6 +46,8 @@ if (!values.alpha || !values.bravo || !values.server)
 if (values.returning && !values.garbage) throw Error('Use --returning with --garbage');
 if (values.garbage && (!values.worker || values.combat || values.mutant || values.internet))
   throw Error('Use --garbage with --worker and private test identities');
+if(values.ballistic) values.incoming=true;
+if(values.incoming && !values.mutant) values.bandit=true;
 if (values.mutant || values.bandit || values.reactions) values.combat = true;
 if (values.combat && (!values.worker || !values.native)) throw Error('Combat requires --worker and --native');
 const started = Date.now();
@@ -231,7 +235,7 @@ try {
     const { startWorker } = await load(join(values.server, 'worker.mjs'));
     const { connectSimulation } = await load(join(root, 'src/simulation.mjs'));
     worker = await startWorker(values.worker);
-    simulation = connectSimulation(worker.dir);
+    simulation = connectSimulation(worker.dir,'l01_escape',{npcCombat:values.incoming});
     console.log('Host simulation PID', worker.child.pid);
     if (values.native)
       motionTimer = setInterval(() => {
@@ -346,7 +350,10 @@ try {
             if (values.combat)
               for (const x of m.actions) if (x.type === 'shot') console.log('shot ray', x.ray?.join(','));
           }
-          if (m.type === 'scene') c.scene = m;
+          if (m.type === 'scene') {
+            c.scene = m;
+            if(m.strikes?.length) c.strike=m.strikes.at(-1);
+          }
           if (m.type === 'state') c.state = m;
           if (m.type === 'actor') {
             c.actor = m;
@@ -670,8 +677,8 @@ try {
         const db = new DatabaseSync(join(root, 'data/world.sqlite'));
         try {
           const update = db.prepare('UPDATE characters SET x=?,y=?,z=?,yaw=? WHERE player=?');
-          clients.forEach((c, i) =>
-            update.run(target.x + (i ? -1.7 : 1.7), target.y, target.z, i ? -Math.PI / 2 : Math.PI / 2, c.id),
+          (values.incoming?[a]:clients).forEach((c, i) =>
+            update.run(target.x + (values.ballistic ? 8 : i ? -1.7 : 1.7), target.y, target.z, i ? -Math.PI / 2 : Math.PI / 2, c.id),
           );
         } finally {
           db.close();
@@ -679,17 +686,18 @@ try {
         await sleep(300);
         host = await run(root, { simulation });
         await check(
-          'both players see host ' + label + ' after relocation',
+          (values.incoming?'one player sees host ':'both players see host ') + label + ' after relocation',
           () =>
-            clients.every(
+            (values.incoming?[a]:clients).every(
               (c, i) =>
                 c.welcomes > joins[i] &&
-                Math.hypot(c.actor.x - target.x, c.actor.z - target.z) < 6 &&
+                Math.hypot(c.actor.x - target.x, c.actor.z - target.z) < (values.ballistic ? 13 : 6) &&
                 live(c, target.id),
             ),
           18000,
         );
       }
+      const startHP=clients.map(c=>c.native.inventory.hp);
       const mutant = bodies()
         .filter((n) => n.kind === 'm' && n.hp > 0 && /^(dog|cat|boar|flesh|tushkano)/.test(n.section))
         .sort(
@@ -708,6 +716,24 @@ try {
       if (!victim) throw Error('No suitable native stalker of requested faction');
       if (!values.mutant) await stage(victim, victim.section);
       result.combat = { target: victim.id, section: victim.section, shots: [] };
+      if(values.incoming){
+        writeFileSync(join(a.dir,'aim.txt'),victim.id);
+        await sleep(1200);
+        if (!a.strike && at(a,victim.id)?.hp>0) {
+          await issue(a,'aimnpc');
+          await sleep(150);
+          await issue(a,'testweapon');
+        }
+        await check('host AI hits the exposed player and native health drops',()=>{
+          if(b.strike) throw Error('Unexpected hit to distant player');
+          if(!a.strike || (values.ballistic && a.strike.type!==1) || a.native.strikeAck<a.strike.seq || !a.native.strikeAck ||
+             !(a.native.inventory.hp<startHP[0]-0.0001)) return false;
+          result.incoming={before:startHP,after:clients.map(c=>c.native.inventory.hp),strike:a.strike};
+          console.log('incoming',JSON.stringify(result.incoming));
+          return true;
+        },35000);
+        await check('distant teammate stays outside combat',()=>!b.strike && !b.native.strikeAck && !b.scene.down);
+      } else {
       for (const c of clients) writeFileSync(join(c.dir, 'aim.txt'), victim.id);
       await sleep(550);
       for (let i = 0; i < 13 && at(a, victim.id)?.hp > 0; i++) {
@@ -792,11 +818,12 @@ try {
       const ledger=new DatabaseSync(join(root,'data/world.sqlite'),{readOnly:true});
       try {
         await check('only the looting character acknowledged the transfer',()=>{
-          const rows=ledger.prepare('SELECT character_id,section,acknowledged FROM loot_receipts').all();
+          const rows=ledger.prepare('SELECT character_id,r.section,acknowledged FROM loot_receipts r JOIN inventory_items i ON r.id=i.id AND r.character_id=i.owner AND r.section=i.section AND r.ammo=i.ammo AND r.count=i.count AND r.condition=i.condition').all();
           return rows.length===1 && rows[0].character_id===a.welcome.characterId &&
             rows[0].section===result.combat.loot.section && rows[0].acknowledged===1;
         },4000);
       } finally { ledger.close(); }
+      }
       }
     }
     if (values.combat)

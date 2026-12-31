@@ -1,4 +1,35 @@
-# Headless loopback soak
+# ZoneM soak harnesses
+
+## Isolated native host soak
+
+Use Node.js 24 or newer and a disposable Cordon worker directory already provisioned by `dedicated/worker.mjs setup`. Pass the worker root that contains `.zonem-host`. The wrapper starts one private Monolith worker and shuts it down through the worker's normal stop path. It requests a fresh session with persistence disabled. Use a new output filename in an existing directory. The harness opens it exclusively.
+
+```powershell
+node harness/soak.mjs --worker "$env:ZONEM_SOAK_WORKER" --seconds 30 --output .local/host-soak-smoke.ndjson --clients 8 --sample-ms 1000
+node harness/soak.mjs --worker "$env:ZONEM_SOAK_WORKER" --seconds 14400 --output .local/host-soak-4h.ndjson --clients 64 --churn-ms 2500 --sample-ms 5000
+```
+
+`--seconds` is the total traffic time across two equal phases. The hotspot phase runs first, followed by the distributed phase. Each phase spawns its own loopback `population-load.mjs` benchmark with controlled reconnect churn against the same worker. Worker startup, distributed placement, final response drain, and shutdown add wall time. The benchmark reads the worker population mailbox and sends no worker gameplay commands. The wrapper uses the worker’s quit mailbox only to shut down its own process.
+
+| Option | Default | Range or behavior |
+| --- | ---: | --- |
+| `--worker` | required | Root of a provisioned disposable worker. |
+| `--output` | required | New NDJSON report file. |
+| `--seconds` | required | 1–604800 measured seconds, split evenly. |
+| `--clients` | 32 | 1–512 clients per phase. |
+| `--hz` | 4 | Target of 1–18 scene requests per client per second. |
+| `--spread` | 36 | Distributed placement radius of 2–250 m. |
+| `--churn-ms` | Up to 1500 | Reconnect interval of 100–600000 ms. The default is shortened for brief runs. It must fit within a phase. |
+| `--sample-ms` | 5000 | Benchmark telemetry every 100–60000 ms. Game process counters are sampled no faster than once per second. |
+| `--timeout-ms` | 8000 | Benchmark scene and progress timeouts of 500–30000 ms. |
+| `--startup-ms` | 120000 | Deadline of 500–600000 ms for the first complete worker population frame. |
+| `--min-npc-clients` | 1 | Minimum number of clients that receive NPC rows in each phase. |
+
+Report rows include `worker-sample`, benchmark start/sample/summary records under `benchmark`, and the final `host-soak-summary`. The benchmark records Node server and driver CPU and memory, traffic, scene RTT, reconnects and stream failures. On Windows, `Get-Process` samples the owned game PID and reports cumulative CPU milliseconds, CPU percent between samples, working set, private bytes and peak working set. One full logical core corresponds to 100%. Missing Windows process counters are recorded while the soak continues.
+
+The wrapper exits nonzero on unexpected worker process death, a worker script error, a missing or stalled population feed, a stalled benchmark report, stream failures, insufficient NPC coverage, or incomplete reconnect churn. Native NPC deaths can occur during ordinary ALife simulation. The worker mailbox does not report whether the private host actor’s death callback prevented an in-game death. The wrapper writes failure context and stops its worker on error or interruption. The short tests use a synthetic producer and the real loopback benchmark without starting Monolith.
+
+## Headless movement soak
 
 Use Node.js 24 or newer. The harness starts the production ZoneM development server in a separate Node process with an in-memory database and a temporary `127.0.0.1` TCP listener. It uses fixture accounts and synthetic clients. It can run alongside other local servers.
 

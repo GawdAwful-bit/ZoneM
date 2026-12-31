@@ -33,7 +33,7 @@ export function trace(pose, ray, rows, geometry) {
   return victim;
 }
 
-export function connectSimulation(dir,level = populationLevel) {
+export function connectSimulation(dir,level = populationLevel,{npcCombat=false}={}) {
   const population = createPopulation(level);
   const pending = [], rewards = new Map();
   let seq = 0, active, lastRead = -Infinity;
@@ -44,9 +44,46 @@ export function connectSimulation(dir,level = populationLevel) {
       throw error;
     }
   }
+  const targets = new Map();
+  let revision=0, lastTargets=-Infinity, lastStrike=0;
+  function targetTick(now) {
+    if (!npcCombat || now-lastTargets<100) return;
+    lastTargets=now;
+    const lines=[String(++revision)], recipients=new Map();
+    for (const [id,entry] of targets) {
+      if (now-entry.at>1500) { targets.delete(id); continue; }
+      if (recipients.size===8) break;
+      recipients.set(entry.key,entry);
+      const {x,y,z}=entry.pose;
+      lines.push([entry.key,...[x,y,z].map(n=>n.toFixed(4))].join(' '));
+    }
+    const file=join(dir,'targets.txt');
+    try {
+      writeFileSync(file+'.tmp',lines.join('\n')+'\nEND\n');
+      renameSync(file+'.tmp',file);
+    } catch(error) {
+      if(!['EBUSY','EPERM','EACCES'].includes(error.code)) throw error;
+    }
+    const raw=read('attacks.txt');
+    if (!raw.endsWith('\nEND\n') || raw.length>16384) return;
+    for (const l of raw.trimEnd().split('\n').slice(0,-1)) {
+      const [seq,key,source,power,type,...xyz]=l.split(' ');
+      const entry=recipients.get(key);
+      const direction=xyz.map(Number);
+      if (!Number.isSafeInteger(+seq) || +seq<=lastStrike || !entry ||
+          !Number.isInteger(+source) || +source<0 || +source>=65535 ||
+          !(+power>0 && +power<=10) || !Number.isInteger(+type) || +type<1 || +type>3 ||
+          direction.length!==3 || !direction.every(Number.isFinite) ||
+          Math.abs(Math.hypot(...direction)-1)>0.05) continue;
+      lastStrike=+seq;
+      entry.strikes.push({seq:+seq,source:+source,power:+power,type:+type,direction,at:now});
+      if (entry.strikes.length>16) entry.strikes.shift();
+    }
+  }
   function tick(now) {
     if (now - lastRead < 50) return;
     lastRead = now;
+    targetTick(now);
     const raw = read('population-out.txt');
     if (raw) population.ingest(raw,now);
     if (active) {
@@ -78,7 +115,7 @@ export function connectSimulation(dir,level = populationLevel) {
       const file = join(dir,'commands.txt');
       const next = seq+1;
       try {
-        writeFileSync(file+'.tmp',[next,item.verb,item.target,item.weapon,...(item.ray ?? [])].join(' ')+'\n');
+        writeFileSync(file+'.tmp',[next,item.verb,item.target,item.weapon,...(item.ray ?? []),...(item.key?[item.key]:[])].join(' ')+'\n');
         renameSync(file+'.tmp',file);
       } catch (error) {
         if (!['EBUSY','EPERM','EACCES'].includes(error.code)) throw error;
@@ -105,10 +142,20 @@ export function connectSimulation(dir,level = populationLevel) {
     close: () => clearInterval(timer),
     ready: () => population.ready(performance.now()),
     view: (pose,now) => population.view(pose,now),
+    defend(pose,now,down,ack) {
+      if (!npcCombat || pose.level!==level) return;
+      if (down) {targets.delete(pose.id);return;}
+      const entry=targets.get(pose.id) ?? {key:randomUUID().replaceAll('-',''),strikes:[]};
+      entry.pose=pose;
+      entry.at=now;
+      entry.strikes=entry.strikes.filter(s=>now-s.at<2000 && !(Number.isSafeInteger(ack) && s.seq<=ack && ack<=lastStrike));
+      targets.set(pose.id,entry);
+      return entry.strikes.map(({at,...hit})=>hit);
+    },
     shoot(pose,action,now,geometry) {
       if (pending.length >= 64 || !/^wpn_[a-z0-9_]{1,59}$/.test(action.id)) return;
       const target = trace(pose,action.ray,population.view(pose,now),geometry);
-      if (target) pending.push({verb:'hit',weapon:action.id,ray:action.ray.slice(3).map(v=>v.toFixed(6)),target:target.id,player:pose.id,at:now});
+      if (target) pending.push({verb:'hit',key:targets.get(pose.id)?.key,weapon:action.id,ray:action.ray.slice(3).map(v=>v.toFixed(6)),target:target.id,player:pose.id,at:now});
     },
     loot(pose,action,now,geometry,recordLoot) {
       if (pose.level !== level || !id.test(action.id) || pending.length >= 64 || pending.some((p)=>p.target===action.id) ||
@@ -123,6 +170,7 @@ export function connectSimulation(dir,level = populationLevel) {
       return items;
     },
     leave(player) {
+      targets.delete(player);
       rewards.delete(player);
       for (let i=pending.length-1;i>=0;i--) if (pending[i].player===player) pending.splice(i,1);
     },

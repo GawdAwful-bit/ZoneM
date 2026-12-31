@@ -34,7 +34,7 @@ export async function startServer({
   maxVisible = 47,
   banned = new Set(),
   onAudit = () => {},
-  geometry,
+  geometry,garbageGeometry,portals,packs,
   simulation,
   zones,
 } = {}) {
@@ -72,7 +72,8 @@ export async function startServer({
   const interval = 1000 / tickRate;
   const store = openStore(dbPath, enabled, playtest, moduleRegistry, moduleSettings);
   const world = store.world;
-  const scene = playtest ? createScene(geometry, zones?.simulation ?? simulation) : undefined;
+  const geometryFor = (level)=>level==='l01_escape'?geometry:level==='l02_garbage'?garbageGeometry:undefined;
+  const scene = playtest ? createScene(geometryFor, zones?.simulation ?? simulation) : undefined;
   const players = new Map(),
     connections = new Set();
   const resumes = new Map();
@@ -194,7 +195,7 @@ export async function startServer({
         if (players.size >= maxPlayers) return reject('FULL', true);
         if (m.type === 'check') {
           ended = true;
-          socket.end(encode({ type: 'ready', v: 1, ...content }));
+          socket.end(encode({ type: 'ready', v: 1, ...content, ...(packs && {packs}) }));
           socket.setTimeout(1000, () => socket.destroy());
           return;
         }
@@ -253,6 +254,7 @@ export async function startServer({
         metrics.peakPlayers = Math.max(metrics.peakPlayers, players.size);
         send({
           type: 'welcome',
+          ...(packs && {packs}),
           v: 1,
           id,
           hz: tickRate,
@@ -275,7 +277,7 @@ export async function startServer({
       } else if (player.transfer) {
         if (m.type === 'ping') send({ type: 'pong', tick: metrics.tick });
       } else if (playtest && m.type === 'travel') {
-        const target = zones && !scene.down(player.pose.id) && destination(player.pose, m.level);
+        const target = zones && !scene.down(player.pose.id) && (portals??{destination}).destination(player.pose, m.level);
         if (!target) {
           send({ type: 'zone', accepted: false, spawn: player.pose });
           player.previous = undefined;
@@ -317,9 +319,9 @@ export async function startServer({
             return send({ type: 'correction', pose: p });
           Object.assign(m, { x: p.x, y: p.y, z: p.z, flags: (p.flags ?? 0) | 1 });
         }
-        const code = move(player, m, now, player.pose.level === 'l01_escape' ? geometry : undefined);
+        const code = move(player, m, now, geometryFor(player.pose.level));
         if (playtest && (code === 'TOO_FAST' || code === 'OBSTRUCTED')) {
-          if (zones && enteringChanger(player.pose, m)) return;
+          if (zones && (portals??{enteringChanger}).enteringChanger(player.pose, m)) return;
           metrics.rejected++;
           send({ type: 'correction', pose: player.pose });
           return;
@@ -337,7 +339,7 @@ export async function startServer({
           }
         }
         const frame = scene.update(player.pose, m, now, recipient ?
-          grant => recipient.enqueue(player.characterId,grant) : undefined);
+          grant => world.confirmLoot(player.characterId,grant) : undefined);
         if (frame) {
           if (recipient) frame.rewards = recipient.pending(player.characterId);
           send(frame);

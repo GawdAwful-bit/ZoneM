@@ -1,24 +1,32 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import {
   closeSync,
+  constants,
+  copyFileSync,
+  createReadStream,
   linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
+  readFileSync,
   realpathSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:net';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from './server.mjs';
 
 const sidecars = ['-wal', '-shm', '-journal'];
 const restoreLock = '.restore-lock';
+const workerLock = '.zonem-host.lock';
+const levels = ['l01_escape', 'l02_garbage'];
+const maxWorkerSaveBytes = 512 * 1024 * 1024;
 
 function entry(path) {
   return lstatSync(path, { throwIfNoEntry: false });
@@ -152,14 +160,14 @@ export async function backupWorld(directory, output) {
   }
 }
 
-async function reserveListener({ host, port }) {
+async function reserveListener({ host, port }, operation = 'restoring') {
   const guard = createServer((socket) => socket.destroy());
   try {
     guard.listen({ host, port, exclusive: true });
     await once(guard, 'listening');
     return guard;
   } catch (error) {
-    throw Error(`Cannot reserve ${host} port ${port} (${error.code ?? error.message}). Stop the dedicated server and free its configured port before restoring.`);
+    throw Error(`Cannot reserve ${host} port ${port} (${error.code ?? error.message}). Stop the dedicated server and free its configured port before ${operation}.`);
   }
 }
 
@@ -244,14 +252,226 @@ export async function restoreWorld(directory, input) {
   }
 }
 
+function checkedDirectory(path) {
+  if (!entry(path)?.isDirectory()) throw Error(`Expected a real directory at ${path}`);
+  return path;
+}
+
+function readManifest(path) {
+  const info = entry(path);
+  if (!info?.isFile() || info.size > 4096) throw Error(`Missing or invalid manifest: ${path}`);
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch (error) {
+    throw Error(`Invalid manifest: ${path}`, { cause: error });
+  }
+}
+
+function validDigest(file) {
+  return Number.isSafeInteger(file?.size) && file.size > 0 &&
+    typeof file.sha256 === 'string' && file.sha256.length === 64 && /^[0-9a-f]+$/.test(file.sha256);
+}
+
+function validWorkerDigest(file) {
+  return validDigest(file) && file.size <= maxWorkerSaveBytes;
+}
+
+async function digest(path) {
+  if (!entry(path)?.isFile()) throw Error(`Expected a regular file at ${path}`);
+  const hash = createHash('sha256');
+  let size = 0;
+  for await (const chunk of createReadStream(path)) {
+    size += chunk.length;
+    hash.update(chunk);
+  }
+  return { size, sha256: hash.digest('hex') };
+}
+
+async function copyChecked(source, target, expected) {
+  const info = entry(source);
+  if (!validDigest(expected) || !info?.isFile() || info.size !== expected.size)
+    throw Error(`Missing file or invalid size in backup: ${source}`);
+  copyFileSync(source, target, constants.COPYFILE_EXCL);
+  const actual = await digest(target);
+  if (actual.size !== expected.size || actual.sha256 !== expected.sha256)
+    throw Error(`Backup checksum mismatch: ${source}`);
+}
+
+function writeManifest(path, value) {
+  writeFileSync(path, JSON.stringify(value) + '\n', { flag: 'wx', flush: true, mode: 0o600 });
+}
+
+function workerSaves(root) {
+  return checkedDirectory(join(checkedDirectory(join(root, 'appdata')), 'zonem_saves'));
+}
+
+async function copyWorkerSave(source, target, level, expectedManifest) {
+  const name = `zonem-${level}.json`;
+  const original = join(source, name);
+  const copied = join(target, name);
+  mkdirSync(target, { recursive: true, mode: 0o700 });
+  if (expectedManifest) await copyChecked(original, copied, expectedManifest);
+  const saved = readManifest(expectedManifest ? copied : original);
+  const stem = saved?.stem;
+  const prefix = `zonem_${level}_`;
+  if (
+    saved?.version !== 1 || saved.level !== level || typeof stem !== 'string' ||
+    !stem.startsWith(prefix) || stem.length !== prefix.length + 32 ||
+    !/^[0-9a-f]+$/.test(stem.slice(prefix.length)) || !validWorkerDigest(saved) ||
+    (saved.companion !== null && !validWorkerDigest(saved.companion))
+  )
+    throw Error(`Invalid committed worker save manifest for ${level}: ${join(source, name)}`);
+  const companion = stem + '.scoc';
+  if (saved.companion === null && entry(join(source, companion)))
+    throw Error(`Unexpected script save beside the verified native save: ${join(source, companion)}`);
+  await copyChecked(join(source, stem + '.scop'), join(target, stem + '.scop'), saved);
+  if (saved.companion) await copyChecked(join(source, companion), join(target, companion), saved.companion);
+  if (!expectedManifest)
+    writeManifest(copied, {
+      version: saved.version, level, stem, size: saved.size, sha256: saved.sha256,
+      companion: saved.companion && { size: saved.companion.size, sha256: saved.companion.sha256 },
+    });
+  return expectedManifest ?? digest(copied);
+}
+
+function protectivePaths(directory, config) {
+  return [...privateFiles(directory, config), config.database, config.simulationGame, config.garbageGame];
+}
+
+async function createBundle(destination, protectedRoots, populate) {
+  const output = canonical(resolve(destination));
+  for (const root of protectedRoots.filter(Boolean)) {
+    const suffix = relative(canonical(root), output);
+    if (!suffix || (!isAbsolute(suffix) && suffix !== '..' && !suffix.startsWith('..' + sep)))
+      throw Error(`Choose a new folder outside the configured server files, worker installations and input bundle: ${output}`);
+  }
+  // Create the final directory exclusively. The top-level manifest marks it complete.
+  mkdirSync(output, { mode: 0o700 });
+  try {
+    await populate(output);
+    return output;
+  } catch (error) {
+    rmSync(output, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+function bundledWorker(root, level) {
+  return join(root, 'workers', level, 'appdata', 'zonem_saves');
+}
+
+export async function backupWorkerBundle(directory, destination) {
+  if (!destination) throw Error('Specify the path to a new worker bundle folder.');
+  const config = loadConfig(directory);
+  const workers = [[levels[0], config.simulationGame], [levels[1], config.garbageGame]]
+    .filter(([, root]) => root).map(([level, root]) => [level, canonical(root)]);
+  if (!workers.length) throw Error('Configure a dedicated simulation worker before backing up worker saves.');
+  if (workers.length === 2 && protectedPath(workers[0][1], [workers[1][1]]))
+    throw Error('Cordon and Garbage must use separate worker folders.');
+  if (!statSync(config.database, { throwIfNoEntry: false })?.isFile())
+    throw Error(`World database does not exist: ${config.database}`);
+  const guard = await reserveListener(config, 'backing up worker saves');
+  const locks = [];
+  try {
+    // Use the same exclusive lock as startWorker while reading each committed generation.
+    for (const [, root] of workers) {
+      checkedDirectory(root);
+      if (!entry(join(root, '.zonem-host'))?.isFile()) throw Error(`Not a provisioned worker: ${root}`);
+      const lock = join(root, workerLock);
+      try {
+        locks.push([lock, openSync(lock, 'wx', 0o600)]);
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+        throw Error(`Worker lock already exists: ${lock}. Stop the worker before backing up its save.`);
+      }
+    }
+    const source = lockWorld(config.database);
+    try {
+      return await createBundle(destination, protectivePaths(directory, config), async (output) => {
+        const snapshot = join(output, 'world.sqlite');
+        await publishSnapshot(source, snapshot);
+        const committed = {};
+        for (const [level, root] of workers) {
+          committed[level] = await copyWorkerSave(workerSaves(root), bundledWorker(output, level), level);
+        }
+        writeManifest(join(output, 'bundle.json'), {
+          version: 1, database: await digest(snapshot), workers: committed,
+        });
+      });
+    } finally {
+      source.close();
+    }
+  } finally {
+    try {
+      const errors = [];
+      for (const [lock, fd] of locks.reverse()) {
+        try {
+          closeSync(fd);
+          rmSync(lock);
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      if (errors.length) throw new AggregateError(errors, 'Could not release all worker backup locks.');
+    } finally {
+      await new Promise((done) => guard.close(done));
+    }
+  }
+}
+
+export async function restoreWorkerBundle(directory, input, destination) {
+  if (!input || !destination) throw Error('Specify a worker bundle and a new private destination folder.');
+  const config = loadConfig(directory);
+  const bundle = canonical(resolve(input));
+  checkedDirectory(bundle);
+  const manifest = readManifest(join(bundle, 'bundle.json'));
+  const zones = Object.entries(manifest?.workers ?? {});
+  if (manifest?.version !== 1 || !validDigest(manifest.database) || !zones.length ||
+    zones.some(([level, expected]) => !levels.includes(level) || !validDigest(expected)))
+    throw Error(`Invalid worker bundle manifest: ${join(bundle, 'bundle.json')}`);
+  const snapshot = join(bundle, 'world.sqlite');
+  requireStandalone(snapshot);
+  const sourceWorkers = checkedDirectory(join(bundle, 'workers'));
+  const guard = await reserveListener(config, 'restoring worker saves');
+  try {
+    return await createBundle(destination, [...protectivePaths(directory, config), bundle], async (output) => {
+      const database = join(output, 'world.sqlite');
+      await copyChecked(snapshot, database, manifest.database);
+      const restored = openDatabase(database);
+      try {
+        validateWorld(restored);
+      } finally {
+        restored.close();
+      }
+      requireStandalone(database);
+      for (const [level, expected] of zones) {
+        const source = workerSaves(checkedDirectory(join(sourceWorkers, level)));
+        await copyWorkerSave(source, bundledWorker(output, level), level, expected);
+      }
+      writeManifest(join(output, 'bundle.json'), { version: 1, database: manifest.database, workers: manifest.workers });
+    });
+  } finally {
+    await new Promise((done) => guard.close(done));
+  }
+}
+
 const script = fileURLToPath(import.meta.url);
 if (process.argv[1] && resolve(process.argv[1]) === script) {
   const [command, path, ...extra] = process.argv.slice(2);
   try {
     const directory = dirname(script);
-    if (extra.length || !['backup', 'restore'].includes(command) || (command === 'restore' && !path))
-      throw Error('Usage: backup.mjs backup [snapshot-path] | backup.mjs restore <snapshot-path>');
-    if (command === 'backup') {
+    if (path === '--with-worker-saves' && command === 'backup' && extra.length === 1) {
+      console.log(`World and worker saves backed up to ${await backupWorkerBundle(directory, extra[0])}`);
+    } else if (path === '--with-worker-saves' && command === 'restore' && extra.length === 2) {
+      console.log(`World and worker saves restored to ${await restoreWorkerBundle(directory, ...extra)}`);
+    } else if (path === '--with-worker-saves' || extra.length ||
+      !['backup', 'restore'].includes(command) || (command === 'restore' && !path)) {
+      throw Error([
+        'Usage: backup.mjs backup [snapshot-path] | backup.mjs restore <snapshot-path>',
+        '       backup.mjs backup --with-worker-saves <new-bundle-folder>',
+        '       backup.mjs restore --with-worker-saves <bundle-folder> <new-private-folder>',
+      ].join('\n'));
+    } else if (command === 'backup') {
       console.log(`Snapshot saved to ${await backupWorld(directory, path)}`);
     } else {
       const { database, safetyBackup } = await restoreWorld(directory, path);

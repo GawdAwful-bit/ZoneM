@@ -15,14 +15,17 @@ writeFileSync(
   resolve(out, 'server.mjs'),
   readFileSync(resolve(root, 'dedicated/server.mjs'), 'utf8')
     .replaceAll("'../src/", "'./src/")
+    .replaceAll("'../launcher/", "'./")
     .replaceAll("'../modules/", "'./modules/")
     .replaceAll("'../master/", "'./master/"),
 );
 writeFileSync(resolve(out,'worker.mjs'),readFileSync(resolve(root,'dedicated/worker.mjs'),'utf8')
   .replace("'../launcher/controller.mjs'", "'./controller.mjs'"));
+cpSync(resolve(root,'launcher/packs.mjs'),resolve(out,'packs.mjs'));
 cpSync(resolve(root,'launcher/controller.mjs'),resolve(out,'controller.mjs'));
 for (const file of [
   'zonem_host.script',
+  'zonem_targets.script',
   'start.bat',
   'setup.bat',
   'backup.mjs',
@@ -47,8 +50,10 @@ for (const file of [
   'persistence.mjs',
   'population.mjs',
   'loot.mjs',
+  'inventory.mjs',
   'zones.mjs',
   'travel.mjs',
+  'portals.mjs',
   'simulation.mjs',
   'scene.mjs',
   'geometry.mjs',

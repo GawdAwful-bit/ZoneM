@@ -331,3 +331,26 @@ test('operator reports count persistence errors without exposing database detail
   assert.match(log, /Audit save-error id=guest/);
   assert.doesNotMatch(log + health, /private save detail/);
 });
+
+test('dedicated stock pack selection is private to a verified join or check', {timeout:15000}, async t=>{
+  const dir=makeDir(t), port=await availablePort(), token='a'.repeat(64);
+  const ref={id:'field',version:'1.0.0'};
+  const packs={schema:1,roots:[ref],packs:[{...ref,requires:[],assets:[
+    {path:'textures/field/exhibit.dds',bytes:136,sha256:'a'.repeat(64)}
+  ]}]};
+  writeFileSync(join(dir,'accounts.json'),JSON.stringify({guest:token}));
+  writeFileSync(join(dir,'packs.json'),JSON.stringify(packs));
+  writeFileSync(join(dir,'server.cfg'),'port='+port+'\npackManifest=packs.json\n');
+  const app=await run(dir);
+  try{
+    for(const [mode,expected] of [['check','ready'],['join','welcome']]){
+      const conn=await connect(t,port,'guest',token,mode);
+      const frame=await conn.next();
+      conn.socket.destroy();
+      assert.equal(frame.type,expected);
+      assert.deepEqual(frame.packs,packs);
+    }
+  } finally {await app.stop();}
+  writeFileSync(join(dir,'packs.json'),'null');
+  await assert.rejects(run(dir),/pack manifest/i);
+});

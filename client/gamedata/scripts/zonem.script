@@ -845,7 +845,7 @@ local function scene_reset()
 end
 scene_reset()
 local function scene_action(action,id,count,pos)
-    if not scene_key or #scene_actions>=6 or not id then return end
+    if not scene_key or #scene_actions>=(action=='down' and 6 or 5) or not id then return end
     scene_serial=scene_serial+1
     local coords=pos and string.format(' %.4f %.4f %.4f',pos.x,pos.y,pos.z) or ''
     scene_actions[#scene_actions+1]={seq=scene_serial,action=action,id=id,count=count or 0,coords=coords}
@@ -864,7 +864,6 @@ local function native_sound(p)
 end
 local function before_death(_,flags)
     if not scene_key or not refreshed or time_global()-refreshed>1800 or not supported_level(level.name()) then return end
-    if not downed and #scene_actions>=6 then return end
     if not downed then scene_action('down','actor',0) end
     db.actor.health=0.05
     flags.ret_value=false
@@ -926,6 +925,26 @@ local function revive(key)
     if target then scene_action('revive',target,0) end
 end
 
+local strike_ack
+local function hostile_hit(t)
+    local seq=number(t[2])
+    if not seq or seq<=strike_ack or downed or not db.actor:alive() then return end
+    strike_ack=seq
+    local impact=hit()
+    local kinds={hit.fire_wound,hit.wound,hit.strike}
+    local kind=kinds[number(t[4])]
+    if not kind then return end
+    impact.type=kind
+    impact.power=number(t[5])
+    impact.direction=vector():set(number(t[6]),number(t[7]),number(t[8]))
+    impact.impulse=0
+    -- The attacker is host-local. Never resolve its engine ID on the client.
+    impact.draftsman=db.actor
+    impact.weapon_id=65535
+    impact:bone('bip01_spine1')
+    db.actor:hit(impact)
+end
+
 local function native_step(lvl,now)
     if not supported_level(lvl) or not refreshed or read_file('link.txt',32)~='online' then
         if scene_key then native_clear() end
@@ -940,6 +959,7 @@ local function native_step(lvl,now)
     if key~=scene_key then
         if scene_key then native_clear() end
         scene_key=key
+        strike_ack=0
         drops_start(scene_action)
     end
     while #scene_actions>0 and scene_actions[1].seq<=tonumber(ack) do table.remove(scene_actions,1) end
@@ -958,6 +978,7 @@ local function native_step(lvl,now)
         for v in line:gmatch('%S+') do t[#t+1]=v end
         if t[1]=='n' then
             rows[#rows+1]={id=t[2],x=number(t[3]),y=number(t[4]),z=number(t[5]),yaw=number(t[6]),hp=number(t[7]),kind=t[8],section=t[9],model=t[10],target=t[11],impact=number(t[12]) or 0}
+        elseif t[1]=='h' then hostile_hit(t)
         elseif t[1]=='r' then receive_loot(t,receipts)
         elseif t[1]=='d' then
             drops[#drops+1]={id=t[2],x=number(t[3]),y=number(t[4]),z=number(t[5]),count=number(t[6]),source=t[7]}
@@ -1002,6 +1023,7 @@ local function native_step(lvl,now)
     local lines={string.format('%s %d %.5f %s %d %d',scene_key,scene_seq,math.min(1,math.max(0,inv.hp)),
         inv.weapon,inv.loaded,inv.items.ammo_9x18_fmj or 0)}
     for _,a in ipairs(scene_actions) do lines[#lines+1]=string.format('a %d %s %s %d',a.seq,a.action,a.id,a.count)..a.coords end
+    if strike_ack>0 then lines[#lines+1]='h '..strike_ack end
     for _,ack in ipairs(receipts) do lines[#lines+1]=ack end
     local f=io.open(path('native.txt'),'wb')
     if f then f:write(table.concat(lines,'\n')..'\nEND\n'); f:close() end

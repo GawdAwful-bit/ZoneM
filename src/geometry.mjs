@@ -11,7 +11,7 @@ const TILE_SIZE = 4;
 const WAIST_HEIGHT = 0.85;
 const MAX_MOVE = 16;
 const ENDPOINT_GRACE = 0.015;
-const LEVEL = 'l01_escape';
+const LEVEL_NAME = /^[a-z0-9_]{1,64}$/;
 
 function point(buffer, offset) {
   return [0, 4, 8].map((delta) => buffer.readFloatLE(offset + delta));
@@ -131,7 +131,7 @@ function parseLevelGraph(bytes) {
   return { count, cellSize, bounds: box, directedLinks, oneWayLinks, nonlocalLinks: nonlocal.size, stackedColumns, node, nearest };
 }
 
-function parseCollision(bytes) {
+function parseCollision(bytes, level) {
   if (bytes.length < CFORM_HEADER || bytes.readUInt32LE(0) !== 4) throw Error('Expected level.cform version 4');
   const vertexCount = bytes.readUInt32LE(4);
   const triangleCount = bytes.readUInt32LE(8);
@@ -197,7 +197,7 @@ function parseCollision(bytes) {
   }
 
   function inBounds(pose) {
-    return pose && (pose.level === undefined || pose.level === LEVEL) &&
+    return pose && (pose.level === undefined || pose.level === level) &&
       Number.isFinite(pose.x) && Number.isFinite(pose.y) && Number.isFinite(pose.z) &&
       pose.x >= box.min[0] - 0.05 && pose.x <= box.max[0] + 0.05 &&
       pose.y >= box.min[1] - 0.05 && pose.y <= box.max[1] + 2 &&
@@ -252,9 +252,10 @@ function parseCollision(bytes) {
   return { allows, clearShot: (a,b) => allows(a,b,120,0), stats: { vertexCount, triangleCount, wallTriangles: walls.length } };
 }
 
-export function loadGeometry(folder) {
+export function loadGeometry(folder, level = 'l01_escape') {
+  if (typeof level !== 'string' || !LEVEL_NAME.test(level)) throw Error('Invalid geometry level name');
   const graph = parseLevelGraph(readFileSync(join(folder, 'level.ai')));
-  const collision = parseCollision(readFileSync(join(folder, 'level.cform')));
+  const collision = parseCollision(readFileSync(join(folder, 'level.cform')), level);
   return {
     allows: collision.allows,
     clearShot: collision.clearShot,

@@ -11,9 +11,11 @@ function readScene(data, connection) {
   const [header, ...lines] = data.trimEnd().split('\n');
   const [key, seq, hp, weapon, loaded, reserve] = header.split(' ');
   if (key !== connection || !Number.isSafeInteger(+seq) || !sceneID(weapon)) return;
+  let strikeAck;
   const actions = [], received=[];
   for (const line of lines.slice(0, -1)) {
     const [type, id, x, y, z, yaw, health, last] = line.split(' ');
+    if (type==='h' && Number.isSafeInteger(+id) && +id>0) strikeAck=+id;
     if (type==='l' && /^[0-9a-f-]{36}$/.test(id) && received.length<8) received.push(id);
     if (type === 'a' && sceneID(y))
       actions.push({
@@ -30,7 +32,7 @@ function readScene(data, connection) {
     seq: +seq,
     inventory: { hp: +hp, weapon, loaded: +loaded, reserve: +reserve },
     actions,
-    ...(received.length && {received}),
+    ...(received.length && {received}), ...(strikeAck && {strikeAck}),
   };
   if (JSON.stringify(message).length <= 3900) return message;
 }
@@ -40,6 +42,14 @@ function writeScene(frame, connection, pending, loot) {
     [connection, frame?.ack ?? 0, frame?.down ? 1 : 0, frame?.revives ?? 0, frame?.recover ?? 0].join(' '),
   ];
   if (frame) {
+    if (!Array.isArray(frame.strikes??[]) || (frame.strikes?.length??0)>16) throw Error('Invalid host hits');
+    for (const h of frame.strikes??[]) {
+      if(!Number.isSafeInteger(h.seq) || h.seq<1 || !Number.isInteger(h.source) || h.source<0 || h.source>=65535 ||
+         !Number.isInteger(h.type) || h.type<1 || h.type>3 || !Number.isFinite(h.power) || h.power<=0 || h.power>10 ||
+         !Array.isArray(h.direction) || h.direction.length!==3 || !h.direction.every(Number.isFinite) ||
+         Math.abs(Math.hypot(...h.direction)-1)>0.05) throw Error('Invalid host hit');
+      lines.push(['h',h.seq,h.source,h.type,h.power,...h.direction].join(' '));
+    }
     for (const p of frame.rows) {
       if (
         !sceneID(p.id) ||
