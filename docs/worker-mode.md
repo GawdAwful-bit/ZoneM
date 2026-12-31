@@ -72,3 +72,9 @@ that the usual window and rendering still work with the opt-in unset.
 ## Stock executable fallback
 
 On Windows the server package includes WorkerWindow.exe, built from [WorkerWindow.cs](../dedicated/WorkerWindow.cs) using the .NET Framework C# compiler. It verifies the process path and parent, window title, class and owner before hiding the stock worker. The window may appear briefly. Set ZONEM_SHOW_WORKER=1 for troubleshooting. This fallback still renders and requires a graphical desktop. Running the worker directly from source requires building the helper beside worker.mjs to enable window hiding.
+
+## Native runtime verification
+
+The [Windows validation build](https://github.com/GawdAwful-bit/ZoneM/actions/runs/52896888740) ran on a disposable Cordon installation. The executable SHA-256 was `2e9351692a85886321907980bfe0e001907e0789ce76a71340d00c475b0c1c38`. With no player clients connected, the engine log confirmed the steady-state drawing and presentation cut. The harness acquired a combat target, killed a native stalker, rotated two live saves and interrupted the worker before its final shutdown save. A replacement process loaded the same dead stalker ID without a temporary target in its population, then saved at shutdown. No external window helper was installed for this run.
+
+To repeat, place the worker build and its license in a disposable copy, then run `node harness/native-save.mjs <copy> <new-worker-folder> --live`. Inspect the actual worker log after exit. This run requires a desktop and a working DX11 device for startup and precache.

@@ -1,6 +1,6 @@
 # Display-free host feasibility
 
-The Monolith MT DX11 build at `5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12` has a recognizable render-submission boundary, but no production-safe no-draw change was verified. The deliverable is a passive runtime probe for an existing Windows process. It leaves the engine, build, and worker startup unchanged. [Engine pin](https://github.com/themrdemonized/xray-monolith/commit/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12)
+The Monolith MT DX11 build at `5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12` supports an experimental [hidden worker mode](worker-mode.md) that skips normal scene drawing after loading. This document describes the original dependency analysis and a passive runtime probe for an existing Windows process. It leaves the engine, build, and worker startup unchanged. [Engine pin](https://github.com/themrdemonized/xray-monolith/commit/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12)
 
 ## Boundaries in the pinned source
 

@@ -62,6 +62,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Check a shared build identifier and map, assign starting positions, reject impossible movement and resume the same character after a short network interruption. [Session checks](test/playtest.test.mjs)
 - [x] Check installed Monolith, binaries and stock content in the launcher, support revocation, and save character IDs and accepted poses across server restarts. [Persistence tests](test/persistence.test.mjs)
 - [x] Load local Cordon geometry for optional server-side checks against static walls. [Geometry](docs/geometry.md) covers the limits of a waist-height line test.
+- [x] Exercise standing and crouched [capsule collision](docs/clearance.md), including in-place posture changes and optional server audit and enforcement. Verify static obstruction samples on 24 surface maps.
 - [ ] Expand server authority beyond Cordon spawn and speed checks to collision, level portals and movement prediction. Handle predictions, teleports, death, respawn and reconnect without duplicate actors.
 - [x] [Replay identical traces](docs/replay.md) under latency, jitter, disconnects and slow receivers. Bound simulated queues and measure recovery and correction error. Extend these measurements to external players.
 
@@ -94,7 +95,8 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Trace the pinned engine startup and [check native build prerequisites and graphics imports](docs/engine.md).
 - [x] Compile a [pinned Monolith DX11 baseline and measure live graphics dependencies](docs/native-engine.md).
 - [x] Compile and inspect the [pinned control and patched DX11 executables](https://github.com/GawdAwful-bit/ZoneM/actions/runs/52895141426) on Windows.
-- [ ] Exercise the [hidden worker experiment](docs/worker-mode.md). It still initializes DX11 for loading. Verify population, saves, travel and combat before relying on it.
+- [x] Exercise [patched Monolith](docs/worker-mode.md) on Windows. Verify the engine reports steady-state scene drawing and presentation disabled, native combat, two live saves and the same corpse after process interruption.
+- [ ] Verify hidden-worker travel and independently targeted combat in two live games. Loading still initializes DX11.
 - [ ] Move the host simulation into a renderer-free runtime and support additional levels. The current host still runs a separate DX11 process.
 - [ ] Assign stable IDs and authoritative lifetimes to objects, NPCs, mutants, anomalies and interactables. Synchronize level transitions and verify extended clock drift, emissions and sleeping.
 - [ ] Partition active and offline simulation. Verify a world advances with zero clients, then reconcile late joins, cross-level migration and AI ownership without duplication.

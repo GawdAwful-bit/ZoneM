@@ -26,14 +26,15 @@ if (arg === 'parent') {
   execFileSync(join(process.env.ProgramFiles, '7-Zip/7z.exe'), ['x', '-o' + root, resolve(arg)], {
     windowsHide: true,
   });
+  const existingScripts=['zonem.script','zonem_render.script','zonem_loot.script'].filter(name=>
+    existsSync(join(root,'payload/client/gamedata/scripts',name)));
+  assert.ok(existingScripts.includes('zonem.script') && existingScripts.includes('zonem_render.script'));
   const doc = await available(root, source);
   assert.ok(doc);
   const sample = ['Game/appdata/savedgames/test.scop', 'Servers/example.json', 'Profile/keep.txt'];
   for (const name of [
     ...sample,
-    'Game/gamedata/scripts/zonem.script',
-    'Game/gamedata/scripts/zonem_render.script',
-    'Game/gamedata/scripts/zonem_loot.script',
+    ...existingScripts.map(name=>'Game/gamedata/scripts/'+name),
   ]) {
     mkdirSync(join(root, name, '..'), { recursive: true });
     writeFileSync(join(root, name), 'keep');
@@ -51,11 +52,15 @@ if (arg === 'parent') {
   assert.ok(existsSync(preview), 'Updated WPF launcher failed to restart');
   assert.equal(readFileSync(join(root, 'payload/version.txt'), 'utf8').trim(), doc.version);
   for (const file of sample) assert.equal(readFileSync(join(root, file), 'utf8'), 'keep');
+  // Older clients shipped only two scripts. Exercise the same migration
+  // used on the first Join after updating the Windows launcher.
+  const controller=await import(pathToFileURL(join(root,'controller.mjs')));
+  if(controller.verifyGameScripts)controller.verifyGameScripts();
   for (const name of ['zonem.script', 'zonem_render.script', 'zonem_loot.script'])
     assert.deepEqual(
       readFileSync(join(root, 'Game/gamedata/scripts', name)),
       readFileSync(join(root, 'payload/client/gamedata/scripts', name)),
     );
   assert.equal(await available(root, source), null);
-  console.log('Full upgrade passed. Both scripts updated and saves, profile and invite preserved.');
+  console.log('Full upgrade passed. All three scripts verified and saves, profile and invite preserved.');
 }

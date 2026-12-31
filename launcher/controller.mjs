@@ -321,6 +321,20 @@ export function prepareGame(root) {
   };
 }
 
+export function verifyGameScripts() {
+  for (const script of scripts) {
+    // Pre-0.6 updaters replace only scripts already present in Game.
+    const destination=join(game,script.slice(7));
+    if(script.endsWith('/zonem_loot.script') && !existsSync(destination)) {
+      const directory=join(game,'gamedata/scripts');
+      if(realpathSync(directory)!==join(realpathSync(game),'gamedata/scripts')) throw Error('Unexpected scripts directory.');
+      writeFileSync(destination,readFileSync(join(payload,script)),{flag:'wx'});
+    }
+    if (!readFileSync(join(payload, script)).equals(readFileSync(join(game, script.slice(7)))))
+      throw Error('Installed ZoneM scripts do not match this build. Restore them from the launcher payload.');
+  }
+}
+
 export async function play(
   file,
   { onStart, onEvent, signal, password, getPassword, profileDir, catalogRoot } = {},
@@ -346,17 +360,7 @@ export async function play(
   await verifyContent(home);
   const packManifest = await query(config, PLAYTEST, true);
   const packTools = packManifest === undefined ? null : await loadPacks();
-  for (const script of scripts) {
-    // Pre-0.6 updaters replace only scripts already present in Game.
-    const destination=join(game,script.slice(7));
-    if(script.endsWith('/zonem_loot.script') && !existsSync(destination)) {
-      const directory=join(game,'gamedata/scripts');
-      if(realpathSync(directory)!==join(realpathSync(game),'gamedata/scripts')) throw Error('Unexpected scripts directory.');
-      writeFileSync(destination,readFileSync(join(payload,script)),{flag:'wx'});
-    }
-    if (!readFileSync(join(payload, script)).equals(readFileSync(join(game, script.slice(7)))))
-      throw Error('Installed ZoneM scripts do not match this build. Restore them from the launcher payload.');
-  }
+  verifyGameScripts();
   const dir = join(game, 'appdata', 'zonem');
   if (existsSync(join(dir, 'test.flag'))) throw Error('Game is in test mode.');
   const marker = join(dir, 'replica.txt');
