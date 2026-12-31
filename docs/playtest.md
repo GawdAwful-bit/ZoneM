@@ -1,10 +1,10 @@
 # ZoneM 0.6 private playtest on Windows x64
 
-Use matching 0.6 candidate builds for both players and the server. Start in Cordon near Rookie Village and use the same personal invites you already have for this server. See [earlier releases and playtest results](releases.md).
+Use matching 0.6 builds for both players and the server. Start in Cordon near Rookie Village and use the same personal invites you already have for this server. See [earlier releases and playtest results](releases.md).
 
 ## Joining with a private invite
 
-1. Extract the full candidate **ZoneM-launcher-win-x64.zip** into a writable folder and run **ZoneM.exe**. If you already use launcher 0.3 or later with Anomaly installed, use **Refresh**, select **Update**, and confirm once the signed 0.6 release is published and offered. The updater verifies the full ZIP, replaces `ZoneM.exe` and its bundled files, then reopens the launcher. For 0.2 or when the update is unavailable, extract the full ZIP into a new folder. [Update details](launcher.md#updates)
+1. Extract the full **ZoneM-launcher-win-x64.zip** into a writable folder and run **ZoneM.exe**. If you already use launcher 0.3 or later with Anomaly installed, use **Refresh**, select **Update**, and confirm when the signed 0.6 release is offered. The updater verifies the full ZIP, replaces `ZoneM.exe` and its bundled files, then reopens the launcher. For 0.2 or when the update is unavailable, extract the full ZIP into a new folder. [Update details](launcher.md#updates)
 2. If the launcher needs a game installation, drop the full compressed Anomaly 1.5.3 `.7z` or drop `AnomalyLauncher.exe` or `bin/AnomalyDX11.exe` from an existing 1.5.3 installation. Allow at least 25 GiB free. The launcher verifies the source and downloads the pinned Monolith MT files. [Installation details](launcher.md#installation)
 3. Open **Private** and select your saved invite. To add it on a fresh launcher, drop your own `player-*.json` onto the window or use **Import invite or directory**. Give each player a distinct invite and keep the files private.
 4. Select **Join server** and wait through the loading screens. The first join normally starts near Rookie Village. Keep the launcher open while playing and exit Anomaly before joining again.
@@ -23,13 +23,13 @@ Use **Private** for the two-player invite test. For a separate browser test, sel
 
 ## Upgrading an older host
 
-1. Stop the old server with Ctrl+C and keep the entire folder as a rollback copy. Extract the 0.6 candidate **ZoneM-server-win-x64.zip** into a new folder.
+1. Stop the old server with Ctrl+C and keep the entire folder as a rollback copy. Extract the 0.6 **ZoneM-server-win-x64.zip** into a new folder.
 2. Copy `server.cfg`, the account file, TLS files, configured world data, and private `playtest-*` folders. Include any worker directories and their committed saves, plus custom directory, password and ban files where configured. Keep relative paths intact. Update absolute paths to point to the copied data.
 3. Keep the game address, port, TLS certificate and account tokens unchanged to reuse existing invites. Start only the new server against the copied world. Verify both players can rejoin with their original invites before retiring the old installation. [Server backup and restore](backups.md)
 
 ## Hosting
 
-1. Extract the full candidate **ZoneM-server-win-x64.zip** to a writable folder separate from the launcher. For a new private server, run `setup.bat` and enter a server name, a reachable address, two player IDs and a TCP port. Use a LAN or VPN address on that network. For router forwarding, use the public address and forward the chosen TCP port, which defaults to `25370`. Keep `public=false` and `allowProfiles=false` for invite-only access. [Private server setup](dedicated.md#set-up-a-private-playtest)
+1. Extract the full **ZoneM-server-win-x64.zip** to a writable folder separate from the launcher. For a new private server, run `setup.bat` and enter a server name, a reachable address, two player IDs and a TCP port. Use a LAN or VPN address on that network. For router forwarding, use the public address and forward the chosen TCP port, which defaults to `25370`. Keep `public=false` and `allowProfiles=false` for invite-only access. [Private server setup](dedicated.md#set-up-a-private-playtest)
 2. To opt into shared native population, close Anomaly and provide the installed launcher `Game` folder at setup. The private worker is configured by `simulationGame`. Keep `persistSimulation=true` to save its world and `persistCharacters=true` to save players. Answer **yes** to experimental shared NPC combat only if testing it. This sets `npcCombat=true`. Leave the Game prompt blank for a new network-only server or to keep an existing worker. [Worker setup](setup-worker.md)
 3. For travel, provision a separate `garbageGame` worker and set `portalDir` to verified stock route data. Add further maps only after the Cordon and Garbage pair works. Give each enabled map its own private worker folder. [Map setup](catalogue.md#running-extra-maps)
 4. Run `start.bat` and leave the console open. On the server PC, use your personal invite from `playtest-*/invites/local/`. Give the remote player only their own file from `playtest-*/invites/`. For a remote TCP test, `allow-port.bat` can add a scoped Windows Firewall rule after review. Stop with Ctrl+C and remove any temporary firewall rule or router forwarding when finished.
@@ -40,7 +40,7 @@ Use **Private** for the two-player invite test. For a separate browser test, sel
 - Have one player quit and rejoin with the same invite. Check that their model disappears and returns once, and that their saved position and recorded progress return. Repeat after a clean server stop and restart.
 - If a worker is enabled, compare one eligible corpse pickup in both sessions. If a player goes down and the other has an approved kit, check that the aid prompt names the right player and one dose is spent. If both Cordon and Garbage are enabled, try one crossing and return together.
 - If the remote player sees **Offline**, check the invite, TCP forwarding, the Windows Firewall rule and the public address. A loopback join verifies only the local path. Carrier-grade NAT or a second router can block inbound forwarding.
-- Report the candidate build, what each player saw and the last successful step. Remove tokens, addresses and personal information from logs and screenshots. Keep invite files private.
+- Report the build, what each player saw and the last successful step. Remove tokens, addresses and personal information from logs and screenshots. Keep invite files private.
 
 ## Unattended developer check
 

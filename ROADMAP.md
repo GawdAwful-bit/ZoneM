@@ -155,6 +155,8 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 
 ## 6. Scale and release · active
 
+- [x] Publish the [0.6 Windows prerelease](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.6.0-playtest.1), verify a signed update from 0.3 via GitHub, check a separate private host migration and pass 113 paired checks. [Results and limits](docs/releases.md)
+
 - [x] Exercise 32 loopback connections against live Cordon population snapshots. [Load harness and results](docs/population-load.md).
 - [x] Measure rendering of 47 moving peers and verify their removal in [one real Monolith client](docs/crowd.md).
 - [ ] Measure CPU, memory, bandwidth, tick latency and client frame time across spread-out and crowded populations with real world simulation enabled. Establish an initial supported population from measured budgets.

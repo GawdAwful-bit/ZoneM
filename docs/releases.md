@@ -1,14 +1,16 @@
 # ZoneM Windows playtests
 
-## 0.6 candidate
+## [0.6 private co-op playtest](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.6.0-playtest.1)
 
 Use the same 0.6 client and server. The protocol changed. Back up the entire old server before migration. Extract the new server to a separate folder and use copies of its configuration, accounts, TLS keys and data. Check that absolute paths point into the new copy. Never share a worker directory or live world database between two hosts. An unchanged address, certificate and account keep the private invite valid.
 
 The dedicated package starts with AI off. For host-owned characters and mutants, follow the [simulation setup](simulation.md) and provision game files separately for each enabled level. Select `npcCombat=true` for native attacks against players. Use `persistSimulation=true` to checkpoint native worlds. Shut down with Ctrl+C and wait for the worker to finish. A server without a game worker can still run movement and connection tests.
 
-After publication, installed 0.3 through 0.5 launchers can check for the signed update with **Refresh** and **Update**. Early 0.2 installations need a new launcher extraction. Keep the matching client and server folders for rollback. Restore a pre-upgrade copy of the database if reverting. The server keeps supported character and loot state, while progression and some inventory still lack coverage. Use disposable characters for this test.
+Installed 0.3 through 0.5 launchers can check for the signed update with **Refresh** and **Update**. Early 0.2 installations need a new launcher extraction. Keep the matching client and server folders for rollback. Restore a pre-upgrade copy of the database if reverting. The server keeps supported character and loot state, while progression and some inventory still lack coverage. Use disposable characters for this test.
 
 See the [paired test](playtest.md), [worker verification](worker-mode.md#travel-on-the-patched-workers), [update rehearsal](update-rehearsal.md) and [known gameplay limits](simulation.md#current-limits). The experimental native binaries used for local rendering tests are separate from the downloadable packages.
+
+The [Windows and Linux checks](https://github.com/GawdAwful-bit/ZoneM/actions/runs/52901584089) passed at c0076a0. Both Windows ZIPs were extracted into disposable test folders. Two DX11 clients and a patched Cordon worker passed 113 checks with delay and connection interruptions. Both players saw a stalker die and selected the same item. One received two 12×76 slugs and the server recorded a single acknowledgment. Both private invites also authenticated on a separate loopback migration. The older 0.3 launcher updated from the published GitHub feed, reopened and preserved the test save, invite and profile. The forwarded internet path still requires a separate PC.
 
 ## 0.5 release and rollback guide
 

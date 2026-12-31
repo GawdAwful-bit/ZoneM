@@ -2,15 +2,13 @@
 
 [Core roadmap](ROADMAP.md) · [Windows launcher](docs/launcher.md) · [Dedicated server](docs/dedicated.md) · [Two-client game tests](docs/pair-setup.md)
 
-An experimental headless multiplayer server and mod framework for S.T.A.L.K.E.R. Anomaly. The server runs without a renderer, game files, or a player hosting a world. An Anomaly Lua addon and local Node process exchange actor positions with it.
+ZoneM is an experimental multiplayer server and mod framework for S.T.A.L.K.E.R. Anomaly. The network service runs headlessly. Shared NPCs and mutants require a separate Anomaly game process per active map on the server PC. Those workers still need Windows and DX11. Nobody has to host from a player character.
 
-**Development** · [Host-owned Anomaly simulation](docs/simulation.md) supports Cordon and optional [Garbage travel](docs/simulation.md#cordon-and-garbage) with one game process per active map on the server PC. Development clients require a matching host. The published playtest below runs the earlier protocol.
+**[Windows x64 playtest guide](docs/playtest.md)** · [Download ZoneM 0.6](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.6.0-playtest.1)
 
-**[Cordon multiplayer playtest for Windows x64](docs/playtest.md)** · [Download the prerelease](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.5.0-playtest.1)
+Use matching clients and server. In an installed 0.3 or newer launcher, close Anomaly and choose **Refresh** then **Update**. For a fresh installation, extract the launcher ZIP and drop a clean Anomaly 1.5.3 executable or complete official archive onto the launcher. Import your own invite in **Private**, or select a listed game under **Internet**. Servers are private by default.
 
-The launcher includes the [official directory](docs/master.md). Drop an Anomaly 1.5.3 executable or the official full archive onto the launcher. Set a display name and select **Internet**, or use **Private** for a personal invite. Servers are invite-only by default. Public hosts can enable listing in [server.cfg](docs/dedicated.md).
-
-Anomaly populates Cordon through its normal simulation. ZoneM shares movement, time, weather, player health, PM pistol shots and dropped 9×18 FMJ ammunition. Nearby named NPCs such as Wolf and Fanatic share movement corrections and nonlethal damage. Random squads, mutants, NPC deaths, most inventory, camps, stashes and quests still run separately on each PC. Use disposable characters and stay in Cordon. [How to revive a teammate and share ammo](docs/playtest.md#playing-together)
+Hosts can enable [shared simulation](docs/setup-worker.md), [Garbage travel](docs/simulation.md#cordon-and-garbage) and NPC attacks. The server tracks supported player state and checkpoints native worlds. Try PM firing and reloads, [targeted first aid](docs/playtest.md#playing-together) and [contested stock loot](docs/loot.md). Use disposable characters. Shared inventory is partial and independent map workers cannot yet migrate a whole squad. Quests, camps and player stashes remain incomplete. See the [release evidence and limitations](docs/releases.md).
 
 ## Development server and tests
 
