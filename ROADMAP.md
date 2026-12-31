@@ -176,6 +176,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] [Compile and verify the worker artifact](https://github.com/GawdAwful-bit/ZoneM/actions/runs/52946289163) with the optional software renderer. Launch and compare against hardware on a disposable worker when resources permit.
 - [x] Add an opt-in [DX11 software worker build](docs/worker-software.md). Test the transform and startup evidence separately. WARP still uses a renderer and needs a native comparison.
 - [x] Add an opt-in [worker precache comparison](docs/worker-precache.md) that retains the final device cleanup and counts intermediate draws. Live verification pending.
+- [x] Add an opt-in [offscreen worker patch](docs/worker-offscreen.md) to the DX11 build. Five software rendering and transform tests passed. Native startup and shutdown remain to be verified.
 - [ ] Move the host simulation into a renderer-free runtime and support additional levels. The current host still runs a separate DX11 process.
 - [x] Distinguish [new actor lifetimes](docs/migration.md#dynamic-identity-across-worker-starts) across simultaneous worker starts and retain verified saved IDs after interruption.
 - [ ] Assign stable IDs and authoritative lifetimes to objects, NPCs, mutants, anomalies and interactables. Synchronize level transitions and verify extended clock drift, emissions and sleeping.

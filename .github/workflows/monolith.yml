@@ -48,6 +48,9 @@ jobs:
       - name: Enable opt-in software rendering on the experimental worker
         if: matrix.mode == 'worker'
         run: node native/worker-software.mjs engine --apply
+      - name: Enable opt-in offscreen surfaces on the experimental software worker
+        if: matrix.mode == 'worker'
+        run: node native/worker-offscreen.mjs engine --apply
       - name: Add opt-in startup markers to the diagnostic worker only
         if: matrix.mode == 'traced'
         run: node native/renderer-worker.mjs engine worker --apply
