@@ -1,0 +1,144 @@
+-- Observer and stock same-map handoff for a disposable native worker.
+local tag, sequence, previous_update, pending, wrapper
+
+local function path(name)
+    return getFS():update_path('$app_data_root$', 'zonem/portal-contact-' .. name .. '.txt')
+end
+
+local function read(name, limit)
+    local input = io.open(path(name), 'rb')
+    if not input then return end
+    local text = input:read(limit + 1)
+    input:close()
+    if text and #text <= limit then return text end
+end
+
+local function write(name, text)
+    local output = io.open(path(name), 'wb')
+    if not output then return end
+    local result = output:write(text)
+    local closed = output:close()
+    return result and closed
+end
+
+local function distance(a, b)
+    local x, y, z = a.x - b.x, a.y - b.y, a.z - b.z
+    return math.sqrt(x*x + y*y + z*z)
+end
+
+local function position(p)
+    return string.format('%.8f %.8f %.8f', p.x, p.y, p.z)
+end
+
+local function record_packet(packet)
+    if not pending or not db.actor or level.name() ~= pending.map then return end
+    local cursor = packet:r_tell()
+    local ok, message = pcall(function()
+        local gvid, lvid = packet:r_u16(), packet:r_u32()
+        -- Monolith's pure_out_value binding returns the vector to Lua.
+        local destination = packet:r_vec3()
+        local angles = packet:r_vec3()
+        local actor = db.actor
+        return string.format('%s %d %s %d %d %d %s %s %s\n', tag, pending.step, pending.map, actor:id(), gvid, lvid,
+            position(actor:position()), position(destination), position(angles))
+    end)
+    packet:r_seek(cursor)
+    if ok then
+        if not write('packet-' .. pending.step, message) then write('error', tag .. ' packet-receipt-failed\n') end
+    else
+        write('error', tag .. ' packet-observation-failed\n')
+    end
+    pending = nil
+end
+
+local function install_observer()
+    local stock = _G.CALifeUpdateManager__on_before_change_level
+    if stock == wrapper and wrapper then return true end
+    if type(stock) ~= 'function' then return false end
+    wrapper = function(packet)
+        local ok = pcall(record_packet, packet)
+        if not ok then write('error', tag .. ' packet-observation-failed\n') end
+        return stock(packet)
+    end
+    _G.CALifeUpdateManager__on_before_change_level = wrapper
+    return true
+end
+
+local function find_changer(name)
+    local match
+    for _, entry in pairs(db.storage) do
+        local object = entry.object
+        if object and object:name() == name then
+            if match then return end
+            match = object
+        end
+    end
+    if match and match:is_level_changer_enabled() then return match end
+end
+
+local function apply_contact(actor, map)
+    local request = read('enter', 256)
+    local body = request and request:match('^([^\r\n]+)\n$')
+    if not body then return end
+    local values = {}
+    for token in body:gmatch('[^ ]+') do values[#values + 1] = token end
+    if #values ~= 8 or values[1] ~= tag or values[3] ~= map or not values[2]:match('^[12]$') then return end
+    local step = tonumber(values[2])
+    local old = read('placed-' .. step, 512)
+    if old and old:sub(1, #tag + 1) == tag .. ' ' then return end
+    local changer = find_changer(values[4])
+    if not changer then return end -- Allow the stock binder to finish bringing the changer online.
+    local expected = vector():set(tonumber(values[6]), tonumber(values[7]), tonumber(values[8]))
+    local waypoint = patrol(values[5]):point(0)
+    if not waypoint or distance(waypoint, expected) > 0.05 then
+        write('error', tag .. ' handoff-mismatch\n')
+        return
+    end
+    local before = actor:position()
+    if distance(before, waypoint) < 8 then
+        write('error', tag .. ' actor-already-near-handoff\n')
+        return
+    end
+    local receipt = string.format('%s %d %s %d %d %s %s %s\n', tag, step, map, actor:id(), changer:id(),
+        position(before), position(changer:position()), position(waypoint))
+    if not write('placed-' .. step, receipt) then return end
+    pending = { step = step, map = map }
+    -- Same source-map placement as the stock confirmation script. The engine
+    -- owns the subsequent trigger contact and the destination packet.
+    actor:set_actor_position(waypoint)
+end
+
+local function tick()
+    if read('quit', 33) == tag .. '\n' then get_console():execute('quit'); return end
+    local actor, map, sim = db.actor, level.name(), alife()
+    if not actor or not actor:alive() or device().precache_frame > 0 or not sim then return end
+    local gvid, graph, native = actor:game_vertex_id(), game_graph(), sim:actor()
+    if not native or native.id ~= actor:id() or not graph:valid_vertex_id(gvid) or
+        sim:level_name(graph:vertex(gvid):level_id()) ~= map then return end
+    sequence = sequence + 1
+    write('out', string.format('portal-live-v1 %s %d %s %d %d %d %s\nEND\n', tag, sequence, map, actor:id(),
+        actor:level_vertex_id(), gvid, position(actor:position())))
+    apply_contact(actor, map)
+end
+
+local function update()
+    local now = time_global()
+    if previous_update and now >= previous_update and now - previous_update < 300 then return end
+    previous_update = now
+    if not pcall(tick) then write('error', tag .. ' probe-error\n') end
+end
+
+function on_game_start()
+    local arm = read('arm', 33)
+    tag = arm and arm:match('^([a-f0-9]+)\n$')
+    if not tag or #tag ~= 32 then return end
+    sequence = 0
+    local previous = read('out', 512)
+    if previous and previous:sub(-5) == '\nEND\n' then
+        local old, count = previous:match('^portal%-live%-v1 ([a-f0-9]+) (%d+) ')
+        count = tonumber(count)
+        if old == tag and count and count < 9007199254740991 then sequence = count end
+    end
+    if not install_observer() then write('error', tag .. ' native-hook-unavailable\n') end
+    RegisterScriptCallback('actor_on_update', update)
+end
