@@ -59,6 +59,15 @@ test('exact stock outfit and weapon sections resolve only to present local asset
     assert(outfit_model({})==nil and weapon_spec(plain)==nil and reads==before)
 `));
 
+test('reacquiring a native gun never invokes an unsupported wrapper equality operator', () => withLua(`
+    local native={__eq=function() error('no equality binding') end}
+    local first, second=setmetatable(gun(),native),setmetatable(gun(),native)
+    local state={section='wpn_ak74'}
+    assert(sync_weapon_addons(first,state,'wpn_ak74',0))
+    assert(sync_weapon_addons(second,state,'wpn_ak74',0))
+    assert(second.writes==3 and not second.visible[4] and not second.visible[5] and not second.visible[3])
+`));
+
 test('plain rifles hide embedded equipment and scope forms distinguish a bone from baked geometry', () => withLua(`
     local item=gun()
     local state={section='wpn_ak74'}

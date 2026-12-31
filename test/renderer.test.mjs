@@ -523,6 +523,7 @@ test('renderer rejects unsupported gun data and clears equipment across peer lif
   body.hidden_tip=true
   frame(201)
   assert(body.gun and not body.gun.visible and #inspect_held()==0)
+  assert(inspect_grip('peer')=='bones')
   body.hidden_tip=false
   body.collapsed_tip=true
   frame(202)
@@ -530,6 +531,10 @@ test('renderer rejects unsupported gun data and clears equipment across peer lif
   body.collapsed_tip=false
   body.tip_x,body.tip_z=0.037,0
   frame(203)
+  body.gun.visible=false
+  assert(inspect_grip('peer')=='visibility')
+  frame(204)
+  assert(body.gun.visible)
   local held=held_row()
   near(tonumber(held[6]),1)
   near(tonumber(held[8]),0)

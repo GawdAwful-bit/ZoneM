@@ -94,7 +94,9 @@ function sync_weapon_addons(gun, state, scene_section, scene_mask, launcher_upgr
     if type(state) ~= "table" or not gun then return false end
     local mask = weapon_mask(state.section, scene_section, scene_mask, launcher_upgrade)
     if mask == nil then return false end
-    if state.loadout_gun == gun and state.loadout_section == state.section and state.loadout_mask == mask then
+    -- ScriptAttachment wrappers need not expose a Lua equality operator.
+    -- Only the same wrapper may reuse the bone verification.
+    if rawequal(state.loadout_gun, gun) and state.loadout_section == state.section and state.loadout_mask == mask then
         return true, mask
     end
     state.loadout_gun, state.loadout_section, state.loadout_mask = nil, nil, nil

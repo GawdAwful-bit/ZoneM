@@ -62,7 +62,13 @@ local function same_seed(entity, state)
 end
 
 local function seed(state, actor)
-    if count_basic(actor) ~= 0 or actor:item_in_slot(2) then return fail(state,"inventory-not-empty") end
+    if count_basic(actor) ~= 0 then return fail(state,"inventory-not-empty") end
+    -- Stock ui_inventory.slot_cell[3] permits the rifle in either weapon slot.
+    state.slot = actor:item_in_slot(2) and 3 or 2
+    if actor:item_in_slot(state.slot) then return fail(state,"both-slots-occupied") end
+    state.other = 5-state.slot
+    local other = actor:item_in_slot(state.other)
+    state.other_id = other and other:id()
     local previous = actor:active_item()
     state.prior_slot, state.prior_item = actor:active_slot(), previous and previous:id()
     state.attempted = true
@@ -99,14 +105,14 @@ local function read_alpha(state, actor, now)
         state.failed = true
         return report(state,"dirty " .. facts)
     end
-    local slot = actor:item_in_slot(2)
+    local slot = actor:item_in_slot(state.slot)
     if slot and slot:id() ~= state.item then return fail(state,"slot-conflict") end
     if not state.activated then
-        if slot then actor:activate_slot(2) else actor:make_item_active(item) end
+        if slot then actor:activate_slot(state.slot) else actor:move_to_slot(item, state.slot, false) end
         state.activated = true
     end
     local active = actor:active_item()
-    if slot and active and active:id() == state.item and actor:active_slot() == 2 and active:get_state() == 0 then
+    if slot and active and active:id() == state.item and actor:active_slot() == state.slot and active:get_state() == 0 then
         return report(state,"ready " .. facts)
     end
     if now-state.started > 8000 then return fail(state,"native-draw-timeout") end
@@ -142,6 +148,10 @@ local function restore(state, actor)
     if state.attempted and count_basic(actor) ~= 0 then return end
     local active = actor:active_item()
     if state.prior_item and (not active or active:id() ~= state.prior_item) then return end
+    if state.attempted then
+        local other = actor:item_in_slot(state.other)
+        if state.other_id ~= (other and other:id()) then return fail(state,"restore-other-slot") end
+    end
     report(state,"clean " .. tostring(state.item or "-"))
     state.finished = true
 end
@@ -149,18 +159,28 @@ end
 local addon_bones = {{"wpn_scope",4},{"wpn_silencer",5},{"wpn_launcher",3}}
 local function length(x,y,z) return math.sqrt(x*x+y*y+z*z) end
 
+local function missing(state, reason)
+    if state.last_draw and time_global()-state.last_draw >= 1500 then fail(state,reason) end
+end
+
 local function read_bravo(state)
     local object = level.get_attachment("zonem_player_" .. state.peer)
     local body = object and object:get_attachment("body")
     local gun = body and body:get_attachment("zonem_held_gun")
-    if not gun or not object:get_visible() or not body:get_visible() or not gun:get_visible() then return end
+    if not gun then return missing(state,"missing-gun") end
+    if not object:get_visible() then return missing(state,"hidden-player") end
+    if not body:get_visible() then return missing(state,"hidden-body") end
+    if not gun:get_visible() then
+        local detail = zonem_render.inspect_grip and zonem_render.inspect_grip(state.peer) or "gun"
+        return missing(state,"hidden-" .. detail)
+    end
 
     local clip
     for _, row in ipairs(zonem_render.inspect_held()) do
         local id, item, cycle = row:match("^(%S+) (%S+) .+ (%S+)$")
         if id == state.peer and item == section then clip = cycle end
     end
-    if not clip then return end
+    if not clip then return missing(state,"missing-cycle") end
     local anchor_id, tip_id = body:bone_id("bip01_r_finger1"), body:bone_id("bip01_r_finger11")
     if not engine_id(anchor_id) or not engine_id(tip_id) or anchor_id == tip_id or
         gun:get_parent_bone() ~= anchor_id or not body:bone_visible(anchor_id) or not body:bone_visible(tip_id) then
@@ -182,6 +202,7 @@ local function read_bravo(state)
     if not (axis >= 0.95 and axis <= 1.05 and finger > 0.001) then return fail(state,"replica-transform") end
     local dot = (forward.x*dx+forward.y*dy+forward.z*dz)/(axis*finger)
     local grip = length(point.x-hand.x,point.y-hand.y,point.z-hand.z)
+    state.last_draw = time_global()
     report(state, string.format("drawn %s %s %d %s %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f",
         state.peer,section,mask,clip,root.x,root.y,root.z,hand.x,hand.y,hand.z,point.x,point.y,point.z,grip,dot))
     if mask ~= 0 then state.failed = true end

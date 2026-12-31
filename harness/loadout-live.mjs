@@ -226,6 +226,13 @@ export async function exerciseLoadoutLive({ alpha, bravo, moveAlpha, restoreAlph
     }, timeoutMs, movementSignal);
     [result.movement] = await Promise.all([sampleMotion, motion]);
   } catch (error) {
+    if (result.bravo && error.message?.includes('Bravo armed locomotion')) {
+      const draws = motionSamples.filter((row) => row.kind === 'drawn');
+      const valid = draws.filter(validDraw);
+      const max = (part) => Math.max(0, ...valid.map((row) => horizontal(result.bravo[part], row[part]))).toFixed(3);
+      const clips = [...new Set(draws.map((row) => row.clip))].slice(0, 8);
+      error.message += ` (${valid.length}/${draws.length} valid draws, root ${max('root')}m, gun ${max('gun')}m, clips ${clips.join(',')})`;
+    }
     failures.push(error);
   } finally {
     cancelPoll.abort();

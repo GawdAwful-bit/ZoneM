@@ -38,7 +38,7 @@ For every task and follow-up, trace the [original PvP and xrRazom paths](docs/re
 - [x] Run two [patched Monolith clients](docs/visual-only.md#native-dx11-result) from fresh directories. Verify independent render transforms and fix an intermittent stock DX11 shader compile failure on cold startup.
 - [x] Map 26 [stock weapon sections](docs/player-visuals.md) to remote meshes and test animation changes and interrupted reloads. Live grip coverage is partial.
 - [x] Package [13 stock outfits and 17 AK-74 variant mappings](docs/renderer-loadout.md) and verify accessory bone selection and failed-update recovery in Lua. Live character verification remains open.
-- [x] Add a [paired stock rifle check](docs/loadout-live.md) for native upgrades, attachment visibility and grip during movement. The DX11 trial remains pending.
+- [x] Pass the [paired stock rifle check](docs/loadout-live.md) in two DX11 games. Verify the native AK-74 has zero upgrades, the peer hides all three addons, the gun follows the hand during walking and the original gear survives cleanup.
 - [ ] Match additional outfits, aiming, other reload styles and held weapons. Confirm remote representations cannot independently fight, talk, loot, alter saves or block simulation. Test large crowds and define visual budgets.
 
 ## 1B. Installation and server browser · playtest

@@ -102,6 +102,7 @@ test('paired orchestration requests stock draw and cleanup and leaves ordinary b
 const luaFixture = String.raw`
 local files, now, callback = {}, 0, nil
 local spawned, released, activated, weapon_state = 0, 0, 0, 1
+local occupied, secondary, destination
 local prior, fixture, entity, selected, slot = nil, nil, nil, nil, 1
 local fixture_visible, silencer = true, false
 local actor = {id=function() return 18 end, alive=function() return true end}
@@ -113,13 +114,15 @@ function actor:iterate_inventory(fn)
 end
 function actor:item_in_slot(n)
     if n==1 then return prior end
-    if n==2 and activated>0 then return fixture end
+    if n==destination and activated>0 then return fixture end
+    if n==2 then return occupied end
+    if n==3 then return secondary end
 end
 function actor:active_slot() return slot end
 function actor:active_item() return selected end
-function actor:make_item_active(item)
-    assert(item==fixture)
-    activated,selected,slot=activated+1,item,2
+function actor:move_to_slot(item,n,skip)
+    assert(item==fixture and not self:item_in_slot(n) and skip==false)
+    activated,selected,slot,destination=activated+1,item,n,n
 end
 function actor:activate_slot(n)
     assert(n==1)
@@ -201,6 +204,24 @@ test('Lua fixture waits for the test gate and draw completion, creates only once
   assert.equal(read(text, 'alpha').kind, 'clean');
 });
 
+test('Lua keeps the first weapon equipped in its slot and uses the free second slot', async () => {
+  await runLua(String.raw`
+    occupied={id=function() return 81 end}
+    arm('alpha');set('test.flag','');tick(50);weapon_state=0;tick(50)
+    assert(destination==3 and row():find('ready 71 wpn_ak74 1 0 0',1,true))
+    set('loadout-live-'..run..'.restore',run..'\n');tick(50);tick(50);tick(50)
+    assert(row():find('clean 71',1,true) and released==1 and actor:item_in_slot(2):id()==81)
+  `);
+});
+
+test('Lua leaves both occupied weapon slots untouched', async () => {
+  await runLua(String.raw`
+    occupied,secondary={},{}
+    arm('alpha');set('test.flag','');tick(50)
+    assert(spawned==0 and row():find('error both-slots-occupied',1,true))
+  `);
+});
+
 test('Lua declines a pre-existing AK-74 without adding or releasing any item', async () => {
   const text = await runLua(String.raw`
     fixture={id=function() return 117 end,section=function() return 'wpn_ak74' end}
@@ -211,6 +232,17 @@ test('Lua declines a pre-existing AK-74 without adding or releasing any item', a
     return row()
   `);
   assert.deepEqual(read(text, 'alpha'), { seq: 2, kind: 'clean', item: null });
+});
+
+test('the probe reports a vanished weapon after a sustained gap during motion', async () => {
+  const text = await runLua(String.raw`
+    arm('bravo');set('test.flag','');tick(50)
+    fixture_visible=false;tick(300)
+    assert(row():find('drawn alpha',1,true))
+    tick(1300)
+    return row()
+  `);
+  assert.equal(read(text, 'bravo').reason, 'hidden-gun');
 });
 
 test('Lua reads only Bravo’s actual mounted bone flags and ignores a hidden gun', async () => {

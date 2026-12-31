@@ -279,7 +279,7 @@ local function frame_held(track, body)
     if not gun then return end
     local ok = pcall(function()
         local visible = not state.unverified and update_grip(body, gun, state)
-        if state.visible ~= visible then
+        if state.visible ~= visible or gun:get_visible() ~= visible then
             gun:set_visible(visible)
             state.visible = visible
         end
@@ -1201,6 +1201,20 @@ function inspect_combat()
 end
 
 -- Separate diagnostic so the established player render rows keep their format.
+-- Explain a failed native draw without changing any attachment state.
+function inspect_grip(id)
+    local t = tracks[id]
+    local state = t and t.held
+    if not state then return "unequipped" end
+    if state.disabled then return "disabled" end
+    if state.unverified then return "unverified" end
+    if state.visible then return "visibility" end
+    local object = level.get_attachment(key(id))
+    local body = object and object:get_attachment("body")
+    if not body or not body:bone_visible(state.anchor) or not body:bone_visible(state.tip) then return "bones" end
+    return "geometry"
+end
+
 function inspect_held()
     local rows = {}
     for id, track in pairs(tracks) do
