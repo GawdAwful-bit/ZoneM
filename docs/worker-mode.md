@@ -1,0 +1,68 @@
+# Hidden Monolith simulation worker
+
+ZoneM worker mode keeps the normal DirectX 11 Monolith engine and its
+ALife simulation. It suppresses the startup splash, keeps the required
+Win32 render window hidden and prevents normal graphics settings from
+switching it to fullscreen. Once a level is ready and precache has
+finished, the engine skips the regular scene, UI drawing and swap-chain
+presentation. A 16 ms minimum frame interval limits idle CPU use once
+presentation stops pacing the loop.
+
+## Build and enable
+
+Use a private Monolith checkout at `5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12`
+with the DX11 source files materialized. Run the first command to validate
+the source and the second to apply the same changes.
+
+```powershell
+node native/worker-mode.mjs E:\path\to\private-monolith
+node native/worker-mode.mjs E:\path\to\private-monolith --apply
+```
+
+The tool checks the checkout root and commit, verifies all eight source
+files against their pinned Git blobs, and requires each source anchor to
+occur exactly once. It rejects linked paths, local source drift and a
+partially applied patch before any replacement. Reapplying a complete
+patch reports `already-applied`. The local `.local/engine9` reference is
+read-only. The transformer makes no Git index or history changes and
+does not fetch missing objects.
+
+Build the usual Windows DX11 Monolith executable from the patched
+checkout. The ZoneM worker spawner sets `ZONEM_WORKER_MODE=1` only for its own child. The stock executable ignores it. Keep the ordinary ZoneM worker arguments and working directory.
+Leave the variable unset for the launcher and player processes. The
+binary uses ordinary behavior unless this value is exactly `1`. This
+opt-in is separate from Monolith's compile-time dedicated-server mode.
+Packaging does not distribute a patched executable.
+
+## Engine behavior and limits
+
+Map loads and reloads can still draw and present to the hidden window.
+`CRenderDevice::End()` advances the precache countdown, restores sound,
+releases loading resources and lets the game run its load-completion
+callbacks. The patch disables the loading-screen key wait for the worker
+and preserves that sequence. Ordinary engine event dispatch, level and
+ALife updates, the threaded scheduler, physics and save handling stay in
+the existing loop. `OnFrameSkipped()` clears skipped font work after the
+worker tasks join.
+
+The process still creates a graphics device, swap chain and hidden HWND
+and still loads render resources. It requires the normal Windows desktop
+and DX11 environment. Startup or driver error dialogs can still appear.
+The scene is suppressed during steady-state simulation. GPU-free
+execution and service-session startup are outside this patch.
+
+## Verification
+
+`node --test test/worker-mode.test.mjs` checks source preflight, dry-run,
+apply and idempotence, and refusal of linked, modified and partially
+patched sources. The checkout test runs when `.local/engine9` exists or
+when `ZONEM_MONOLITH_TEST_CHECKOUT` points to a pinned local reference.
+It materializes the eight files in a disposable test checkout using the
+local Git object store. That test does not build or launch Monolith.
+
+For runtime verification on a built worker, check that no splash or game
+window appears, then look for `ZoneM worker: steady-state scene drawing
+and presentation disabled` in the engine log. Confirm population snapshots
+continue advancing with zero players, a dedicated worker save completes,
+and a restart resumes it. Repeat with a regular player process to check
+that the usual window and rendering still work with the opt-in unset.

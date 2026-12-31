@@ -13,6 +13,10 @@ concurrency:
   cancel-in-progress: true
 jobs:
   baseline:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [control, worker]
     runs-on: windows-2025-vs2026
     timeout-minutes: 60
     steps:
@@ -32,13 +36,16 @@ jobs:
           persist-credentials: false
       - name: Check exact source inputs and toolchain
         run: node harness/engine-probe.mjs --source engine --require-baseline
-      - name: Compile the upstream DX11 control
+      - name: Apply ZoneM worker changes only to the worker build
+        if: matrix.mode == 'worker'
+        run: node native/worker-mode.mjs engine --apply
+      - name: Compile the pinned DX11 engine
         working-directory: engine
         shell: pwsh
         run: |
           $probe = node ../harness/engine-probe.mjs --source . | ConvertFrom-Json
           if (-not $probe.tools.baseline) { throw 'Missing C++ build tools' }
           & $probe.tools.msbuild src/engine-vs2026.sln /p:Configuration=DX11 /verbosity:minimal
-          if ($LASTEXITCODE) { throw "Baseline MSBuild exited $LASTEXITCODE" }
-      - name: Inspect the control executable
+          if ($LASTEXITCODE) { throw "Monolith MSBuild exited $LASTEXITCODE" }
+      - name: Inspect the DX11 executable
         run: node harness/engine-probe.mjs --binary engine/_build/_game/bin_dbg/AnomalyDX11.exe
