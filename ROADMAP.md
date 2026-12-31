@@ -82,6 +82,9 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 
 ## 3. Shared world simulation · active
 
+- [x] Smooth NPC and mutant movement between distinct poses. [Replay and real-client walk](docs/npc-cadence.md) cover jitter, turns, stops and scene polling.
+- [ ] Verify movement and combat timing over the internet and measure scene bandwidth with a busy server.
+
 - [x] Pin Monolith MT 2026.12.26 and independently load the Cordon graph and static collision files on the server. Keep game data outside source and release archives.
 - [x] Persist a world epoch and send time-of-day and weather targets. Read both values back from the two real games. Local scripted effects can temporarily interrupt synchronization.
 - [x] Run one host-owned Anomaly process before any player joins. Suppress player-side population and respawn rolls. Verify that two real clients render named and dynamic host NPCs while reporting zero local NPCs and mutants. [Playtest harness](harness/playtest.mjs)
@@ -173,6 +176,8 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [ ] Synchronize world interactions, dialogue and baseline progression. Test conflicts and resynchronization after a client reload.
 
 ## 5. Persistence, operations and mod contracts · active
+
+- [x] Package a configurable F8 [host dashboard](docs/admin-overlay.md) for the local Windows server owner. Confirm focus and keyboard behavior during a live game.
 
 - [x] Add consistent SQLite backup and guarded restore, opt-in local metrics and audit logging, and live access revocation.
 - [x] Register versioned module contracts, explicit query and command metadata, dependency ordering and transactional migrations. [Neutral contract tests](test/module-contracts.test.mjs) run without enabling the server-specific prototypes.

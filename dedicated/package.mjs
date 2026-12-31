@@ -17,6 +17,11 @@ const built=spawnSync(compiler,['/nologo','/target:winexe','/optimize+','/out:'+
   resolve(root,'dedicated/WorkerWindow.cs')],{stdio:'inherit',windowsHide:true});
 if(built.status!==0)throw built.error??Error('Worker window helper failed to compile');
 
+const overlay = spawnSync(process.execPath, [resolve(root, 'dedicated/build-overlay.mjs'), out], {
+  stdio: 'inherit', windowsHide: true,
+});
+if (overlay.status !== 0) throw overlay.error ?? Error('Admin overlay build failed');
+
 writeFileSync(
   resolve(out, 'server.mjs'),
   readFileSync(resolve(root, 'dedicated/server.mjs'), 'utf8')

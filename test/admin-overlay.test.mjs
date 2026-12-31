@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const source = fileURLToPath(new URL('../dedicated/AdminOverlay.cs', import.meta.url));
+const build = fileURLToPath(new URL('../dedicated/build-overlay.mjs', import.meta.url));
+const compiler = resolve(process.env.SystemRoot ?? 'C:/Windows', 'Microsoft.NET/Framework64/v4.0.30319/csc.exe');
+const skip = (process.platform !== 'win32' || !existsSync(compiler)) && 'Requires Framework64 csc on Windows';
+
+test('builds a GUI executable and checks WinForms-independent logic with the bundled CLI fixture', { skip }, (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'zonem admin overlay '));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+  const runtime = join(root, 'node.exe');
+  copyFileSync(process.execPath, runtime);
+  writeFileSync(join(root, 'AdminOverlay.cfg'), 'hotkey=F11\n');
+  const cmd = (file, args) => execFileSync(file, args, { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 120000 });
+  cmd(runtime, [build, root]);
+  const binary = readFileSync(join(root, 'AdminOverlay.exe'));
+  const pe = binary.readUInt32LE(0x3c);
+  assert.equal(binary.readUInt16LE(pe + 24 + 68), 2, 'compiled as a Windows GUI executable');
+  assert.equal(readFileSync(join(root, 'AdminOverlay.cfg'), 'utf8'), 'hotkey=F11\n');
+
+  writeFileSync(join(root, 'admin.mjs'), `
+    if (process.argv.length === 3 && process.argv[2] === 'status' && !process.env.NODE_OPTIONS)
+      console.log(JSON.stringify({state:'ready', startedAt:'2026-01-01T00:00:00.000Z'}));
+    else if (process.argv.length === 4 && process.argv[2] === 'ban' && process.argv[3] === 'guest-1')
+      console.log(JSON.stringify({outcome:'completed', code:'changed'}));
+    else if (process.argv.length === 3 && process.argv[2] === 'stop')
+      console.log(JSON.stringify({outcome:'accepted', code:'stop'}));
+    else {
+      console.error('fixture-sensitive-text');
+      process.exitCode = 1;
+    }
+  `);
+  const checks = join(root, 'Checks.cs');
+  writeFileSync(checks, String.raw`
+using System;
+using System.IO;
+
+internal static class Checks
+{
+    private static void Check(bool result, string name) { if (!result) throw new Exception(name); }
+
+    private static void Main()
+    {
+        string root = Directory.GetCurrentDirectory();
+        Check(OwnerCli.Hotkey(OwnerCli.ReadSmall(Path.Combine(root, "AdminOverlay.cfg"), 2048)) == 11, "adjacent config");
+        Check(OwnerCli.Hotkey("# defaults\n") == 8 && OwnerCli.Hotkey(" HOTKEY = f24\r\n") == 24, "function keys");
+        try { OwnerCli.Hotkey("hotkey=F25"); throw new Exception("bad key accepted"); } catch (FormatException) { }
+        try { OwnerCli.Hotkey("hotkey=F8\nhotkey=F9"); throw new Exception("duplicate key accepted"); } catch (FormatException) { }
+        Check(OwnerCli.ValidId("Ab_c-123") && !OwnerCli.ValidId("--directory C:\\x") && !OwnerCli.ValidId("id\n") &&
+            !OwnerCli.ValidId(new string('x', 41)), "exact player ID grammar");
+        try { OwnerCli.Command(root, "status", "test"); throw new Exception("extra CLI argument accepted"); } catch (ArgumentException) { }
+        try { OwnerCli.Command(root, "--directory", null); throw new Exception("unknown action accepted"); } catch (ArgumentException) { }
+        var info = OwnerCli.Command(root, "ban", "guest-1");
+        Check(info.FileName == Path.Combine(root, "node.exe") && info.Arguments == "admin.mjs ban guest-1" &&
+            info.WorkingDirectory == root && !info.UseShellExecute && info.CreateNoWindow, "adjacent executable and working directory");
+
+        var input = new KeyRelease();
+        IntPtr game = new IntPtr(1), own = new IntPtr(2);
+        Check(!input.Sample(game, true) && !input.Sample(game, false), "ignore key already held on focus entry");
+        Check(!input.Sample(game, true) && !input.Sample(game, true) && input.Sample(game, false) &&
+            !input.Sample(game, false), "toggle once on release");
+        Check(!input.Sample(game, true) && !input.Sample(own, false), "do not carry a press across foreground windows");
+        Check(!input.Sample(own, true) && !input.Sample(IntPtr.Zero, false), "do not toggle after losing eligible focus");
+
+        Environment.SetEnvironmentVariable("NODE_OPTIONS", "--unrecognized-zonem-option");
+        var ready = OwnerCli.Run(root, "status", null).GetAwaiter().GetResult();
+        Check(ready.State == "ready", "real CLI fixture status and stripped Node options");
+        Check(OwnerCli.Run(root, "ban", "guest-1").GetAwaiter().GetResult().Message == "Player ban saved.", "fixed ban invocation");
+        Check(OwnerCli.Run(root, "stop", null).GetAwaiter().GetResult().State == "stopping", "accepted stop is pending");
+        var refused = OwnerCli.Run(root, "unban", "guest-1").GetAwaiter().GetResult();
+        Check(!refused.Message.Contains("fixture-sensitive-text"), "raw stderr stays private");
+        Check(OwnerCli.Parse("status", 0, "{state:", "private").State == null, "malformed JSON rejected");
+        Check(OwnerCli.Parse("stop", 0, "{\"outcome\":\"accepted\",\"code\":\"restart\"}", "").State == null,
+            "receipt must match the operation");
+
+        const string health = "{\"format\":\"ZoneM server health\",\"version\":1,\"status\":\"running\",\"online\":2,\"maxPlayers\":20,\"updatedAt\":\"2026-01-01T00:00:06Z\"}";
+        var update = DateTimeOffset.Parse("2026-01-01T00:00:10Z");
+        Check(OwnerCli.Population(health, ready.StartedAt, update) == "2 / 20", "fresh aggregate health");
+        Check(OwnerCli.Population(health, ready.StartedAt, update.AddMinutes(1)) == null, "ignore stale health");
+        Console.WriteLine("PASS headless overlay checks");
+    }
+}
+`);
+  const check = join(root, 'Checks.exe');
+  cmd(compiler, ['/nologo', '/warnaserror', '/target:exe', '/main:Checks', '/out:' + check,
+    '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Web.Extensions.dll', source, checks]);
+  assert.match(cmd(check, []), /PASS headless overlay checks/);
+});

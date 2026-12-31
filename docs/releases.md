@@ -1,5 +1,9 @@
 # ZoneM Windows playtests
 
+## [0.6.2 NPC movement and host controls](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.6.2-playtest.1)
+
+Close Anomaly on each PC, then use **Refresh → Update**. Existing 0.6.1 servers can stay online. See the [movement measurements](npc-cadence.md) and [host dashboard](admin-overlay.md). The game, mods and invites stay under the launcher folder. The identity defaults to `%LOCALAPPDATA%\ZoneM`. The .NET launcher and update staging also use Windows temporary storage.
+
 ## [0.6.1 Windows startup fix](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.6.1-playtest.1)
 
 With Anomaly closed, choose **Refresh → Update**. Both 0.6 builds use the same protocol. The launcher fixes a cold-start DX11 shader compile failure using a verified local game archive. It keeps existing overrides and removes the temporary shader on exit if unchanged. Newly assigned NPC identities now distinguish workers starting in the same second.

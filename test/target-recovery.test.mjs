@@ -40,6 +40,8 @@ const nativeBindings = String.raw`
     function getFS() return {update_path=function(_,_,name) return name end} end
     io.open = function(name, mode)
         if mode=='rb' then
+            -- This fixture has no extracted level graph. Exercise the fallback vertex.
+            if name=='zonem/level-graph.bin' then return nil end
             local content=readMailbox(name)
             if content=='' then return end
             return {read=function(_,limit) return content:sub(1,limit) end,close=function() return true end}

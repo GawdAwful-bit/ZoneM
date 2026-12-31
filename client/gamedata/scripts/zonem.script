@@ -924,10 +924,50 @@ native_clear=function()
     if zonem_render and zonem_render.accept_population then zonem_render.accept_population({},time_global()) end
     drops_clear()
 end
-local sound
-local function native_sound(p)
-    if not sound then sound=sound_object([[weapons\pm\pm_shoot1]]) end
-    sound:play_at_pos(db.actor,vector():set(p.x,p.y+1.4,p.z),0,sound_object.s3d)
+-- Stock 1.5.3 snd_shoot near layers for the remote held-weapon allowlist.
+local shot_sound_files = {
+    wpn_pm=[[pm\pm_shoot1]], wpn_pm_actor=[[pm\pm_shoot1]], wpn_pb=[[pm\pm_shoot1]],
+    wpn_fort=[[fort\fort_shoot]], wpn_beretta=[[beretta\beretta_shoot]], wpn_colt1911=[[colt\colt_shoot]],
+    wpn_ak74=[[ak74\ak74_shoot]], wpn_fal=[[sig550\sig550_shoot]], wpn_g3=[[g3\g3_shoot]],
+    wpn_g3sg1=[[g3\g3_shoot]], wpn_scar=[[scar\scar_shoot]], wpn_svd=[[svd\svd_shoot]],
+    wpn_saiga12s=[[saiga\saiga_shoot]], wpn_bm16=[[bm16\bm16_shoot]], wpn_toz34=[[toz34\toz34_shoot]],
+    wpn_ak74u=[[aks74u\aks74u_shoot]], wpn_bizon=[[bizon\bizon_shoot]], wpn_mp5=[[mp5\mp5_shoot]],
+    wpn_mp7=[[mp7\mp7_fire]], wpn_p90=[[p90\p90_shoot]], wpn_ump45=[[ump45\ump45_shoot]],
+    wpn_vityaz=[[vityaz\vityaz_shoot]], wpn_mp153=[[mp153\mp153_shoot]], wpn_spas12=[[spas12\spas12_shoot]],
+    wpn_remington870=[[remington870\remington870_shot]], wpn_protecta=[[protecta\protecta_shoot]],
+}
+local shot_sounds = {}
+
+local function shot_sound_positions()
+    local positions = {}
+    for _,p in ipairs(peers) do positions[p.id]=p end
+    for id in pairs(sound_seen) do
+        if not positions[id] then sound_seen[id]=nil end
+    end
+    return positions
+end
+
+local function native_sound(p, section, serial)
+    if not p or type(serial)~='number' or serial < 0 or serial > 9007199254740991 or serial%1 ~= 0 then return end
+    local previous = sound_seen[p.id]
+    if previous and serial < previous.serial then return end
+    sound_seen[p.id] = {serial=serial, section=section}
+    -- The scene carries a counter and the currently held weapon, so a swap
+    -- with a counter jump has no reliable sound attribution.
+    if not previous or serial == previous.serial or section ~= previous.section then return end
+    local file = shot_sound_files[section]
+    if not file then return end
+    local sound = shot_sounds[file]
+    if sound == nil then
+        shot_sounds[file] = false
+        local path = [[weapons\]] .. file
+        if not getFS():exist('$game_sounds$',path .. '.ogg') then return end
+        sound = sound_object(path)
+        shot_sounds[file] = sound or false
+    end
+    if sound then
+        sound:play_no_feedback(nil,sound_object.s3d,0,vector():set(p.x,p.y+1.4,p.z),1,1)
+    end
 end
 local function before_death(_,flags)
     if not scene_key or not refreshed or time_global()-refreshed>1800 or not supported_level(level.name()) then return end
@@ -1672,12 +1712,14 @@ local function load_starting_stock(data)
     return ok
 end
 
+-- Poll more often than the 250 ms worker tick so phase drift cannot skip a full step.
+local scene_interval = 165
 local function native_step(lvl,now)
     if not supported_level(lvl) or not refreshed or read_file('link.txt',32)~='online' then
         if scene_key then native_clear() end
         return
     end
-    if scene_last and now>=scene_last and now-scene_last<250 then return end
+    if scene_last and now>=scene_last and now-scene_last<scene_interval then return end
     scene_last=now
     local data=read_file('scene.txt',65536)
     if not data or data:sub(-4)~='END\n' then return end
@@ -1712,6 +1754,7 @@ local function native_step(lvl,now)
     local rows,drops,receipts={},{},{}
     local treatment
     local body,items,outcome=nil,{},nil
+    local sound_poses=shot_sound_positions()
     for line in data:gmatch('[^\n]+') do
         local t={}
         for v in line:gmatch('%S+') do t[#t+1]=v end
@@ -1735,13 +1778,7 @@ local function native_step(lvl,now)
                 zonem_render.equip(t[2],t[5]~='-' and t[5] or nil,number(t[4]),t[6]=='1',now,t[7]=='1')
             end
             zonem_render.wounded(t[2],number(t[3])==0,now)
-            local value=number(t[4])
-            if t[5]=='wpn_pm' and value and sound_seen[t[2]] and value>sound_seen[t[2]] then
-                for _,p in ipairs(peers) do
-                    if p.id==t[2] then pcall(native_sound,p) end
-                end
-            end
-            sound_seen[t[2]]=value
+            pcall(native_sound,sound_poses[t[2]],t[5],number(t[4]))
         end
     end
     if treatment then aid.spend(treatment) end
@@ -1930,7 +1967,13 @@ local function update()
         if not ok then render_error = tostring(err) end
     end
     if rendering then crowd_sample(now) end
-    if last_tick and now >= last_tick and now - last_tick < 100 then return end
+    if last_tick and now >= last_tick and now - last_tick < 100 then
+        -- Read scene replies independently of the 100 ms actor report.
+        if rendering and scene_last and now-scene_last>=scene_interval and db and db.actor then
+            native_update(level.name(),now)
+        end
+        return
+    end
     last_tick = now
     if not db or not db.actor then return end
     local pos = db.actor:position()

@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { crowdHealth, readCrowdFrame, runCrowd } from '../harness/crowd.mjs';
+import { measureWalk, parseCrowdArgs, crowdHealth, readCrowdFrame, runCrowd } from '../harness/crowd.mjs';
 import { cordonSpawn } from '../src/world.mjs';
 
 const token = 'a'.repeat(32);
@@ -83,4 +83,15 @@ test('a missed frame budget records failure and still cleans up', { timeout: 120
   assert.equal(report.departureVerified, true);
   assert.equal(existsSync(join(instance.game, 'appdata', 'zonem')), false);
   assert.equal(existsSync(join(instance.game, '.zonem-crowd.lock')), false);
+});
+
+test('NPC walk ignores warmup, records long stalls and requires a moving target', () => {
+  const args = ['--game', '.', '--output', 'trace.json', '--disposable', '--npc-walk'];
+  assert.equal(parseCrowdArgs(args).npcWalk, true);
+  assert.throws(() => parseCrowdArgs([...args, '--seconds', '31']), /short NPC walk/);
+  const frames = Array.from({ length: 301 }, (_, i) => [i * 10, i / 100, Math.floor(i / 25) / 4]);
+  assert.equal(measureWalk(frames).pausedFrames, 0);
+  for (let i = 151; i <= 165; i++) frames[i][1] = 1.5;
+  assert.deepEqual(measureWalk(frames), { movingFrames: 169, pausedFrames: 15, worstStallMs: 150 });
+  assert.throws(() => measureWalk(frames.map(([time, x]) => [time, x, 0])), /movement/);
 });

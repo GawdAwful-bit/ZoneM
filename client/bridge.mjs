@@ -409,7 +409,14 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
       lastPing = now;
     }
     const next = parseActor(readFileSync(join(directory, 'actor.txt'), 'utf8'));
-    if (!next || (next.seq === actor?.seq && next.level === actor?.level)) return;
+    if (!next) return;
+    if (next.seq === actor?.seq && next.level === actor?.level) {
+      // NPC samples and actor motion have independent clocks. Keep native
+      // sequence deduplication and never publish across a pending transition.
+      if (session && ready && !loading && !pendingTravel && !correction &&
+          next.level === serverLevel && now-lastUpdate < 500) nativePoll();
+      return;
+    }
     if (next.level === 'fake_start') {
       if (session && !travelEnabled) disconnect();
       return;

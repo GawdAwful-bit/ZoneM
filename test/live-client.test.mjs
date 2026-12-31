@@ -87,3 +87,66 @@ ally_hp.chosen=1
 aid.hint(700)
 assert(not hint)
 `));
+
+test('confirmed remote shots play verified weapon samples at each visible peer without replay',()=>check(
+'local shot_sound_files =', 'local function before_death(', String.raw`
+local alpha={id='alpha',x=3,y=2,z=1}
+local bravo={id='bravo',x=8,y=4,z=6}
+local peers={alpha,bravo}
+local sound_seen={}
+local played,loaded,checked={},{},{}
+local missing
+local function vector()return {set=function(_,x,y,z)return {x,y,z} end} end
+function getFS()return {exist=function(_,root,path)
+  assert(root=='$game_sounds$')
+  checked[path]=(checked[path] or 0)+1
+  return path~=missing
+end} end
+sound_object=setmetatable({s3d=0},{__call=function(_,path)
+  loaded[path]=(loaded[path] or 0)+1
+  return {play_no_feedback=function(_,actor,mode,delay,pos,volume,frequency)
+    assert(actor==nil and mode==0 and delay==0 and volume==1 and frequency==1)
+    played[#played+1]={path,pos}
+  end}
+end})
+`,String.raw`
+local pm=[[weapons\pm\pm_shoot1]]
+local mp5=[[weapons\mp5\mp5_shoot]]
+local p90=[[weapons\p90\p90_shoot]]
+local positions=shot_sound_positions()
+native_sound(positions.alpha,'wpn_pm',10)
+native_sound(positions.bravo,'wpn_pb',2)
+assert(#played==0 and not next(loaded))
+native_sound(positions.alpha,'wpn_pm',11)
+native_sound(positions.bravo,'wpn_pb',3)
+native_sound(positions.alpha,'wpn_pm',11)
+native_sound(positions.alpha,'wpn_pm',10)
+native_sound(positions.alpha,'wpn_pm',11)
+assert(#played==2 and loaded[pm]==1 and played[1][1]==pm and played[2][1]==pm)
+assert(played[1][2][1]==3 and played[1][2][2]==3.4 and played[1][2][3]==1)
+assert(played[2][2][1]==8 and played[2][2][2]==5.4 and played[2][2][3]==6)
+native_sound(positions.alpha,'wpn_mp5',12) -- The swap and the shot are in the same snapshot.
+native_sound(positions.alpha,'wpn_mp5',15) -- One pulse for a coalesced counter advance.
+native_sound(positions.alpha,'wpn_mp5',15)
+assert(#played==3 and played[3][1]==mp5 and loaded[mp5]==1)
+native_sound(positions.alpha,'../../bad',15)
+native_sound(positions.alpha,'../../bad',16)
+native_sound(positions.alpha,'wpn_mp5',16)
+native_sound(positions.alpha,'wpn_mp5',16.1)
+assert(#played==3 and not checked['weapons\\../../bad.ogg'])
+
+missing=p90..'.ogg'
+native_sound(positions.bravo,'wpn_p90',3)
+native_sound(positions.bravo,'wpn_p90',4)
+native_sound(positions.bravo,'wpn_p90',5)
+assert(#played==3 and not loaded[p90] and checked[missing]==1)
+peers={bravo}
+positions=shot_sound_positions()
+assert(not sound_seen.alpha)
+native_sound(positions.alpha,'wpn_mp5',17)
+peers={alpha,bravo}
+positions=shot_sound_positions()
+native_sound(positions.alpha,'wpn_mp5',0)
+native_sound(positions.alpha,'wpn_mp5',1)
+assert(#played==4 and played[4][1]==mp5 and loaded[mp5]==1)
+`));

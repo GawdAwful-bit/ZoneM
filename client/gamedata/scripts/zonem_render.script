@@ -641,8 +641,19 @@ function accept(peers, now)
 end
 
 local population, validated_models = {}, {}
-local population_ms = 200
-local population_idle_ms = 350
+-- The server can change position less often than it sends scene replies.
+-- Estimate spacing from distinct poses, never from a repeated mailbox read.
+local function motion_window(t, dt)
+    if dt <= 0 then return t.window or 200 end
+    local spacing = math.max(100, math.min(420, dt))
+    local period = t.period
+    if period and dt < 800 then
+        -- A single late packet must not double the next segment's latency.
+        spacing = period + 0.30 * (math.min(spacing,period*1.5)-period)
+    end
+    t.period = spacing
+    return math.max(200, math.min(450, spacing * 1.2))
+end
 local mutant_cycles = {idle="stand_idle_0", walk="stand_walk_fwd_0", run="stand_run_0"}
 -- The stock dog, flesh and pseudodog OMFs share these cycles; the
 -- mutant_boar OMF names its run differently. Unmapped species keep their
@@ -824,6 +835,15 @@ local function population_held(body, t, p)
     sync_held(t, body, held)
 end
 
+-- Keep a small part of the confirmed displacement for short jitter bursts.
+-- Never project a moving creature beyond the last host pose.
+local function motion_fraction(t, now)
+    if not t.start or now < t.start then return 1 end
+    local elapsed, window = now-t.start, t.window
+    if window <= 200 or elapsed <= window*0.9 then return math.min(1,elapsed/window) end
+    return math.min(1, 0.9 + 0.1*(elapsed-window*0.9)/(window*0.1+100))
+end
+
 local function place_population(object, t, p)
     local human = t.kind == "s"
     local prone = t.dead and not t.dying
@@ -838,7 +858,7 @@ local function create_population(p, path, asset, now)
     if not prepare_visual(path) then return end
     local object, visual_only = create_root(population_key(p.id))
     if not object then return end
-    local t = {target=p, at=now, asset=asset, path=path, kind=p.kind, dead=p.hp<=0,
+    local t = {target=p, at=now, motion_sample=now, asset=asset, path=path, kind=p.kind, dead=p.hp<=0,
         attack=attack_serial(p.attack), impact=attack_serial(p.impact) or 0}
     place_population(object, t, p)
     local body = object:add_attachment("body", path)
@@ -868,6 +888,7 @@ local function update_population(object, t, p, now)
     if transition or dt < 0 or horizontal + dy*dy > snap_distance_squared then
         t.recover,t.resume,t.dying,t.fall=nil,nil,nil,nil
         t.start, t.moved_at, t.gait, t.clip = nil, nil, nil, nil
+        t.motion_sample,t.period,t.window,t.turn = now,nil,nil,nil
         if transition and dead and dt>=0 and horizontal+dy*dy<=snap_distance_squared then
             local clip=t.kind=='s' and 'norm_death_0' or 'death_init'
             local ok,duration=pcall(function() return body:play_motion(clip,false,1) end)
@@ -897,10 +918,18 @@ local function update_population(object, t, p, now)
         if t.kind == "m" then flinch(object,t,p,now,true)
         elseif play_weapon_motion(body, t, serial, now, false, "shot") then t.motion_end = nil end
     end
-    if horizontal > 0 or dy ~= 0 or p.yaw ~= previous.yaw then
-        t.from, t.start = t.current, now
-        if horizontal > 0.0004 and dt > 0 then
-            local speed = math.sqrt(horizontal)*1000 / math.max(100, dt)
+    if p.yaw ~= previous.yaw then
+        t.turn = {at=now, yaw=t.current.yaw,
+            arc=(p.yaw-t.current.yaw+math.pi) % (2*math.pi) - math.pi}
+    end
+    if horizontal > 0 or dy ~= 0 then
+        local elapsed = now - t.motion_sample
+        t.from, t.start, t.motion_sample = t.current, now, now
+        t.window = motion_window(t,elapsed)
+        -- A long stationary spell should not suppress the first walking cycle.
+        if elapsed >= 800 then elapsed = math.max(200,dt) end
+        if horizontal > 0.0004 and elapsed > 0 then
+            local speed = math.sqrt(horizontal)*1000 / math.max(100, elapsed)
             if speed >= 0.35 then
                 t.moved_at = now
                 gait = speed >= (gait=="run" and 2.0 or 2.6) and "run" or "walk"
@@ -962,11 +991,11 @@ local function frame_population(now)
                 local y=head_height(body)
                 if y then r.peak=math.max(r.peak,math.abs(y-r.base));r.samples=r.samples+1 end
             end
-        elseif not t.dead and (t.start or t.moved_at or t.motion_end or t.recover or (t.held and not t.held.disabled)) then
+        elseif not t.dead and (t.start or t.turn or t.moved_at or t.motion_end or t.recover or (t.held and not t.held.disabled)) then
             local object = level.get_attachment(population_key(id))
             if object then
                 local body = object:get_attachment("body")
-                if t.moved_at and (now < t.moved_at or now-t.moved_at >= population_idle_ms) then
+                if t.moved_at and (now < t.moved_at or now-t.moved_at >= math.max(350, (t.window or 200)+100)) then
                     t.moved_at = nil
                     population_motion(object, t, "idle", now)
                 end
@@ -985,16 +1014,20 @@ local function frame_population(now)
                 elseif t.motion_end and now >= t.motion_end then
                     population_motion(object, t, t.gait, now)
                 end
-                if t.start then
-                    local a, b = t.from, t.target
-                    local f = now < t.start and 1 or math.min(1,(now-t.start)/population_ms)
-                    local yaw = (b.yaw-a.yaw+math.pi) % (2*math.pi) - math.pi
-                    if f == 1 then
-                        t.start = nil
+                if t.start or t.turn then
+                    local a, b = t.from or t.current, t.target
+                    local f = motion_fraction(t,now)
+                    local yaw = b.yaw
+                    if t.turn then
+                        local r = now<t.turn.at and 1 or math.min(1,(now-t.turn.at)/200)
+                        if r==1 then t.turn=nil else yaw=t.turn.yaw+t.turn.arc*r end
+                    end
+                    if f==1 then t.start,t.from=nil,nil end
+                    if f==1 and not t.turn then
                         place_population(object, t, b)
                     else
                         place_population(object, t, {
-                            x=a.x+(b.x-a.x)*f, y=a.y+(b.y-a.y)*f, z=a.z+(b.z-a.z)*f, yaw=a.yaw+yaw*f
+                            x=a.x+(b.x-a.x)*f, y=a.y+(b.y-a.y)*f, z=a.z+(b.z-a.z)*f, yaw=yaw
                         })
                     end
                 end

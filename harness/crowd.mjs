@@ -91,7 +91,43 @@ function inside(parent, path) {
   return sub === '' || (sub !== '..' && !sub.startsWith('..' + sep) && !isAbsolute(sub));
 }
 
-function disposableGame(root) {
+
+function walkSimulation() {
+  let first;
+  return {
+    collect: () => [],
+    leave() {},
+    view(_pose, now) {
+      first ??= now;
+      const distance = Math.floor((now - first) / 250) * 0.25;
+      return [{ id: 'cadence_probe', section: 'sim_default_bandit_0', model: 'actors/stalker_bandit/stalker_bandit1a',
+        target: '-', kind: 's', x: -230 + distance, y: -19.94, z: -164, yaw: 0, hp: 1 }];
+    },
+  };
+}
+
+export function measureWalk(frames) {
+  if (frames.length < 60) throw Error('Insufficient NPC walk frames');
+  let movingFrames = 0, pausedFrames = 0, stall = 0, worstStallMs = 0;
+  for (const [i, row] of frames.entries()) {
+    if (row.length !== 3 || !row.every(Number.isFinite)) throw Error('Malformed NPC walk sample');
+    const [time, x] = row;
+    if (!i) continue;
+    const [lastTime, lastX] = frames[i - 1];
+    if (time < lastTime) throw Error('NPC walk clock moved backwards');
+    if (lastTime <= frames[0][0] + 1300 || time === lastTime) continue;
+    movingFrames++;
+    if (Math.abs(x - lastX) < 0.001) {
+      pausedFrames++;
+      stall += time - lastTime;
+      worstStallMs = Math.max(worstStallMs, stall);
+    } else stall = 0;
+  }
+  if (!movingFrames || frames.at(-1)[2] - frames[0][2] < 2) throw Error('Missing NPC walk movement');
+  return { movingFrames, pausedFrames, worstStallMs };
+}
+
+function disposableGame(root, _dir, npcWalk) {
   if (process.platform !== 'win32') throw Error('Monolith crowd runs require Windows');
   const exe = join(root, 'bin', 'AnomalyDX11.exe');
   for (const path of [exe, join(root, 'fsgame.ltx'), join(root, 'gamedata', 'scripts', 'zonem.script'),
@@ -115,10 +151,17 @@ function disposableGame(root) {
   }
   const originalLayout = existsSync(layout) ? readFileSync(layout) : undefined;
   const originalVideo = existsSync(video) ? readFileSync(video) : undefined;
-  let boot;
+  let boot, instrumented;
+  const renderer = join(root, 'gamedata', 'scripts', 'zonem_render.script');
+  const original = npcWalk && readFileSync(renderer);
   function restore() {
     const errors = [];
     for (const cleanup of [() => boot?.restore(),
+      () => {
+        if (!instrumented) return;
+        if (!readFileSync(renderer).equals(instrumented)) throw Error('Renderer changed during NPC probe');
+        writeFileSync(renderer, original);
+      },
       () => originalLayout ? writeFileSync(layout, originalLayout) : rmSync(layout, { force: true }),
       () => originalVideo ? writeFileSync(video, originalVideo) : rmSync(video, { force: true }),
     ]) {
@@ -127,6 +170,12 @@ function disposableGame(root) {
     if (errors.length) throw new AggregateError(errors, 'Could not restore launcher test settings');
   }
   try {
+    if (npcWalk) {
+      if (lstatSync(renderer).nlink !== 1) throw Error('Use an unshared copy of the renderer');
+      const probe = readFileSync(new URL('./npc-walk.script', import.meta.url));
+      instrumented = Buffer.concat([original, Buffer.from('\n'), probe]);
+      writeFileSync(renderer, instrumented);
+    }
     boot = prepareGame(root);
     const child = spawn(exe, boot.args, { cwd: root, stdio: 'ignore', windowsHide: true });
     let closed = false;
@@ -342,11 +391,11 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
     writeFileSync(join(dir, 'test.flag'), '', { flag: 'wx' });
     writeFileSync(join(dir, 'replica.txt'), 'client', { flag: 'wx' });
 
-    server = await startServer({ host, port: 0, accounts, maxPlayers: cohort.length + 1, dbPath: ':memory:',
+    server = await startServer({ ...(options.npcWalk && { simulation: walkSimulation() }), host, port: 0, accounts, maxPlayers: cohort.length + 1, dbPath: ':memory:',
       playtest: true, persistCharacters: false, maxVisible: cap });
     bridge = startBridge(dir, { host, port: server.port, id: viewerId, token: accounts[viewerId],
       build: PLAYTEST, run: token }, { onEvent: event, onError: fail });
-    game = await launchGame(root, dir);
+    game = await launchGame(root, dir, options.npcWalk);
     game.exited.then(({ code, signal, error }) => {
       if (!expectExit) fail(error ?? Error(`Disposable game exited during ${phase} (${code ?? signal})`));
     });
@@ -386,6 +435,14 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
     try { bridge?.stop(); } catch (error) { fail(error); }
     if (server) {
       report.server = server.stats();
+      if (options.npcWalk && disposed) {
+        try {
+          const file = join(dir, 'cadence.txt');
+          if (!lstatSync(file).isFile() || !inside(dir, realpathSync(file))) throw Error('Unexpected NPC trace path');
+          report.cadence = readFileSync(file, 'utf8').trim().split('\n').map(line => line.split(' ').map(Number));
+          report.npcWalk = measureWalk(report.cadence);
+        } catch (error) { fail(error); }
+      }
       try { await server.close(); } catch (error) { fail(error); }
     }
     if ((!game || disposed) && mailboxOwned) {
@@ -407,11 +464,11 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
   return report;
 }
 
-function parseCrowdArgs(args) {
+export function parseCrowdArgs(args) {
   const settings = { peers: [24, 1, maxPeers], seconds: [15, 0.5, 900], 'baseline-seconds': [3, 0.5, 120],
     'startup-ms': [120000, 500, 300000], 'min-samples': [30, 1, 5000], 'p95-ms': [undefined, 1, 60000] };
   const { values } = parseArgs({ args, options: { game: { type: 'string' }, output: { type: 'string' },
-    disposable: { type: 'boolean' }, ...Object.fromEntries(Object.keys(settings).map((key) => [key, { type: 'string' }])) } });
+    disposable: { type: 'boolean' }, 'npc-walk': { type: 'boolean' }, ...Object.fromEntries(Object.keys(settings).map((key) => [key, { type: 'string' }])) } });
   if (!values.game || !values.output || !values.disposable)
     throw Error('Supply --game, --disposable, and a new --output report');
   const options = { game: resolve(values.game), output: resolve(values.output) };
@@ -422,6 +479,10 @@ function parseCrowdArgs(args) {
       throw Error(`--${key} must be within ${min}–${max}`);
     options[key.replace(/-(\w)/g, (_, letter) => letter.toUpperCase())] = value;
   }
+  if (values['npc-walk']) {
+    if (options.seconds + options.baselineSeconds > 30) throw Error('Use a short NPC walk of at most 30 seconds');
+    options.npcWalk = true;
+  }
   return options;
 }
 
@@ -429,7 +490,7 @@ if (import.meta.main) {
   const args = process.argv.slice(2);
   if (args.includes('--help')) {
     console.log('Usage: node harness/crowd.mjs --game DIR --disposable --output REPORT [--peers N] [--seconds N] ' +
-      '[--baseline-seconds N] [--startup-ms N] [--min-samples N] [--p95-ms N]');
+      '[--npc-walk] [--baseline-seconds N] [--startup-ms N] [--min-samples N] [--p95-ms N]');
   } else {
     const control = new AbortController();
     const interrupt = () => control.abort(Error('Crowd run interrupted'));
