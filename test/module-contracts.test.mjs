@@ -52,6 +52,40 @@ function versions(db) {
     .all().map(({ module_name, version }) => [module_name, version]);
 }
 
+test('settings validate before migrations and observers isolate failed writes', (t) => {
+  const db = database(t);
+  const errors = [];
+  const seen = [];
+  const registry = createModuleRegistry([
+    fixture({
+      configVersion: 2,
+      validateConfig: ({ values }) => values?.[0] === 'expected',
+      onEvent({ config, run }) {
+        seen.push(config.values[0], Object.isFrozen(config.values));
+        run("INSERT INTO fixture_values VALUES ('partial')");
+        throw Error('private diagnostic');
+      },
+    }),
+    dependent({ onEvent({ run }) { run("INSERT INTO dependent_values VALUES ('ok')"); } }),
+  ]);
+  const enabled = ['fixture', 'dependent'];
+  const values = ['expected'];
+  const settings = { fixture: { version: 2, values: { values } } };
+  for (const invalid of [{}, { fixture: { version: 1, values: { values } } },
+    { fixture: { version: 2, values: {} } }, { ...settings, missing: {} }]) {
+    assert.throws(() => registry.createModules(db, enabled, invalid));
+    assert.deepEqual(tables(db), []);
+  }
+  const modules = registry.createModules(db, enabled, settings);
+  values[0] = 'changed';
+  modules.notify('server.start', {}, (name) => errors.push(name));
+  assert.deepEqual(errors, ['fixture']);
+  assert.deepEqual(seen, ['expected', true]);
+  assert.deepEqual(db.prepare('SELECT * FROM fixture_values').all(), []);
+  assert.equal(db.prepare('SELECT value FROM dependent_values').get().value, 'ok');
+  assert.throws(() => createModuleRegistry([fixture({ onEvent: async () => {} })]), /synchronous/);
+});
+
 test('manifest describes declared contracts and modules are disabled by default', (t) => {
   const db = database(t);
   const modules = createModules(db);

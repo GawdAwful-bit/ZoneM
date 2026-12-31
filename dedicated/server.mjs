@@ -16,6 +16,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PLAYTEST } from '../src/world.mjs';
 import { startServer } from '../src/server.mjs';
+import { createServerRegistry } from '../modules/index.mjs';
 import officialDirectory from '../master/official.json' with { type: 'json' };
 
 const defaultDescriptor = 'ZoneM-directory.json';
@@ -33,6 +34,7 @@ const healthCounters = [
   'bytes',
   'maxTickMs',
   'overruns',
+  'moduleErrors',
 ];
 
 function writeHealth(path, report) {
@@ -169,8 +171,12 @@ export function loadConfig(directory) {
   };
 }
 
-export async function run(directory) {
+export async function run(directory, { extensions = [], moduleSettings } = {}) {
   const config = loadConfig(directory);
+  const moduleRegistry = createServerRegistry(extensions);
+  config.enabled.push(...extensions.map(({ name }) => name));
+  if (config.enabled.length > 32 || config.enabled.join(', ').length > 512)
+    throw Error('Too many modules for the server listing');
   const banned = (config.bannedFile ? await readBans(config.bannedFile) : null) ?? new Set();
   if (!existsSync(config.accounts)) {
     if (!['127.0.0.1', '::1'].includes(config.host))
@@ -231,7 +237,7 @@ export async function run(directory) {
   };
   let saveErrors = 0;
   const onAudit = ({ type, id }) => {
-    if (!['join', 'leave', 'ban', 'save-error'].includes(type)) return;
+    if (!['join', 'leave', 'ban', 'save-error', 'module-error'].includes(type)) return;
     if (type === 'save-error') saveErrors++;
     const player = typeof id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(id) ? ` id=${id}` : '';
     try {
@@ -260,6 +266,8 @@ export async function run(directory) {
     banned,
     onAudit: config.operatorReports ? onAudit : undefined,
     enabled: config.enabled,
+    moduleRegistry,
+    moduleSettings,
     dbPath: config.database,
     accounts,
     transport,

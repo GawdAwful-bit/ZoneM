@@ -1,6 +1,36 @@
-# Optional gameplay modules
+# Server modules
 
-`createModules(db, enabled = [])` in `modules/index.mjs` accepts a Node 24 `DatabaseSync` connection and an array containing any of `housing`, `businesses`, and `missions`. The default empty array disables all module actions and skips module schema initialization. Startup returns `{ execute, isQuery, manifest }`. Calls are synchronous.
+## Separate server extensions on main
+
+The extension entry point below is available in source builds after the 0.4.0 playtest. Start with the [visit counter](../examples/visits.mjs). It records validated joins and demonstrates how to add a column to an existing world. Only run trusted, reviewed code. Extensions execute in the server process with the same filesystem and database access as the server.
+
+For a development server, save the following as `local-server.mjs` beside the packaged `server.mjs` and copy `visits.mjs` into the same directory. Run `.\node.exe .\local-server.mjs` instead of the default startup script. Use a disposable server folder first.
+
+```js
+import { run } from './server.mjs';
+import { visits } from './visits.mjs';
+
+await run(import.meta.dirname, {
+  extensions: [visits()],
+  moduleSettings: { visits: { version: 1, values: { countJoins: true } } },
+});
+```
+
+Each supplied extension is enabled explicitly. The built-in selection still comes from `enabledModules` in `server.cfg`. Module names must be unique across both groups. The default startup script loads only built-ins. Keep external code, settings and your entry point with your private backups when upgrading. The wire manifest lists enabled module names and schema versions. Settings remain on the host.
+
+Declare a positive `configVersion` with `validateConfig(values)` to require settings. Supply JSON values in the matching version envelope above. The validator must return `true` before any module migration runs. The factory and event observer receive an immutable copy in `context.config`. Omit both configuration fields for modules without options.
+
+### Lifecycle events, version 1
+
+An optional synchronous `onEvent(context, event)` observes `server.start`, `player.join`, `player.leave` and `server.stop`. Events carry `version`, `type`, and the persistent `worldId` when available. Player events also carry the authenticated `playerId` and optional `characterId`. Status checks, failed joins and credential checks do not count as joins. Reconnects create new join events. Graceful shutdown sends leave events before stop. A crash can skip both.
+
+Observers run in dependency order, each inside a separate SQLite transaction. A thrown error rolls back that observer's database changes, increments `moduleErrors` and leaves the session and other observers running. Opt into operator reports for local diagnostics. Keep callbacks short and synchronous. Lifecycle events are best-effort notifications. Use transactional commands with request IDs for purchases and transfers.
+
+Run `node --test test/module-contracts.test.mjs test/dedicated.test.mjs` to check settings validation, observer failures, admission and the example's upgrade from schema 1 to 2 through real TCP sessions.
+
+## Built-in prototypes
+
+`createModules(db, enabled = [])` in `modules/index.mjs` accepts a Node 24 `DatabaseSync` connection and an array containing any of `housing`, `businesses`, and `missions`. The default empty array disables all module actions and skips module schema initialization. Startup returns `{ execute, isQuery, manifest, notify }`. Calls are synchronous.
 
 The server authenticates the player ID before calling `execute(playerId, action, args = {})`. Use `isQuery(action)` to identify enabled read-only actions. It returns false for commands, unknown actions and actions in disabled modules. Queries can run without a write transaction and do not need idempotency receipts. Commands and their receipts belong in the same caller-owned SQLite transaction. Serialize writes on the connection, commit on success and roll back on any exception. Return expected module errors using their short `error.code` and keep unexpected SQLite errors in server logs.
 

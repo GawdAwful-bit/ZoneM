@@ -15,6 +15,7 @@ writeFileSync(
   resolve(out, 'server.mjs'),
   readFileSync(resolve(root, 'dedicated/server.mjs'), 'utf8')
     .replaceAll("'../src/", "'./src/")
+    .replaceAll("'../modules/", "'./modules/")
     .replaceAll("'../master/", "'./master/"),
 );
 for (const file of [

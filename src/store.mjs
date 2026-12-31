@@ -2,7 +2,7 @@ import { openWorld } from './persistence.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { createModules } from '../modules/index.mjs';
 
-export function openStore(path, enabled, playtest = false) {
+export function openStore(path, enabled, playtest = false, registry, settings) {
   const db = new DatabaseSync(path);
   try {
     db.exec(`PRAGMA journal_mode = WAL;
@@ -10,12 +10,13 @@ export function openStore(path, enabled, playtest = false) {
         player TEXT, request TEXT, payload TEXT NOT NULL, result TEXT NOT NULL,
         PRIMARY KEY(player, request)
       )`);
-    const modules = createModules(db, enabled);
+    const modules = (registry ? registry.createModules : createModules)(db, enabled, settings);
     const lookup = db.prepare('SELECT payload, result FROM receipts WHERE player=? AND request=?');
     const save = db.prepare('INSERT INTO receipts VALUES (?,?,?,?)');
     return {
       world: playtest ? openWorld(db) : undefined,
       manifest: modules.manifest,
+      notify: modules.notify,
       close: () => db.close(),
       execute(player, { request, action, args = {} }) {
         if (

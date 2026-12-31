@@ -77,7 +77,7 @@ The [two-player Cordon playtest](docs/playtest.md) covers movement, visibility, 
 
 - [x] Migrate legacy worlds, recover committed state after a writer crash and restore populated backups. The [recovery test](test/backup.test.mjs) checks both characters, their positions, the world ID, the shared case owner and revision, entity counts and the legacy balance.
 - [ ] Provide administration, permissions, bans, audit logs, health metrics and graceful restarts. Test abusive traffic and resource limits.
-- [ ] Version lifecycle events and configuration. Check upgrades with external modules before resuming server-specific gameplay development.
+- [x] Add [versioned lifecycle events and private module settings](docs/modules.md) on main after 0.4. Verify a [separate example](examples/visits.mjs) upgrading from schema 1 to 2, stable character IDs, observer rollback and failure reports on a [dedicated server](test/dedicated.test.mjs). The signed 0.4 playtest remains unchanged.
 
 ## 6. Scale and release · active
 

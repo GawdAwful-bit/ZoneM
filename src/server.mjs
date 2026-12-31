@@ -18,6 +18,8 @@ export async function startServer({
   accounts,
   maxPlayers = 256,
   enabled = [],
+  moduleRegistry,
+  moduleSettings,
   dbPath = ':memory:',
   transport,
   playtest = false,
@@ -64,7 +66,7 @@ export async function startServer({
     if (!Number.isInteger(value) || value < min || value > max)
       throw Error('Invalid server simulation setting');
   const interval = 1000 / tickRate;
-  const store = openStore(dbPath, enabled, playtest);
+  const store = openStore(dbPath, enabled, playtest, moduleRegistry, moduleSettings);
   const world = store.world;
   const players = new Map(),
     connections = new Set();
@@ -86,6 +88,7 @@ export async function startServer({
   };
   const content = playtest ? { build: PLAYTEST, map: 'Cordon', manifest } : {};
   const metrics = {
+    moduleErrors: 0,
     tick: 0,
     peakPlayers: 0,
     moves: 0,
@@ -96,6 +99,23 @@ export async function startServer({
     maxTickMs: 0,
     overruns: 0,
   };
+
+  function notify(type, player) {
+    store.notify(type, {
+      worldId: world?.worldId,
+      playerId: player?.pose.id,
+      characterId: player?.characterId,
+    }, (name) => {
+      metrics.moduleErrors++;
+      audit('module-error', name);
+    });
+  }
+
+  function depart(player) {
+    players.delete(player.pose.id);
+    audit('leave', player.pose.id);
+    notify('player.leave', player);
+  }
 
   function announceSupply() {
     const data = encode(world.supply());
@@ -186,7 +206,14 @@ export async function startServer({
           slot = 0;
           while (occupied.has(slot)) slot++;
           const resumed = recent && recent.until > now && m.run === recent.run && typeof m.run === 'string';
-          if (persistCharacters) character = world.character(id);
+          if (persistCharacters) {
+            try {
+              character = world.character(id);
+            } catch (error) {
+              audit('save-error', id);
+              throw error;
+            }
+          }
           spawn = resumed ? recent.pose : (character?.spawn ?? cordonSpawn(slot));
         }
         player = {
@@ -204,11 +231,17 @@ export async function startServer({
         };
         if (usingProfile) player.pose.name = m.name;
         if (world) {
-          if (world.maintain(players)) announceSupply();
-          world.checkpoint([player]);
+          try {
+            if (world.maintain(players)) announceSupply();
+            world.checkpoint([player]);
+          } catch (error) {
+            audit('save-error', id);
+            throw error;
+          }
         }
         players.set(id, player);
         audit('join', id);
+        notify('player.join', player);
         metrics.peakPlayers = Math.max(metrics.peakPlayers, players.size);
         send({
           type: 'welcome',
@@ -275,8 +308,7 @@ export async function startServer({
             until: performance.now() + 120000,
           });
         }
-        players.delete(player.pose.id);
-        audit('leave', player.pose.id);
+        depart(player);
       }
     });
     socket.on('error', () => socket.destroy());
@@ -320,6 +352,7 @@ export async function startServer({
     store.close();
     throw error;
   }
+  notify('server.start');
   // Schedule against a monotonic deadline so coarse platform timers don't
   // accumulate drift. Drop missed slots instead of sending catch-up bursts.
   let target = performance.now() + interval;
@@ -378,6 +411,9 @@ export async function startServer({
           audit('save-error');
           saveError = e;
         }
+        // Some platforms emit socket close events after the listener closes.
+        for (const player of players.values()) depart(player);
+        notify('server.stop');
         server.close(() => {
           store.close();
           if (saveError) reject(saveError);

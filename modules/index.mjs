@@ -3,6 +3,7 @@ import { createModule as createBusinesses } from './businesses.mjs';
 import { createModule as createMissions } from './missions.mjs';
 
 export const MODULE_API_VERSION = 1;
+export const MODULE_EVENT_VERSION = 1;
 const MANIFEST_VERSION = 1;
 const INITIAL_BALANCE = 1000;
 const MAX_BALANCE = 1_000_000_000;
@@ -86,14 +87,30 @@ function validateDefinition(definition) {
   });
   if (typeof create !== 'function') throw new Error(`Module "${name}" has no handler factory`);
 
+  const { configVersion = 0, validateConfig, onEvent } = definition;
+  if (!Number.isSafeInteger(configVersion) || configVersion < 0 ||
+      (configVersion ? typeof validateConfig !== 'function' : validateConfig !== undefined))
+    throw Error(`Module "${name}" has invalid configuration contract`);
+  if (onEvent !== undefined && (typeof onEvent !== 'function' || onEvent.constructor.name === 'AsyncFunction'))
+    throw Error(`Module "${name}" requires a synchronous event handler`);
   const metadata = Object.freeze({
     name,
     apiVersion,
+    configVersion,
     schemaVersion,
     dependencies: Object.freeze([...dependencies]),
     actions: Object.freeze({ ...actions }),
   });
-  return { metadata, migrations: steps, create };
+  return { metadata, migrations: steps, create, validateConfig, onEvent };
+}
+
+function immutableConfig(value) {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value))
+    return value;
+  if (Array.isArray(value)) return Object.freeze(value.map(immutableConfig));
+  if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype)
+    throw Error('Expected JSON module settings');
+  return Object.freeze(Object.fromEntries(Object.entries(value).map(([key, v]) => [key, immutableConfig(v)])));
 }
 
 function dependencyOrder(registry) {
@@ -131,7 +148,7 @@ function runMigration(db, script) {
   }
 }
 
-function initialize(db, definitions, context) {
+function initialize(db, definitions) {
   if (definitions.length === 0) return new Map();
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -169,7 +186,7 @@ function initialize(db, definitions, context) {
       }
     }
     const handlers = new Map();
-    for (const { metadata, create } of definitions) {
+    for (const { metadata, create, context } of definitions) {
       const handler = create(context);
       if (typeof handler !== 'function') throw new Error(`Module "${metadata.name}" returned an invalid handler`);
       handlers.set(metadata.name, handler);
@@ -199,16 +216,20 @@ export function createModuleRegistry(definitions) {
   const ordered = dependencyOrder(registry);
   const manifest = Object.freeze({
     manifestVersion: MANIFEST_VERSION,
+    eventVersion: MODULE_EVENT_VERSION,
     apiVersion: MODULE_API_VERSION,
     coreActions: CORE_ACTIONS,
     modules: Object.freeze(Object.fromEntries([...registry].map(([name, entry]) => [name, entry.metadata]))),
   });
 
   /** Call at startup. The caller owns the transaction surrounding execute() commands. */
-  function createModules(db, enabled = []) {
+  function createModules(db, enabled = [], settings = {}) {
     if (!Array.isArray(enabled) || [...enabled].some((name) => !registry.has(name)))
       throw new Error('Invalid enabled modules');
     const active = new Set(enabled);
+    if (!settings || typeof settings !== 'object' || Object.getPrototypeOf(settings) !== Object.prototype ||
+        Object.keys(settings).some((name) => !active.has(name)))
+      throw Error('Settings require an enabled module');
     const selected = ordered.filter(({ metadata }) => active.has(metadata.name));
     const actions = new Map();
     if (selected.length) actions.set('balance', CORE_ACTIONS.balance);
@@ -236,8 +257,42 @@ export function createModuleRegistry(definitions) {
         amount, id, MAX_BALANCE - amount,
       ).changes) fail('BALANCE_LIMIT');
     };
-    const context = Object.freeze({ run, get, all, fail, identifier, integer, debit, credit });
-    const handlers = initialize(db, selected, context);
+    const instances = selected.map((entry) => {
+      const { name, configVersion } = entry.metadata;
+      let config;
+      if (configVersion) {
+        const input = Object.hasOwn(settings, name) && settings[name];
+        if (!input || input.version !== configVersion || !input.values || typeof input.values !== 'object' ||
+            Array.isArray(input.values) || Object.keys(input).some((key) => !['version', 'values'].includes(key)))
+          throw Error(`Module "${name}" requires configuration version ${configVersion}`);
+        config = immutableConfig(input.values);
+        if (entry.validateConfig(config) !== true) throw Error(`Invalid settings for module "${name}"`);
+      } else if (Object.hasOwn(settings, name)) {
+        throw Error(`Module "${name}" takes no settings`);
+      }
+      const context = Object.freeze({ run, get, all, fail, identifier, integer, debit, credit, config });
+      return { ...entry, context };
+    });
+    const handlers = initialize(db, instances);
+    const observers = instances.filter(({ onEvent }) => onEvent);
+    function notify(type, fields, report = () => {}) {
+      if (!observers.length) return;
+      const event = Object.freeze({ ...fields, type, version: MODULE_EVENT_VERSION });
+      for (const { metadata, onEvent, context } of observers) {
+        try {
+          db.exec('BEGIN IMMEDIATE');
+          const result = onEvent(context, event);
+          if (result?.then) {
+            Promise.resolve(result).catch(() => {});
+            throw Error('Asynchronous event handler');
+          }
+          db.exec('COMMIT');
+        } catch {
+          if (db.isTransaction) db.exec('ROLLBACK');
+          report(metadata.name);
+        }
+      }
+    }
 
     function isQuery(action) {
       return actions.get(action) === 'query';
@@ -269,13 +324,13 @@ export function createModuleRegistry(definitions) {
       return handler(playerId, action, args);
     }
 
-    return { execute, isQuery, manifest };
+    return { execute, isQuery, manifest, notify };
   }
 
   return { createModules, manifest };
 }
 
-export const { createModules, manifest } = createModuleRegistry([
+const builtins = [
   prototype('housing', {
     'housing.list': 'query',
     'housing.buy': 'command',
@@ -295,4 +350,11 @@ export const { createModules, manifest } = createModuleRegistry([
     'missions.confirm': 'command',
     'missions.cancel': 'command',
   }, createMissions),
-]);
+];
+
+export function createServerRegistry(extensions = []) {
+  if (!Array.isArray(extensions)) throw Error('Expected an array of trusted server modules');
+  return createModuleRegistry([...builtins, ...extensions]);
+}
+
+export const { createModules, manifest } = createServerRegistry();

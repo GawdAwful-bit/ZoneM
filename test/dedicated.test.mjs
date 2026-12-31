@@ -12,6 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { loadConfig, run } from '../dedicated/server.mjs';
 import { PLAYTEST } from '../src/world.mjs';
+import { visits } from '../examples/visits.mjs';
 
 const makeDir = (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'zonem-dedicated-'));
@@ -40,11 +41,122 @@ async function connect(t, port, id, token, type = 'join') {
       const line = await lines.next();
       assert.ok(!line.done, 'Connection closed without a response');
       const frame = JSON.parse(line.value);
-      if (['welcome', 'ready', 'error', 'pong'].includes(frame.type)) return frame;
+      if (['welcome', 'ready', 'error', 'pong', 'result'].includes(frame.type)) return frame;
     }
   }
   return { socket, closed, send, next };
 }
+
+test('external server module upgrades with the same world and private player', { timeout: 10000 }, async (t) => {
+  const dir = makeDir(t);
+  const port = await availablePort();
+  const token = 'b'.repeat(64);
+  writeFileSync(join(dir, 'server.cfg'), `port=${port}\noperatorReports=true\n`);
+  writeFileSync(join(dir, 'accounts.json'), JSON.stringify({ guest: token }));
+  const moduleSettings = { visits: { version: 1, values: { countJoins: true } } };
+  const events = [];
+  let first;
+  for (const version of [1, 2]) {
+    const module = visits(version);
+    const observer = {
+      ...module,
+      onEvent(ctx, event) {
+        events.push(event);
+        module.onEvent(ctx, event);
+      },
+    };
+    const app = await run(dir, { extensions: [observer], moduleSettings });
+    try {
+      const check = await connect(t, port, 'guest', token, 'check');
+      assert.equal((await check.next()).type, 'ready');
+      await check.closed;
+      const denied = await connect(t, port, 'guest', 'a'.repeat(64));
+      assert.equal((await denied.next()).code, 'AUTH');
+      await denied.closed;
+      const guest = await connect(t, port, 'guest', token);
+      const welcome = await guest.next();
+      assert.equal(welcome.type, 'welcome');
+      assert.deepEqual(welcome.manifest.modules, [{ name: 'visits', schema: version }]);
+      assert.ok(!JSON.stringify(welcome).includes('countJoins'));
+      first ??= welcome;
+      assert.equal(welcome.characterId, first.characterId);
+      assert.equal(welcome.worldId, first.worldId);
+      guest.send({ type: 'command', request: 'read', action: 'visits.count' });
+      assert.deepEqual((await guest.next()).data, { count: version });
+      if (version === 1) {
+        guest.socket.end();
+        await guest.closed;
+        while (app.server.stats().online) await delay(10, undefined, { signal: t.signal });
+      }
+    } finally {
+      await app.stop();
+    }
+    assert.equal(app.server.stats().moduleErrors, 0);
+  }
+  const sequence = ['server.start', 'player.join', 'player.leave', 'server.stop'];
+  assert.deepEqual(events.map((e) => e.type), [...sequence, ...sequence]);
+  for (const e of events) {
+    assert.ok(Object.isFrozen(e));
+    assert.equal(e.version, 1);
+    assert.equal(e.worldId, first.worldId);
+    assert.deepEqual(Object.keys(e).sort(), ['characterId', 'playerId', 'type', 'version', 'worldId']);
+    if (e.type.startsWith('player.')) {
+      assert.equal(e.playerId, 'guest');
+      assert.equal(e.characterId, first.characterId);
+    }
+  }
+  const db = new DatabaseSync(join(dir, 'data/world.sqlite'), { readOnly: true });
+  try {
+    assert.equal(db.prepare('SELECT last_character FROM visits').get().last_character, first.characterId);
+  } finally {
+    db.close();
+  }
+});
+
+test('failed joins and observers are isolated and counted in operator reports', { timeout: 10000 }, async (t) => {
+  const dir = makeDir(t);
+  const port = await availablePort();
+  const token = 'd'.repeat(64);
+  writeFileSync(join(dir, 'server.cfg'), `port=${port}\noperatorReports=true\n`);
+  writeFileSync(join(dir, 'accounts.json'), JSON.stringify({ guest: token }));
+  const broken = {
+    ...visits(),
+    onEvent(ctx, event) {
+      if (event.type !== 'player.join') return;
+      ctx.run("INSERT INTO visits (player,count) VALUES ('guest',1)");
+      throw Error('private module diagnostic');
+    },
+  };
+  const app = await run(dir, {
+    extensions: [broken],
+    moduleSettings: { visits: { version: 1, values: { countJoins: true } } },
+  });
+  const db = new DatabaseSync(join(dir, 'data/world.sqlite'));
+  try {
+    db.exec(`CREATE TRIGGER block_character BEFORE INSERT ON characters
+      BEGIN SELECT RAISE(ABORT, 'private database diagnostic'); END;`);
+    const denied = await connect(t, port, 'guest', token);
+    assert.equal((await denied.next()).code, 'INTERNAL');
+    await denied.closed;
+    assert.equal(app.server.stats().online, 0);
+    assert.equal(app.server.stats().moduleErrors, 0);
+    db.exec('DROP TRIGGER block_character');
+    const guest = await connect(t, port, 'guest', token);
+    assert.equal((await guest.next()).type, 'welcome');
+    assert.equal(app.server.stats().moduleErrors, 1);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM visits').get().n, 0);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM characters').get().n, 1);
+  } finally {
+    db.close();
+    await app.stop();
+  }
+  const report = JSON.parse(readFileSync(join(dir, 'health.json')));
+  assert.equal(report.saveErrors, 1);
+  assert.equal(report.moduleErrors, 1);
+  const log = readFileSync(join(dir, 'logs/server.log'), 'utf8');
+  assert.match(log, /Audit module-error id=visits/);
+  assert.doesNotMatch(log, /diagnostic/);
+});
 
 test('dedicated config validates values and resolves paths', (t) => {
   const dir = makeDir(t);
