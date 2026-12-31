@@ -74,7 +74,10 @@ export function createPopulation(level = populationLevel, { project, isCurrent }
     const resting = new Map();
     for (const row of observed.values()) {
       if (row.hp !== 0) continue;
-      const prior = current && now - current.at < staleMs && current.resting.get(row.id);
+      // A canceled or completed inter-zone transfer invalidates even an
+      // apparently identical body. Check the prior projection before publishing.
+      const last = current?.byId.get(row.id);
+      const prior = last && now - current.at < staleMs && (!isCurrent || isCurrent(last)) && current.resting.get(row.id);
       if (prior && prior.kind === row.kind && prior.section === row.section && prior.model === row.model &&
           prior.nativeStoryId === row.nativeStoryId && prior.scriptStoryId === row.scriptStoryId &&
           Math.abs(row.y - prior.y) <= 0.5 && Math.hypot(row.x - prior.x, row.y - prior.y, row.z - prior.z) <= 1) {
