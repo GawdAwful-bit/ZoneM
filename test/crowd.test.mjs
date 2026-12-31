@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { crowdHealth, readCrowdFrame, runCrowd } from '../harness/crowd.mjs';
+import { cordonSpawn } from '../src/world.mjs';
+
+const token = 'a'.repeat(32);
+const frame = (...rows) => `ZMC1 ${token} 1 4 200 0\ndt 49 50 0 51\n${rows.map((row) => row + '\n').join('')}END\n`;
+
+test('reads only complete telemetry for the test token and validates attachment hierarchy', () => {
+  assert.equal(readCrowdFrame(frame().slice(0, -1), token), undefined);
+  assert.equal(readCrowdFrame(frame(), 'b'.repeat(32)), undefined);
+  assert.deepEqual(readCrowdFrame(frame(), token).durations, [49, 50, 0, 51]);
+  assert.throws(() => readCrowdFrame(frame('p crowd-0001 1 0 1 0'), token), /hierarchy/);
+  assert.throws(() => readCrowdFrame(frame('p crowd-0001 1 1 1 1', 'p crowd-0001 1 1 1 1'), token), /peer row/);
+  assert.throws(() => readCrowdFrame(frame().replace('49', '60001'), token), /timing/);
+});
+
+test('checks visible attachment health and roster identity', () => {
+  const good = readCrowdFrame(frame('p crowd-0001 1 1 1 1'), token);
+  assert.equal(crowdHealth(good, 1, ['crowd-0001']).ok, true);
+  assert.equal(crowdHealth(good, 1, ['crowd-0002']).ok, false);
+  const broken = readCrowdFrame(frame('p crowd-0001 1 1 0 0', 'p crowd-0002 0 1 1 1'), token);
+  assert.deepEqual(crowdHealth(broken, 1, ['crowd-0001']), {
+    ok: false, expected: 1, deployed: 0, matches: true, missing: ['crowd-0001'], orphaned: ['crowd-0002'], errors: 0,
+  });
+});
+
+function syntheticGame(_root, dir) {
+  const token = readFileSync(join(dir, 'crowd-token.txt'), 'utf8').trim();
+  const { level, x, y, z, yaw } = cordonSpawn(0);
+  let pose = [x, y, z, yaw], ack = 0, seq = 0, frame = 0, done;
+  const exited = new Promise((resolve) => { done = resolve; });
+  const stop = () => { clearInterval(ticks); done({ code: 0, signal: null }); };
+  const ticks = setInterval(() => {
+    const worldFile = join(dir, 'world.txt');
+    const [head, ...rows] = existsSync(worldFile) ? readFileSync(worldFile, 'utf8').trimEnd().split('\n') : [''];
+    const [, command, verb, , ...place] = head.split(' ');
+    if (verb === 'quit') return stop();
+    if (verb === 'place') { ack = Number(command); pose = place.map(Number); }
+    const [x, y, z, yaw] = pose;
+    const ids = rows.filter((row) => row.startsWith('crowd-')).map((row) => row.split(' ')[0]);
+    frame++;
+    writeFileSync(join(dir, 'actor.txt'), `ZM2 ${frame} ${level} ${x} ${y} ${z} ${ack} ${ids.length} ${yaw}\n`);
+    if (frame % 4) return;
+    const telemetry = [`ZMC1 ${token} ${++seq} ${frame} ${frame * 50} 0`, 'dt 50 50 50 50',
+      ...ids.map((id) => `p ${id} 1 1 1 1`), 'END', ''];
+    writeFileSync(join(dir, 'crowd-render.txt'), telemetry.join('\n'));
+  }, 50);
+  return { pid: process.pid, exited, dispose: stop };
+}
+
+function demo(t, settings) {
+  const game = mkdtempSync(join(tmpdir(), 'zonem-crowd-'));
+  t.after(() => rmSync(game, { recursive: true, force: true }));
+  const output = join(game, 'report.json');
+  const args = { game, output, peers: 2, baselineSeconds: 0.52, seconds: 0.74, startupMs: 12000, minSamples: 8, ...settings };
+  return { game, output, execute: () => runCrowd(args, { launchGame: syntheticGame, sampleProcess: () => null }) };
+}
+
+test('real loopback server and bridge cap a moving crowd and clean up after departure', { timeout: 20000 }, async (t) => {
+  const instance = demo(t, { peers: 48, p95Ms: 50 });
+  const report = await instance.execute();
+  assert.equal(report.phases.baseline.expectedPerBatch, 0);
+  assert.equal(report.phases.crowd.expectedPerBatch, 47);
+  assert.equal(report.phases.crowd.distinctPeers, 47);
+  assert.equal(report.phases.crowd.timing.p95MsUpper, 50);
+  assert.equal(report.movingPeers, 48);
+  assert.equal(report.departureVerified, true);
+  assert.equal(report.ok, true);
+  assert.equal(JSON.parse(readFileSync(instance.output, 'utf8')).ok, true);
+  assert.equal(existsSync(join(instance.game, 'appdata', 'zonem')), false);
+  assert.equal(existsSync(join(instance.game, '.zonem-crowd.lock')), false);
+});
+
+test('a missed frame budget records failure and still cleans up', { timeout: 12000 }, async (t) => {
+  const instance = demo(t, { p95Ms: 49 });
+  await assert.rejects(instance.execute(), /exceeded the 49 ms budget/);
+  const report = JSON.parse(readFileSync(instance.output, 'utf8'));
+  assert.equal(report.ok, false);
+  assert.equal(report.departureVerified, true);
+  assert.equal(existsSync(join(instance.game, 'appdata', 'zonem')), false);
+  assert.equal(existsSync(join(instance.game, '.zonem-crowd.lock')), false);
+});

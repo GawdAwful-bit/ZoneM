@@ -20,6 +20,7 @@ writeFileSync(
     .replaceAll("'../master/", "'./master/"),
 );
 writeFileSync(resolve(out,'worker.mjs'),readFileSync(resolve(root,'dedicated/worker.mjs'),'utf8')
+  .replace("'../src/maps.mjs'", "'./src/maps.mjs'")
   .replace("'../launcher/controller.mjs'", "'./controller.mjs'"));
 cpSync(resolve(root,'launcher/packs.mjs'),resolve(out,'packs.mjs'));
 cpSync(resolve(root,'launcher/controller.mjs'),resolve(out,'controller.mjs'));
@@ -49,9 +50,12 @@ for (const file of [
   'store.mjs',
   'identity.mjs',
   'persistence.mjs',
+  'maps.mjs',
   'population.mjs',
   'loot.mjs',
   'inventory.mjs',
+  'depletion.mjs',
+  'containers.mjs',
   'zones.mjs',
   'travel.mjs',
   'portals.mjs',

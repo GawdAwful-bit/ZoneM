@@ -17,28 +17,50 @@ local worker_seq, worker_epoch, worker_generation = nil, nil, 0
 local worker_last_write, worker_last_scan
 local worker_level, worker_callbacks = nil, false
 
+local assigned_maps={
+    k00_marsh=true,
+    l01_escape=true,
+    l02_garbage=true,
+    l03_agroprom=true,
+    k01_darkscape=true,
+    l04_darkvalley=true,
+    l05_bar=true,
+    l06_rostok=true,
+    l07_military=true,
+    l08_yantar=true,
+    l09_deadcity=true,
+    l10_limansk=true,
+    l10_radar=true,
+    l10_red_forest=true,
+    l11_hospital=true,
+    l11_pripyat=true,
+    l12_stancia=true,
+    l12_stancia_2=true,
+    l13_generators=true,
+    k02_trucks_cemetery=true,
+    y04_pole=true,
+}
 local function worker_in_zone()
     if not worker_level then
         local assigned = read_file('worker-level.txt', 32)
-        if assigned == 'l01_escape\n' then worker_level = 'l01_escape'
-        elseif assigned == 'l02_garbage\n' then worker_level = 'l02_garbage'
-        elseif assigned == 'l03_agroprom\n' then worker_level = 'l03_agroprom'
-        elseif assigned == 'k01_darkscape\n' then worker_level = 'k01_darkscape'
-        else return false end
+        local name=assigned and assigned:match('^([a-z0-9_]+)\n$')
+        if not assigned_maps[name] then return false end
+        worker_level=name
     end
     return db and db.actor and level and level.name and level.name() == worker_level
 end
 
 -- Host-only target keys are random per connection. They never enter the NPC list.
 local targets, target_seq, target_time, target_rows
-local attacks = {}
+local attacks, attack_sequence = {}, 0
+local combat_paused
 local attacked
 local function target_step(now)
     local raw=read_file('targets.txt',4096)
     local seq=raw and raw:match('^(%d+)\n')
     if seq and raw:sub(-4)=='END\n' and seq~=target_seq then
         target_seq,target_time,target_rows=seq,now,raw
-    elseif not targets then return end
+    end
     local peers={}
     if target_rows and now-target_time<=1600 and now>=target_time then
         for key,x,y,z in target_rows:gmatch('([a-f0-9]+) ([%d%.%-]+) ([%d%.%-]+) ([%d%.%-]+)\n') do
@@ -62,7 +84,10 @@ local function target_step(now)
     for _,a in ipairs(batch) do
         attacked(worker_records[a.source],now)
         local d=a.direction
-        attacks[#attacks+1]=string.format('%d %s %d %.7f %d %.7f %.7f %.7f',a.seq,a.target,a.source,a.power,a.hitType,d[1],d[2],d[3])
+        -- Proxy managers are recreated after a live save. Keep the mailbox
+        -- sequence monotonic for the server's existing attack reader.
+        attack_sequence=attack_sequence+1
+        attacks[#attacks+1]=string.format('%d %s %d %.7f %d %.7f %.7f %.7f',attack_sequence,a.target,a.source,a.power,a.hitType,d[1],d[2],d[3])
         if #attacks>64 then table.remove(attacks,1) end
     end
     local f=io.open(path('attacks.txt'),'wb')
@@ -74,7 +99,7 @@ end
 -- A single engine camera cannot follow multiple distant fights at once.
 local focus_until
 local function focus_combat(npc,now)
-    if not targets or not npc or not targets.owns(npc:id()) or (focus_until and now<focus_until) then return end
+    if combat_paused or not targets or not npc or not targets.owns(npc:id()) or (focus_until and now<focus_until) then return end
     local p=npc:position()
     if db.actor:position():distance_to(p)<45 then return end
     for n=0,11 do
@@ -257,7 +282,7 @@ end
 local function held_weapon(npc)
     local item=npc:active_item()
     local section=item and item:section()
-    if section=='wpn_pm' or section=='wpn_ak74' or section=='wpn_bm16' then return section end
+    if section and #section<=63 and section:match('^wpn_[a-z0-9_]+$') and item:is_weapon() then return section end
 end
 
 local function worker_sample(engine_id)
@@ -726,45 +751,86 @@ local function commands()
     respond(seq..' '..(ok and result or 'error'))
 end
 
+local function save_stem(request)
+    if not request or not worker_in_zone() then return end
+    local prefix = 'zonem_' .. worker_level .. '_'
+    local stem = request:match('^save ([a-z0-9_]+)\n$')
+    if stem and stem:sub(1, #prefix) == prefix and #stem == #prefix + 32 and
+        stem:sub(#prefix + 1):match('^[0-9a-f]+$') then return stem end
+end
+
+local function clear_save_targets(now)
+    if targets then
+        if not targets.clear(now) or not targets.safe_to_save() then return false end
+        targets, focus_until = nil, nil
+        attacks = {}
+    end
+    return true
+end
+
+local function native_save_ready(stem)
+    if not valid_saved_game(stem) then return false end
+    if USE_MARSHAL then
+        local companion = io.open(getFS():update_path('$game_saves$', stem .. '.scoc'), 'rb')
+        if not companion then return false end
+        local first = companion:read(1)
+        companion:close()
+        if not first then return false end
+    end
+    return true
+end
+
+local function save_receipt(file, stem, state)
+    local f = io.open(path(file), 'wb')
+    if not f then return false end
+    local written = f:write(stem .. ' ' .. state .. '\n')
+    return f:close() and written
+end
+
+local pending_snapshot, snapshot_sent, finished_snapshot
+local function worker_snapshot(now)
+    local stem = save_stem(read_file('snapshot.txt', 96))
+    if pending_snapshot and stem ~= pending_snapshot then
+        -- The host abandoned this request. Finish releasing any proxies before
+        -- creating a new manager. The host discards any late native output.
+        if not clear_save_targets(now) then return true end
+        finished_snapshot, pending_snapshot, snapshot_sent = pending_snapshot, nil, false
+    end
+    if not stem or stem == finished_snapshot then return false end
+    if not pending_snapshot and (not USE_MARSHAL or not db.actor:alive()) then
+        if save_receipt('worker-snapshot-saved.txt', stem, 'unavailable') then finished_snapshot = stem end
+        return false
+    end
+    pending_snapshot = stem
+    if not clear_save_targets(now) then return true end
+    if not snapshot_sent then
+        snapshot_sent = true
+        -- The engine queues M_SAVE_GAME. Validate both files on a later update.
+        get_console():execute('save ' .. stem)
+        return true
+    end
+    if not native_save_ready(stem) or not save_receipt('worker-snapshot-saved.txt', stem, 'marshal') then return true end
+    finished_snapshot, pending_snapshot, snapshot_sent = stem, nil, false
+    return false
+end
+
 local pending_save, quit_sent
-local function worker_shutdown()
+local function worker_shutdown(now)
     if quit_sent then return true end
     local request = read_file('quit.txt', 96)
     if not request then return false end
-    if targets and request ~= 'quit\n' then
-        if not targets.clear(time_global()) or not targets.safe_to_save() then return true end
-        targets=nil
+    if request ~= 'quit\n' then
+        local stem = save_stem(request)
+        if not stem or not clear_save_targets(now) then return true end
+        if not pending_save then
+            if not db.actor:alive() then return true end
+            pending_save = stem
+            get_console():execute('save ' .. stem)
+            return true
+        end
+        if pending_save ~= stem or not native_save_ready(stem) or
+            not save_receipt('worker-saved.txt', stem, USE_MARSHAL and 'marshal' or 'native') then return true end
     end
-    if request == 'quit\n' then
-        quit_sent = true
-        get_console():execute('quit')
-        return true
-    end
-
-    if not worker_in_zone() then return true end
-    local prefix = 'zonem_' .. worker_level .. '_'
-    local stem = request:match('^save ([a-z0-9_]+)\n$')
-    if not stem or stem:sub(1, #prefix) ~= prefix or #stem ~= #prefix + 32 or
-        not stem:sub(#prefix + 1):match('^[0-9a-f]+$') then return true end
-    if not pending_save then
-        if not db.actor:alive() then return true end
-        pending_save = stem
-        get_console():execute('save ' .. stem)
-        -- The engine queues M_SAVE_GAME. Validate the new save on later updates.
-        return true
-    end
-    if pending_save ~= stem or not valid_saved_game(stem) then return true end
-    if USE_MARSHAL then
-        local companion = io.open(getFS():update_path('$game_saves$', stem .. '.scoc'), 'rb')
-        if not companion then return true end
-        local first = companion:read(1)
-        companion:close()
-        if not first then return true end
-    end
-    local f = io.open(path('worker-saved.txt'), 'wb')
-    if not f then return true end
-    local written = f:write(stem .. (USE_MARSHAL and ' marshal\n' or ' native\n'))
-    if not f:close() or not written then return true end
     quit_sent = true
     get_console():execute('quit')
     return true
@@ -775,10 +841,13 @@ local function run()
     local now=time_global()
     if last_step and now>=last_step and now-last_step<80 then return end
     last_step=now
-    if worker_shutdown() then return end
+    if worker_shutdown(now) then return end
     if not worker_in_zone() then return end
-    target_step(now)
-    commands()
+    combat_paused=worker_snapshot(now)
+    if not combat_paused then
+        target_step(now)
+        commands()
+    end
     worker_step(now)
 end
 

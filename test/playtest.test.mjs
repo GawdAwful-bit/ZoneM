@@ -8,7 +8,7 @@ import { startServer } from '../src/server.mjs';
 import { PLAYTEST, cordonSpawn } from '../src/world.mjs';
 import { createCertificate } from '../dedicated/certificate.mjs';
 import { connect } from '../client/session.mjs';
-import { profile, query, prepareGame } from '../launcher/controller.mjs';
+import { payloadFiles, profile, query, prepareGame } from '../launcher/controller.mjs';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 async function setup(t) {
@@ -75,7 +75,7 @@ test(
     assert.equal(server.stats().moves, 1);
   },
 );
-test('playtest isolates autosaves and restores configuration', (t) => {
+test('playtest starts fresh without using old native saves and restores configuration', (t) => {
   const temp = mkdtempSync(join(tmpdir(), 'zonem-boot-'));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
   const settings = join(temp, 'gamedata/configs/axr_options.ltx');
@@ -83,13 +83,19 @@ test('playtest isolates autosaves and restores configuration', (t) => {
   writeFileSync(settings, 'original');
   const layout = '$game_saves$ = true | false | $app_data_root$ | savedgames\\ | *.scop';
   writeFileSync(join(temp, 'fsgame.ltx'), layout);
+  const oldSave = join(temp, 'appdata/zonem_saves/zonem_player_old_0.scop');
+  mkdirSync(join(oldSave, '..'), { recursive: true });
+  writeFileSync(oldSave, 'old native save');
   const { args, restore } = prepareGame(temp);
+  assert.deepEqual(args.slice(-3), ['-start', 'server(all/single/alife/new)', 'client(localhost)']);
+  assert.ok(!payloadFiles.includes('client/checkpoint.mjs'));
+  assert.ok(payloadFiles.includes('src/maps.mjs'));
   assert.match(readFileSync(join(temp, 'zonem-fs.ltx'), 'utf8'), /zonem_saves/);
   assert.equal(readFileSync(join(temp, 'fsgame.ltx'), 'utf8'), layout);
-  assert.equal(args.at(-1), 'client(localhost)');
   assert.match(readFileSync(settings, 'utf8'), /rookie_village/);
   assert.doesNotMatch(readFileSync(settings, 'utf8'), /new_game_test/);
   assert.throws(() => prepareGame(temp), /previous session/);
   restore();
   assert.equal(readFileSync(settings, 'utf8'), 'original');
+  assert.equal(readFileSync(oldSave, 'utf8'), 'old native save');
 });

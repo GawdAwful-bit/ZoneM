@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { backupWorkerBundle, backupWorld, restoreWorkerBundle, restoreWorld } from '../dedicated/backup.mjs';
+import { surfaceLevels } from '../dedicated/server.mjs';
 import { openStore } from '../src/store.mjs';
 import { cordonSpawn } from '../src/world.mjs';
 
@@ -66,16 +67,18 @@ function close(listener) {
   return new Promise((resolve) => listener.close(resolve));
 }
 
-function workerFixture(directory, level, { companion = true } = {}) {
-  const root = join(directory, 'game ' + level);
+function workerFixture(directory, level, { companion = true, root = join(directory, 'game ' + level),
+  unused = false, emptySaves = false } = {}) {
   const saves = join(root, 'appdata', 'zonem_saves');
   const stem = `zonem_${level}_0123456789abcdef0123456789abcdef`;
   const writeSave = (ext, text) => {
     writeFileSync(join(saves, stem + ext), text);
     return { size: Buffer.byteLength(text), sha256: createHash('sha256').update(text).digest('hex') };
   };
-  mkdirSync(saves, { recursive: true });
+  mkdirSync(root, { recursive: true });
   writeFileSync(join(root, '.zonem-host'), 'ZoneM host worker\n');
+  if (!unused || emptySaves) mkdirSync(saves, { recursive: true });
+  if (unused) return { root, saves, stem, level };
   writeFileSync(join(root, 'private.txt'), 'Do not include');
   writeFileSync(join(saves, 'abandoned.scop'), 'Do not include');
   const committed = { version: 1, level, stem, ...writeSave('.scop', 'native state'),
@@ -91,7 +94,7 @@ function runBundleCli(directory, args) {
   if (!existsSync(cli)) {
     copyFileSync(script, cli);
     const server = new URL('../dedicated/server.mjs', import.meta.url).href;
-    writeFileSync(join(directory, 'server.mjs'), `export { loadConfig } from ${JSON.stringify(server)};\n`);
+    writeFileSync(join(directory, 'server.mjs'), `export { loadConfig, surfaceLevels } from ${JSON.stringify(server)};\n`);
   }
   const result = spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', timeout: 10000 });
   assert.ifError(result.error);
@@ -142,6 +145,96 @@ test('stopped worker bundle captures committed saves and restores only into a ne
   await assert.rejects(restoreWorkerBundle(directory, bundle, restored), { code: 'EEXIST' });
   await assert.rejects(restoreWorkerBundle(directory, bundle, join(bundle, 'nested')), /outside/);
   await assert.rejects(restoreWorkerBundle(directory, bundle, join(cordon.root, 'nested')), /outside/);
+});
+
+test('bounded-map bundles use the full surface catalogue and report only unused optional maps', async (t) => {
+  const { directory, listener, cfg, world } = await fixture(t);
+  world.close();
+  await close(listener);
+  const named = {
+    l01_escape: 'simulationGame', l02_garbage: 'garbageGame',
+    l03_agroprom: 'agropromGame', k01_darkscape: 'darkscapeGame',
+  };
+  const omitted = ['l03_agroprom', 'l12_stancia_2'];
+  const workerRoot = join(directory, 'surface workers');
+  const workers = new Map(surfaceLevels.map((level) => [level, workerFixture(directory, level, {
+    ...(Object.hasOwn(named, level) ? {} : { root: join(workerRoot, level) }),
+    unused: omitted.includes(level),
+    emptySaves: level === 'l12_stancia_2',
+  })]));
+  writeFileSync(join(directory, 'server.cfg'), cfg + [
+    ...Object.entries(named).map(([level, key]) => `${key}=${workers.get(level).root}`),
+    `workerRoot=${workerRoot}`,
+    `additionalMaps=${surfaceLevels.filter((level) => !Object.hasOwn(named, level)).join(',')}`,
+  ].join('\n') + '\n');
+
+  const bundle = join(directory, 'surface bundle');
+  const restored = join(directory, 'surface recovery');
+  const manifestPath = join(bundle, 'bundle.json');
+  assert.match(runBundleCli(directory, ['backup', '--with-worker-saves', bundle]),
+    /No committed save for unused maps: l03_agroprom, l12_stancia_2/);
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  assert.deepEqual(manifest.omittedWorkers, omitted);
+  assert.deepEqual(Object.keys(manifest.workers).sort(), surfaceLevels.filter((level) => !omitted.includes(level)).sort());
+  assert.match(runBundleCli(directory, ['restore', '--with-worker-saves', bundle, restored]),
+    /No committed save for unused maps: l03_agroprom, l12_stancia_2/);
+  assert.deepEqual(JSON.parse(readFileSync(join(restored, 'bundle.json'), 'utf8')), manifest);
+  for (const level of surfaceLevels) {
+    assert.equal(existsSync(workerPath(restored, level)), !omitted.includes(level), level);
+    assert.ok(!existsSync(join(workers.get(level).root, '.zonem-host.lock')), level);
+  }
+  assert.equal(readFileSync(join(workerPath(restored, 'y04_pole'), workers.get('y04_pole').stem + '.scoc'), 'utf8'),
+    'script state');
+
+  for (const invalid of ['l04u_labx18', 'l01_escape', 'y04_pole', 'l03_agroprom']) {
+    writeFileSync(manifestPath, JSON.stringify({ ...manifest, omittedWorkers: [...omitted, invalid] }));
+    const badRestore = join(directory, 'invalid review');
+    await assert.rejects(restoreWorkerBundle(directory, bundle, badRestore), /Invalid worker bundle manifest/);
+    assert.ok(!existsSync(badRestore));
+  }
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  mkdirSync(workerPath(bundle, omitted[0]), { recursive: true });
+  await assert.rejects(restoreWorkerBundle(directory, bundle, join(directory, 'invalid review')),
+    /files for a map marked as omitted/);
+});
+
+test('a missing additional save is an error when the worker shows evidence of startup or persistence', async (t) => {
+  const { directory, listener, cfg, world } = await fixture(t);
+  world.close();
+  await close(listener);
+  const cordon = workerFixture(directory, 'l01_escape');
+  const workerRoot = join(directory, 'workers');
+  const extra = workerFixture(directory, 'k00_marsh', {
+    root: join(workerRoot, 'k00_marsh'), unused: true, emptySaves: true,
+  });
+  writeFileSync(join(directory, 'server.cfg'),
+    cfg + `simulationGame=${cordon.root}\nworkerRoot=${workerRoot}\nadditionalMaps=k00_marsh\n`);
+  const bundle = join(directory, 'bundle');
+  const extraLock = join(extra.root, '.zonem-host.lock');
+  writeFileSync(extraLock, 'Running worker');
+  await assert.rejects(backupWorkerBundle(directory, bundle), /Worker lock already exists/);
+  rmSync(extraLock);
+
+  const mailbox = join(extra.root, 'appdata', 'zonem', 'worker-level.txt');
+  mkdirSync(dirname(mailbox));
+  const manifest = join(extra.saves, 'zonem-k00_marsh.json');
+  const journal = join(extra.saves, '.zonem-k00_marsh-cleanup.json');
+  const native = join(extra.saves, extra.stem + '.scop');
+  for (const [path, expected] of [
+    [manifest, /Invalid manifest/],
+    [mailbox, /Missing committed worker save manifest for k00_marsh/],
+    [journal, /Missing committed worker save manifest for k00_marsh/],
+    [native, /Missing committed worker save manifest for k00_marsh/],
+  ]) {
+    writeFileSync(path, 'broken or incomplete state');
+    await assert.rejects(backupWorkerBundle(directory, bundle), expected);
+    assert.ok(!existsSync(bundle));
+    assert.ok(!existsSync(extraLock));
+    rmSync(path);
+  }
+  rmSync(join(cordon.saves, 'zonem-l01_escape.json'));
+  await assert.rejects(backupWorkerBundle(directory, bundle), /Missing or invalid manifest/);
+  assert.ok(!existsSync(bundle));
 });
 
 test('worker bundles reject missing or tampered files and generations swapped between snapshots', async (t) => {

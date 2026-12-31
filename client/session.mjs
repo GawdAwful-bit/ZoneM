@@ -5,7 +5,7 @@ import { authenticate } from '../src/identity.mjs';
 import { decoder } from '../src/replication.mjs';
 
 export function connect(
-  { host = '127.0.0.1', port, id, token, ca, caPem, secure = false, build, run, identity, password },
+  { host = '127.0.0.1', port, id, token, ca, caPem, secure = false, build, run, liveWorld, identity, password },
   pose,
   onMessage,
   onError,
@@ -40,7 +40,7 @@ export function connect(
   socket.once('close', () => fail(Error('Server disconnected')));
   socket.once(encrypted ? 'secureConnect' : 'connect', () => {
     const { level, x, y, z, yaw } = pose;
-    const request = { type: 'join', v: 1, delta: true, id, token, level, x, y, z, yaw, build, run };
+    const request = { type: 'join', v: 1, delta: true, id, token, level, x, y, z, yaw, build, run, ...(liveWorld && {liveWorld:true}) };
     try {
       send(identity ? authenticate(socket, request, identity, password) : request);
     } catch (error) {

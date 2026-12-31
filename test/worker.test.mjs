@@ -9,11 +9,14 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { Lua } from 'wasmoon-lua5.1';
 import { provisionWorker, startWorker } from '../dedicated/worker.mjs';
@@ -50,6 +53,48 @@ function fixture(t) {
   for (const [name, content] of Object.entries({ ...stockFiles, ...privateFiles }))
     write(source, name, content);
   return { sandbox, source, destination };
+}
+
+let mockId = 0;
+async function mockWorker(t, clock = { now: 0 }, io = {}) {
+  const key = `zonem-test-worker-${++mockId}`;
+  globalThis[Symbol.for(key)] = {
+    now: () => clock.now,
+    open: (...args) => (io.open ?? open)(...args),
+    spawn(_, args) {
+      const child = new EventEmitter();
+      Object.assign(child, {
+        args, exitCode: null, signalCode: null,
+        close(code) {
+          this.exitCode = code;
+          this.emit('close', code, null);
+        },
+        kill() {
+          this.signalCode = 'SIGTERM';
+          this.emit('close', null, this.signalCode);
+        },
+      });
+      queueMicrotask(() => child.emit('spawn'));
+      return child;
+    },
+  };
+  t.after(() => delete globalThis[Symbol.for(key)]);
+  const workerModule = new URL(`../dedicated/worker.mjs?mock=${key}`, import.meta.url).href;
+  const mock = `const fixture = globalThis[Symbol.for(${JSON.stringify(key)})];
+    export const spawn=fixture.spawn, open=fixture.open, performance={now:fixture.now};`;
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (context.parentURL === workerModule &&
+          ['node:child_process', 'node:perf_hooks', 'node:fs/promises'].includes(specifier))
+        return { url: 'data:text/javascript,' + encodeURIComponent(mock), shortCircuit: true };
+      return nextResolve(specifier, context);
+    },
+  });
+  try {
+    return (await import(workerModule)).startWorker;
+  } finally {
+    hooks.deregister();
+  }
 }
 
 test('provisioning copies stock files, skips launcher state, and isolates mutable settings', (t) => {
@@ -135,37 +180,7 @@ test('persistent workers commit complete stock saves, resume them, and preserve 
   const journal = join(saves, `.zonem-${level}-cleanup.json`);
   const settings = join(destination, 'gamedata', 'configs', 'axr_options.ltx');
 
-  const spawnKey = Symbol.for('zonem-test-worker-spawn');
-  globalThis[spawnKey] = (_, args) => {
-    const child = new EventEmitter();
-    Object.assign(child, {
-      args,
-      exitCode: null,
-      signalCode: null,
-      close(code) {
-        this.exitCode = code;
-        this.emit('close', code, null);
-      },
-    });
-    queueMicrotask(() => child.emit('spawn'));
-    return child;
-  };
-  t.after(() => delete globalThis[spawnKey]);
-  const workerModule = new URL('../dedicated/worker.mjs?mock-save-spawn', import.meta.url).href;
-  const fakeSpawn = "export const spawn = (...args) => globalThis[Symbol.for('zonem-test-worker-spawn')](...args)";
-  const hooks = registerHooks({
-    resolve(specifier, context, nextResolve) {
-      if (context.parentURL === workerModule && specifier === 'node:child_process')
-        return { url: 'data:text/javascript,' + encodeURIComponent(fakeSpawn), shortCircuit: true };
-      return nextResolve(specifier, context);
-    },
-  });
-  let start;
-  try {
-    ({ startWorker: start } = await import(workerModule));
-  } finally {
-    hooks.deregister();
-  }
+  const start = await mockWorker(t);
   function nativeRecord(stem) {
     return {
       version: 1, level, stem, size: 17,
@@ -231,6 +246,7 @@ test('persistent workers commit complete stock saves, resume them, and preserve 
   assert.equal(existsSync(join(destination, '.zonem-host.lock')), false);
   const temporary = await start(destination, { level });
   assert.ok(temporary.child.args.includes('server(all/single/alife/new)'));
+  await assert.rejects(temporary.snapshot(), /require persistence/);
   const temporaryStop = temporary.stop();
   assert.equal(readFileSync(join(dir, 'quit.txt'), 'utf8'), 'quit\n');
   temporary.child.close(0);
@@ -289,6 +305,350 @@ test('persistent workers commit complete stock saves, resume them, and preserve 
   hasGeneration(thirdStem, true);
   hasGeneration(fourthStem, true);
   assert.equal(existsSync(join(destination, '.zonem-host.lock')), false);
+});
+
+async function liveFixture(t) {
+  const { source, destination } = fixture(t);
+  provisionWorker(source, destination);
+  const clock = { now: 0 };
+  const io = {};
+  const startMock = await mockWorker(t, clock, io);
+  const level = 'l02_garbage';
+  const start = () => startMock(destination, { level, persist: true });
+  const dir = join(destination, 'appdata', 'zonem');
+  const saves = join(destination, 'appdata', 'zonem_saves');
+  const manifest = join(saves, `zonem-${level}.json`);
+  const journal = join(saves, `.zonem-${level}-cleanup.json`);
+  const request = join(dir, 'snapshot.txt');
+  const quit = join(dir, 'quit.txt');
+  const readStem = (file = request) => readFileSync(file, 'utf8').match(/^save (zonem_l02_garbage_[0-9a-f]{32})\n$/)[1];
+  const record = () => JSON.parse(readFileSync(manifest, 'utf8'));
+  const receipt = (stem, mode = 'marshal') => write(dir, 'worker-snapshot-saved.txt', `${stem} ${mode}\n`);
+  const pair = (stem, name = stem) => {
+    write(saves, stem + '.scop', `Native state of ${name}`);
+    write(saves, stem + '.scoc', `Script state of ${name}`);
+    write(saves, stem + '.dds', 'Native thumbnail');
+  };
+  const files = (stem, present) => {
+    for (const ext of ['.scop', '.scoc', '.dds']) assert.equal(existsSync(join(saves, stem + ext)), present, stem + ext);
+  };
+  async function capture(worker) {
+    const snapshot = worker.snapshot();
+    const stem = readStem();
+    pair(stem);
+    receipt(stem);
+    assert.deepEqual(await snapshot, { stem });
+    return stem;
+  }
+  async function finish(worker, stopping = worker.stop()) {
+    for (let attempt = 0; !existsSync(quit) && attempt < 20; attempt++) await delay(10);
+    const stem = readStem(quit);
+    pair(stem);
+    write(dir, 'worker-saved.txt', stem + ' marshal\n');
+    worker.child.close(0);
+    await stopping;
+    return stem;
+  }
+  return { start, clock, io, destination, dir, saves, manifest, journal, request, quit, readStem, record, receipt,
+    pair, files, capture, finish };
+}
+
+test('live snapshots coalesce, rotate in place, and finish before a concurrent final save', async (t) => {
+  const f = await liveFixture(t);
+  const worker = await f.start();
+  const first = await f.capture(worker);
+  const second = await f.capture(worker);
+  assert.equal(f.record().previous.stem, first);
+
+  const pending = worker.snapshot();
+  assert.strictEqual(worker.snapshot(), pending);
+  const third = f.readStem();
+  assert.notEqual(third, second);
+  assert.equal(f.record().stem, second);
+  // Files and a stale or incomplete receipt do not commit a generation.
+  f.pair(third);
+  write(f.dir, 'worker-snapshot-saved.txt', third + ' marshal');
+  await delay(120);
+  assert.equal(f.record().stem, second);
+  assert.equal(worker.child.exitCode, null);
+
+  const stop = worker.stop();
+  await assert.rejects(worker.snapshot(), /stopping/);
+  assert.equal(existsSync(f.quit), false);
+  f.receipt(third);
+  assert.deepEqual(await pending, { stem: third });
+  assert.equal(f.record().stem, third);
+  assert.equal(f.record().previous.stem, second);
+  f.files(first, false);
+  f.files(second, true);
+  f.files(third, true);
+  assert.equal(worker.child.exitCode, null);
+  assert.equal(existsSync(f.request), false);
+
+  const final = await f.finish(worker, stop);
+  assert.equal(f.record().stem, final);
+  assert.equal(f.record().previous.stem, third);
+  f.files(second, false);
+  f.files(third, true);
+  f.files(final, true);
+  const resumed = await f.start();
+  assert.ok(resumed.child.args.includes(`server(${final}/single/alife/load)`));
+  assert.equal(existsSync(join(f.dir, 'worker-snapshot-saved.txt')), false);
+  await f.finish(resumed);
+});
+
+test('live snapshots require the script file and an unoccupied request mailbox', async (t) => {
+  const f = await liveFixture(t);
+  const worker = await f.start();
+  const good = await f.capture(worker);
+  const committed = readFileSync(f.manifest, 'utf8');
+  writeFileSync(f.request, 'Existing request');
+  await assert.rejects(worker.snapshot(), { code: 'EEXIST' });
+  assert.equal(readFileSync(f.request, 'utf8'), 'Existing request');
+  unlinkSync(f.request);
+
+  const unavailable = worker.snapshot();
+  f.receipt(f.readStem(), 'unavailable');
+  await assert.rejects(unavailable, /could not start a live save/);
+  const missing = worker.snapshot();
+  const broken = f.readStem();
+  write(f.saves, broken + '.scop', 'Native without script state');
+  f.receipt(broken);
+  await assert.rejects(missing, /nonempty native save/);
+  f.files(broken, false);
+  f.files(good, true);
+  assert.equal(readFileSync(f.manifest, 'utf8'), committed);
+  assert.equal(existsSync(f.journal), false);
+  assert.equal(worker.child.exitCode, null);
+  await f.finish(worker);
+});
+
+test('a timed-out live generation remains tracked until the subsequent final save exits', async (t) => {
+  const f = await liveFixture(t);
+  const worker = await f.start();
+  const good = await f.capture(worker);
+  const pending = worker.snapshot();
+  const late = f.readStem();
+  f.pair(late);
+  f.receipt(late, 'native');
+  f.clock.now += 31000;
+  await assert.rejects(pending, /Timed out/);
+  assert.equal(f.record().stem, good);
+  assert.equal(existsSync(f.request), false);
+  assert.equal(JSON.parse(readFileSync(f.journal)).pending, late);
+  assert.equal(worker.child.exitCode, null);
+  f.files(late, true);
+  await assert.rejects(worker.snapshot(), /unresolved until the worker stops/);
+
+  const stop = worker.stop();
+  assert.equal(JSON.parse(readFileSync(f.journal)).abandoned, late);
+  f.receipt(late);
+  const final = await f.finish(worker, stop);
+  assert.equal(f.record().stem, final);
+  assert.equal(f.record().previous.stem, good);
+  f.files(late, false);
+  assert.equal(existsSync(f.journal), false);
+});
+
+test('a process exit during a live snapshot preserves the manifest and releases the lock', async (t) => {
+  const f = await liveFixture(t);
+  const worker = await f.start();
+  const good = await f.capture(worker);
+  const pending = worker.snapshot();
+  const abandoned = f.readStem();
+  f.pair(abandoned);
+  f.receipt(abandoned);
+  worker.child.close(23);
+  await assert.rejects(pending, /exited during a snapshot/);
+  f.files(abandoned, false);
+  assert.equal(f.record().stem, good);
+  assert.equal(existsSync(f.journal), false);
+
+  const resumed = await f.start();
+  assert.ok(resumed.child.args.includes(`server(${good}/single/alife/load)`));
+  assert.equal(existsSync(f.request), false);
+  await f.finish(resumed);
+});
+
+test('process close waits for in-flight fingerprinting before reclaiming a live generation', async (t) => {
+  const f = await liveFixture(t);
+  const worker = await f.start();
+  const good = await f.capture(worker);
+  const pending = worker.snapshot();
+  const abandoned = f.readStem();
+  const { promise: opening, resolve: markOpening } = Promise.withResolvers();
+  const { promise: unblocked, resolve: unblock } = Promise.withResolvers();
+  f.io.open = async (path, ...args) => {
+    if (path === join(f.saves, abandoned + '.scop')) {
+      markOpening();
+      await unblocked;
+    }
+    return open(path, ...args);
+  };
+  const rejected = assert.rejects(pending, /exited during a snapshot/);
+  f.pair(abandoned);
+  f.receipt(abandoned);
+  await opening;
+  worker.child.close(23);
+  try {
+    assert.equal(existsSync(join(f.destination, '.zonem-host.lock')), true);
+    f.files(abandoned, true);
+  } finally {
+    unblock();
+  }
+  await rejected;
+  await assert.rejects(worker.stop(), /exited before a save/);
+  f.files(abandoned, false);
+  assert.equal(f.record().stem, good);
+  assert.equal(existsSync(join(f.destination, '.zonem-host.lock')), false);
+});
+
+test('startup reconciles an interrupted final save that also owns an abandoned live generation', async (t) => {
+  const f = await liveFixture(t);
+  const worker = await f.start();
+  const first = await f.capture(worker);
+  const committed = await f.finish(worker);
+  const late = `zonem_l02_garbage_${'a'.repeat(32)}`;
+  const interrupted = `zonem_l02_garbage_${'b'.repeat(32)}`;
+  f.pair(late);
+  f.pair(interrupted);
+  write(f.dir, 'snapshot.txt', `save ${late}\n`);
+  f.receipt(late);
+  writeFileSync(f.journal, JSON.stringify({
+    version: 1, level: 'l02_garbage', pending: interrupted, base: committed, retired: first, abandoned: late,
+  }));
+  writeFileSync(f.manifest + '.tmp', 'Interrupted manifest write');
+  writeFileSync(f.journal + '.tmp', 'Interrupted journal write');
+
+  const resumed = await f.start();
+  assert.ok(resumed.child.args.includes(`server(${committed}/single/alife/load)`));
+  f.files(late, false);
+  f.files(interrupted, false);
+  f.files(first, true);
+  f.files(committed, true);
+  for (const path of [f.request, f.journal, f.journal + '.tmp', f.manifest + '.tmp', join(f.dir, 'worker-snapshot-saved.txt')])
+    assert.equal(existsSync(path), false, path);
+  await f.finish(resumed);
+});
+
+test('Lua live save waits for safe proxy cleanup and both save files, then resumes combat', async () => {
+  const lua = await Lua.create();
+  try {
+    lua.ctx.source = readFileSync(new URL('../dedicated/zonem_host.script', import.meta.url), 'utf8');
+    await lua.doString(String.raw`
+      local assigned = 'k02_trucks_cemetery'
+      local now, files, callbacks = 0, {}, {}
+      local console, native = {}, {}
+      local managers, updates = 0, 0
+      local key = string.rep('a', 32)
+      local prefix = 'zonem_' .. assigned .. '_'
+      local saved, canceled, unsupported, final = prefix .. string.rep('a', 32), prefix .. string.rep('b', 32),
+          prefix .. string.rep('c', 32), prefix .. string.rep('d', 32)
+      USE_MARSHAL = true
+      function get_console()
+          return { execute = function(_, cmd) console[#console+1] = cmd end }
+      end
+      function valid_saved_game(stem) return native[stem] end
+      function time_global() return now end
+      function RegisterScriptCallback(name, fn) callbacks[name] = fn end
+      function getFS() return {update_path = function(_, _, name) return name end} end
+      io.open = function(name, mode)
+          if mode == 'rb' then
+              if not files[name] then return nil end
+              return {read = function() return files[name] end, close = function() return true end}
+          end
+          return {
+              write = function(_, ...) files[name] = table.concat({...}); return true end,
+              close = function() return true end
+          }
+      end
+      db = {actor = {id = function() return 1 end, alive = function() return true end}, storage = {}}
+      level = {name = function() return assigned end, object_by_id = function() end}
+      local sim = {switch_distance = function() return 2000 end, object = function() end}
+      function alife() return sim end
+      ini_sys = {r_float_ex = function() return 2000 end}
+      zonem_targets = {start = function(host_active)
+          assert(host_active())
+          managers = managers + 1
+          local clears, emitted = 0, false
+          return {
+              clear = function() clears = clears + 1; return clears >= 2 end,
+              safe_to_save = function() return clears >= 3 end,
+              owns = function() return false end,
+              status = function() return {} end,
+              update = function(peers)
+                  assert(clears == 0 and #peers == 1 and peers[1].id == key)
+                  updates = updates + 1
+                  if emitted then return {} end
+                  emitted = true
+                  return {{seq=1,target=key,source=2,power=1,hitType=1,direction={1,0,0}}}
+              end,
+          }
+      end}
+      assert(loadstring(source))()
+      on_game_start()
+      local function tick()
+          now = now + 100
+          callbacks.actor_on_update()
+          assert(not files['zonem/worker-error.txt'], files['zonem/worker-error.txt'])
+      end
+      files['zonem/worker-level.txt'] = assigned .. '\n'
+      files['zonem/targets.txt'] = '1\n' .. key .. ' 0 0 0\nEND\n'
+      tick()
+      assert(managers == 1 and updates == 1 and files['zonem/attacks.txt']:match('^1 '))
+      files['zonem/snapshot.txt'] = 'save zonem_l01_escape_' .. string.rep('a', 32) .. '\n'
+      tick()
+      assert(updates == 2 and #console == 0)
+
+      files['zonem/snapshot.txt'] = 'save ' .. saved .. '\n'
+      tick()
+      tick()
+      assert(#console == 0 and updates == 2 and not files['zonem/worker-snapshot-saved.txt'])
+      tick()
+      assert(console[1] == 'save ' .. saved and #console == 1)
+      local frame = files['zonem/population-out.txt']
+      native[saved] = true
+      tick()
+      tick()
+      assert(files['zonem/population-out.txt'] ~= frame)
+      assert(updates == 2 and not files['zonem/worker-snapshot-saved.txt'])
+      files[saved .. '.scoc'] = 'script state'
+      tick()
+      assert(files['zonem/worker-snapshot-saved.txt'] == saved .. ' marshal\n')
+      assert(not files['zonem/worker-saved.txt'] and #console == 1)
+      assert(managers == 2 and updates == 3 and files['zonem/attacks.txt']:match('^2 '))
+      tick()
+      assert(updates == 4 and managers == 2 and #console == 1)
+
+      files['zonem/snapshot.txt'] = 'save ' .. canceled .. '\n'
+      tick()
+      tick()
+      tick()
+      assert(console[2] == 'save ' .. canceled and #console == 2)
+      files['zonem/snapshot.txt'] = nil
+      tick()
+      assert(managers == 3 and updates == 5 and files['zonem/attacks.txt']:match('^3 '))
+      assert(files['zonem/worker-snapshot-saved.txt'] == saved .. ' marshal\n')
+
+      USE_MARSHAL = false
+      files['zonem/snapshot.txt'] = 'save ' .. unsupported .. '\n'
+      tick()
+      assert(files['zonem/worker-snapshot-saved.txt'] == unsupported .. ' unavailable\n')
+      assert(updates == 6 and #console == 2)
+      USE_MARSHAL = true
+      files['zonem/quit.txt'] = 'save ' .. final .. '\n'
+      tick()
+      tick()
+      tick()
+      assert(console[3] == 'save ' .. final and #console == 3)
+      native[final], files[final .. '.scoc'] = true, 'script state'
+      tick()
+      assert(console[4] == 'quit' and #console == 4)
+      assert(files['zonem/worker-saved.txt'] == final .. ' marshal\n')
+    `);
+  } finally {
+    lua.global.close();
+  }
 });
 
 for (const assigned of ['l01_escape', 'l02_garbage']) {

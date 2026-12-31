@@ -10,7 +10,7 @@ async function withRenderer(checks) {
     lua.ctx.source = source;
     await lua.doString(String.raw`
       local objects, reject_motion = {}, nil
-      local reject_gun, reject_grip
+      local reject_gun, reject_grip, reject_spine
       local key = 'zonem_player_peer'
       local idle, walk, run = 'idle_0_idle_1', 'norm_walk_fwd_0', 'norm_run_fwd_0'
       local unarmed = {[idle]=true,[walk]=true,[run]=true,cr_idle_0_1=true,cr_walk_fwd_0=true}
@@ -22,9 +22,10 @@ async function withRenderer(checks) {
       local bandit = [[actors\stalker_bandit\stalker_bandit1a]]
       local dog = [[monsters\dog\dog_brown]]
       local zero_motion
-      local one_shots = {norm_torso_1_attack_0=367,cr_torso_1_attack_0=533,norm_torso_2_attack_0=533,
+      local one_shots = {norm_torso_1_reload_0=2733,norm_torso_1_attack_0=367,cr_torso_1_attack_0=533,norm_torso_2_attack_0=533,cr_torso_2_attack_0=367,
         norm_torso_3_attack_0=533,norm_critical_hit_torso_0=2033,norm_death_0=1367,
-        stand_attack_0=417,critical_hit_torso_0=667,death_init=333}
+        stand_attack_0=417,critical_hit_torso_0=667,death_init=333,
+        idle_to_wounded_0=1017,wounded_idle_0=6033,wounded_to_idle_0=2033}
       local mutant_cycles = {stand_idle_0=true,stand_walk_fwd_0=true,stand_run_0=true}
       local function noop() end
       local function xyz(x,y,z) return {x=x,y=y,z=z} end
@@ -97,6 +98,7 @@ async function withRenderer(checks) {
                 bone_id=function(_,bone)
                   if bone=='bip01_r_finger1' then return 0 end
                   if bone=='bip01_head' then return 2 end
+                  if bone=='bip01_spine2' then return reject_spine and 65535 or 3 end
                   assert(bone=='bip01_r_finger11')
                   return reject_grip and 65535 or 1
                 end,
@@ -110,6 +112,10 @@ async function withRenderer(checks) {
                 bone_position=function(body,bone)
                   if bone=='bip01_head' then return xyz(0,self.y+1.7,0) end
                   if bone==2 then return xyz(0,self.y+(body.head_y or 1.7),0) end
+                  if bone==3 then
+                    local world=body:get_transform()
+                    return plus(world.c,rotate(world,xyz(0.25,0.32,0.45)))
+                  end
                   if bone=='bip01_l_foot' then return xyz(0,self.y,0) end
                   local world=body:bone_transform(0)
                   if bone==0 or body.collapsed_tip then return world.c end
@@ -520,4 +526,104 @@ test('mutant attacks remain native cycles and never mount a firearm', () => with
   assert(body.calls[4][1]=='stand_idle_0')
   accept_population(npc_row('m',0,true,3,1),900)
   assert(#body.calls==4)
+`));
+
+test('weapon variants resolve only stock local gun paths and supported attachment geometry',()=>withRenderer(String.raw`
+  local fort=[[dynamics\weapons\wpn_fort\wpn_fort]]
+  gun_models[fort]=true
+  local config={visual=fort..'.ogf',position='-0.021, -0.1, 0',orientation='0, 0, 0',animation_slot='1',hand_dependence='1'}
+  ini_sys={section_exist=function() return true end, r_string_ex=function(_,section,name)return config[name] end}
+  accept(pose(0,0,0,0,'wpn_fort'),0)
+  frame(20)
+  assert(objects[key].body.gun.model==fort)
+  config.visual='../outside.ogf'
+  accept(pose(0,0,0,0,'wpn_fake'),100)
+  assert(not objects[key].body.gun)
+  config.visual=fort..'.ogf'
+  config.position='-0.021, 10, 0'
+  accept(pose(0,0,0,0,'wpn_bad_offset'),200)
+  assert(not objects[key].body.gun)
+`));
+
+test('reload follows a native state edge and releases the gait when interrupted',()=>withRenderer(`
+  accept(pose(0,0,0,0,'wpn_pm'),0)
+  equip('peer','wpn_pm',0,false,100,true)
+  local body=objects[key].body
+  assert(body.calls[#body.calls][1]=='norm_torso_1_reload_0')
+  local n=#body.calls
+  equip('peer','wpn_pm',0,false,300,true)
+  assert(#body.calls==n)
+  equip('peer','wpn_pm',0,false,600,false)
+  assert(body.calls[#body.calls][1]=='norm_torso_1_idle_0')
+`));
+
+test('remote peer enters and holds the stock wounded pose, then rises before resuming current equipment', () => withRenderer(`
+  accept(peer_row(0,true,1),0)
+  equip('peer','wpn_pm',2,true,50)
+  wounded('peer',true,100)
+  check_motions(idle,'norm_torso_1_aim_0','norm_torso_1_attack_0','idle_to_wounded_0')
+  local body=objects[key].body
+  assert(not body.gun and type(body.calls[4][3])=='function')
+  wounded('peer',true,200)
+  equip('peer','wpn_ak74',3,false,250,true)
+  accept(peer_row(3,false,3,1,'wpn_ak74'),300)
+  frame(450)
+  assert(#body.calls==4 and not body.gun)
+  frame(1117)
+  assert(body.calls[5][1]=='wounded_idle_0')
+  assert(combat_row('peer','peer')[5]=='wounded')
+  frame(7150)
+  assert(body.calls[6][1]=='wounded_idle_0')
+  wounded('peer',false,7200)
+  assert(body.calls[7][1]=='wounded_to_idle_0' and not aid_point('peer'))
+  equip('peer','wpn_ak74',4,false,7300)
+  wounded('peer',false,7350)
+  assert(#body.calls==7 and not body.gun)
+  frame(9233)
+  assert(body.calls[8][1]=='cr_idle_0_1' and body.gun.model==ak74)
+  equip('peer','wpn_ak74',4,false,9300)
+  assert(#body.calls==8)
+  equip('peer','wpn_ak74',5,false,9400)
+  assert(body.calls[9][1]=='cr_torso_2_attack_0')
+`));
+
+test('downed snapshots enter on creation and expose the actual world-space torso', () => withRenderer(`
+  equip('peer','wpn_pm',4,true,0)
+  wounded('peer',true,0)
+  assert(not aid_point('peer'))
+  accept(pose(10,math.pi/2,20,30,'wpn_pm'),10)
+  check_motions(idle,'wounded_idle_0')
+  local point=aid_point('peer')
+  near(point.x,9.55); near(point.y,20.32); near(point.z,30.25)
+  reject_spine=true
+  assert(not aid_point('peer'))
+  reject_spine=false
+  objects[key].body.visible=false
+  assert(not aid_point('peer'))
+  objects[key].body.visible=true
+  -- A new model from a pose snapshot still starts on the ground.
+  accept(pose(10,math.pi/2,20,30,'wpn_pm',2),100)
+  check_motions(idle,'wounded_idle_0')
+  assert(aid_point('peer'))
+  accept({},200)
+  assert(not aid_point('peer'))
+  accept(pose(10,math.pi/2,20,30),300)
+  check_motions(idle)
+  assert(not aid_point('peer'))
+`));
+
+test('missing wounded transitions fall through and a new down interrupts recovery', () => withRenderer(`
+  accept(pose(0),0)
+  zero_motion='idle_to_wounded_0'
+  wounded('peer',true,100)
+  check_motions(idle,'idle_to_wounded_0','wounded_idle_0')
+  zero_motion=nil
+  wounded('peer',false,200)
+  wounded('peer',true,300)
+  frame(1317)
+  check_motions(idle,'idle_to_wounded_0','wounded_idle_0','wounded_to_idle_0','idle_to_wounded_0','wounded_idle_0')
+  reject_motion='wounded_to_idle_0'
+  wounded('peer',false,1400)
+  local calls=objects[key].body.calls
+  assert(calls[#calls][1]==idle and not aid_point('peer'))
 `));

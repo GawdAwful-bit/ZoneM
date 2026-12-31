@@ -110,3 +110,9 @@ Each build creates a new directory under `artifacts/` and writes `artifacts/Zone
 ### Additional simulation maps
 
 With separate Cordon and Garbage workers and verified portalDir data, set agropromGame or darkscapeGame to additional, independently provisioned host directories. Set agropromGeometryDir and darkscapeGeometryDir to the matching extracted level directories for static checks. Each enabled map needs a distinct game directory. Workers start on demand. Each still owns a separate ALife world. Cross-map NPC migration, story continuity and automatic rotation remain open.
+
+## Persistent play
+
+The server writes the accepted position every two seconds while moving, on a committed map transfer, on disconnect and on shutdown. Health and downed recovery deadlines are recorded when they change. A server-confirmed corpse transfer records item ownership and a delivery receipt in one SQLite transaction. The launcher starts a clean client and the server selects the character from the authenticated identity. The retired nativeCheckpoints setting is ignored. No player needs a save slot or a local inventory backup. See [loot coverage and current limitations](loot.md).
+
+Use the [map catalogue](catalogue.md#running-extra-maps) to configure verified surface levels, separate private worker folders and a limit on resident worker processes. Worker world snapshots are server data. Keep them with the [operator backup](backups.md).

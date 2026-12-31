@@ -36,23 +36,30 @@ test('native drops require an observed reserve decrease and one nearby claimant'
   assert.deepEqual(scene.update(a, message([claim(4)], 16), 70).grants, []);
 });
 
-test('death, proximity revival, cooldown and local firing notifications stay per player', () => {
+const offerKit=(seq,id='a')=>({...action(seq,'aid',id,1),section:'medkit'});
+const treat=(seq,id,token)=>({...action(seq,'treat',id),token});
+function kits(sample,n=1){sample.inventory.kits={medkit:n};return sample}
+
+test('death, targeted first aid, cooldown and local firing notifications stay per player', () => {
   const scene = createScene();
   const down = (seq) => action(seq, 'down', 'actor');
-  const revive = (seq) => action(seq, 'revive', 'a');
+  const revive = (seq) => offerKit(seq);
   assert.equal(scene.update(a, message([down(1)]), 0).down, false);
   assert.ok(scene.update(a, message([down(2)], 32, 0.05), 100).down);
-  const peer = scene.update({ ...b, x: b.x - 6 }, magazine(1,8,[revive(1)]), 200);
+  const peer = scene.update({ ...b, x: b.x - 6 }, kits(magazine(1,8,[revive(1)])), 200);
   assert.equal(peer.peers[0].hp, 0);
   assert.ok(scene.down('a'));
-  scene.update(b, magazine(2,7,[revive(2), action(3, 'shot', 'wpn_pm', 8)]), 300);
+  const {aid}=scene.update(b,kits(magazine(2,7,[revive(2),action(3,'shot','wpn_pm',8)])),300);
+  assert.equal(aid.target,'a');
+  assert.equal(scene.down('a'),true);
+  scene.update(b,kits(magazine(3,7,[treat(4,'a',aid.token)]),0),350);
   const alive = scene.update(a, message(), 400);
   assert.equal(alive.down, false);
   assert.equal(alive.revives, 1);
   assert.equal(alive.peers[0].shots, 1);
   scene.update(a, message([down(3)], 32, 0.05), 500);
-  assert.ok(scene.update(a, message([action(4, 'revive', 'self')]), 600).down);
-  assert.equal(scene.update(a, message([action(5, 'revive', 'self')]), 20500).down, false);
+  assert.ok(scene.update(a, message([action(4, 'recover', 'self')]), 600).down);
+  assert.equal(scene.update(a, message([action(5, 'recover', 'self')]), 20500).down, false);
   scene.leave('b');
   assert.deepEqual(scene.update(a, message(), 20600).peers, []);
 });
@@ -64,9 +71,9 @@ test('reconnecting a downed player keeps the original deadline, without replayin
   scene.leave(a.id);
   scene.resumeDown(a.id, deadline);
   assert.ok(scene.down(a.id));
-  scene.update(b, message([action(1, 'revive', a.id)]), 500);
-  assert.ok(scene.update(a, message([action(1, 'revive', 'self')]), 600).down);
-  assert.equal(scene.update(a, message([action(2, 'revive', 'self')]), 20400).down, false);
+  scene.update(b, message([offerKit(1,a.id)]), 500);
+  assert.ok(scene.update(a, message([action(1, 'recover', 'self')]), 600).down);
+  assert.equal(scene.update(a, message([action(2, 'recover', 'self')]), 20400).down, false);
   assert.equal(scene.downUntil(a.id), undefined);
 });
 
@@ -120,9 +127,10 @@ test('overlapping coordinates on different maps never share drops, shots or revi
   assert.deepEqual(remote.drops, []);
   assert.deepEqual(remote.grants, []);
   scene.update(a, message([action(3, 'down', 'actor')], 16, 0.05), 30);
-  scene.update(other, message([action(2, 'revive', 'a')]), 40);
+  scene.update(other, kits(message([offerKit(2)])), 40);
   assert.equal(scene.down('a'), true);
-  const local = scene.update(b, message([action(3, 'revive', 'a'), { ...claim, seq: 4 }]), 50);
+  const {aid}=scene.update(b,kits(message([offerKit(3)])),50);
+  const local=scene.update(b,kits(message([treat(4,'a',aid.token),{...claim,seq:5}]),0),60);
   assert.equal(scene.down('a'), false);
   assert.equal(local.grants[0].count, 16);
 });
@@ -137,4 +145,50 @@ test('selected weapon models come only from supported equipment and clear on dow
   }
   scene.update(a,message([action(1,'down','actor')],32,0.05),6);
   assert.equal(scene.update(b,message(),7).peers[0].weapon,undefined);
+});
+
+test('AK and shotgun shots require compatible reserve and magazine evidence, independently of 9x18 drops',()=>{
+  const accepted=[];
+  const sim={view:()=>[],collect:()=>[],shoot:(_p,shot)=>accepted.push(shot.id)};
+  const scene=createScene(undefined,sim);
+  let seq=0;
+  const fire=(weapon,loaded,compatible,round)=>{
+    const actions=round===undefined?[]:[action(seq+1,'shot',weapon,round)];
+    const frame={...message(actions),seq:++seq,inventory:{weapon,loaded,compatible,reserve:32,hp:1}};
+    scene.update(a,frame,seq*100);
+  };
+  fire('wpn_ak74',30,16);
+  fire('wpn_ak74',30,16,30);
+  assert.deepEqual(accepted,[]);
+  fire('wpn_ak74',29,16);
+  fire('wpn_ak74',30,16,30);
+  fire('wpn_ak74',29,16);
+  fire('wpn_bm16',3,4,3);
+  fire('wpn_bm16',2,4);
+  fire('wpn_bm16',1,4,2);
+  fire('wpn_unknown',5,undefined);
+  fire('wpn_unknown',4,undefined,5);
+  assert.deepEqual(accepted,['wpn_ak74','wpn_bm16']);
+});
+
+test('aid stays on the selected wounded player and requires one observed medkit use',()=>{
+  const scene=createScene();
+  const c={...b,x:b.x+0.3,id:'closer'};
+  const d={...b,id:'other'};
+  for(const patient of [a,c]) scene.update(patient,message([action(1,'down','actor')],32,0.05),0);
+  assert.equal(scene.update(b,message([offerKit(1)]),100).aid,undefined);
+  assert.equal(scene.update(b,kits(message([offerKit(2)]),0),120).aid,undefined);
+  const {aid}=scene.update(b,kits(message([offerKit(3)])),150);
+  assert.equal(aid.target,a.id);
+  assert.equal(scene.update(d,kits(message([offerKit(1)])),200).aid,undefined);
+  scene.update(b,kits(message([treat(4,a.id,aid.token)])),210);
+  scene.update(b,kits(message([treat(5,c.id,aid.token)]),0),220);
+  scene.update(b,kits(message([treat(6,a.id,'forged')]),0),230);
+  assert.ok(scene.down(a.id) && scene.down(c.id));
+  scene.update(b,kits(message([treat(7,a.id,aid.token)]),0),240);
+  assert.ok(scene.down(c.id) && !scene.down(a.id));
+  scene.update(b,kits(message([treat(8,a.id,aid.token)]),0),250);
+  const restored=scene.update(a,message(),260);
+  assert.equal(restored.revives,1);
+  assert.equal(restored.healed,1);
 });

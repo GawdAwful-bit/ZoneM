@@ -1,10 +1,13 @@
+import {surfaceMaps,surfaceLevels} from '../src/maps.mjs';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  closeSync, constants, copyFileSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync,
-  openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync,
+  closeSync, constants, copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync,
+  openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync,
 } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { prepareGame } from '../launcher/controller.mjs';
@@ -14,11 +17,14 @@ const lockName = marker + '.lock';
 const hostScript = 'zonem_host.script';
 const zoneFile = 'worker-level.txt';
 const savedFile = 'worker-saved.txt';
-const mailboxes = ['target-status.txt','targets.txt','attacks.txt','population-out.txt', 'commands.txt', 'quit.txt', 'inventory.txt', 'results.txt', 'worker-error.txt', zoneFile, savedFile];
+const snapshotFile = 'snapshot.txt';
+const snapshotReceipt = 'worker-snapshot-saved.txt';
+const mailboxes = ['target-status.txt','targets.txt','attacks.txt','population-out.txt', 'commands.txt', 'quit.txt', 'inventory.txt', 'results.txt', 'worker-error.txt', zoneFile, savedFile, snapshotFile, snapshotReceipt];
 const executable = join('bin', 'AnomalyDX11.exe');
-const startLocations = new Map([['l01_escape', 'rookie_village'], ['l02_garbage', 'train_hangar'], ['l03_agroprom','factory_complex'], ['k01_darkscape','dasc_sawwill']]);
+const startLocations = new Map(surfaceLevels.map(level=>[level,surfaceMaps[level].label]));
 const maxSaveBytes = 512 * 1024 * 1024;
-const saveStem = /^zonem_(l01_escape|l02_garbage|l03_agroprom|k01_darkscape)_[0-9a-f]{32}$/;
+const saveTimeoutMs = 30000;
+const saveStem = new RegExp('^zonem_('+surfaceLevels.join('|')+')_[0-9a-f]{32}$');
 const saveExtensions = ['.scop', '.scoc', '.dds'];
 
 const entry = (path) => lstatSync(path, { throwIfNoEntry: false });
@@ -123,24 +129,28 @@ async function waitForExit(exited, timeout) {
   }
 }
 
-function fingerprint(save, flush = false) {
+async function fingerprint(save, flush = false) {
   const info = entry(save);
   if (!info?.isFile() || info.size < 1 || info.size > maxSaveBytes)
     throw Error(`Expected a nonempty native save of at most 512 MiB at ${save}`);
-  const fd = openSync(save, flush ? 'r+' : 'r');
+  const file = await open(save, flush ? 'r+' : 'r');
   const hash = createHash('sha256');
   const buffer = Buffer.allocUnsafe(1024 * 1024);
   let size = 0;
   try {
-    for (let count; (count = readSync(fd, buffer)) > 0;) {
-      size += count;
+    for (;;) {
+      const { bytesRead } = await file.read(buffer);
+      if (!bytesRead) break;
+      size += bytesRead;
       if (size > info.size) throw Error(`Native save changed while reading: ${save}`);
-      hash.update(buffer.subarray(0, count));
+      hash.update(buffer.subarray(0, bytesRead));
     }
-    if (size !== info.size) throw Error(`Native save changed while reading: ${save}`);
-    if (flush) fsyncSync(fd);
+    const after = await file.stat();
+    if (size !== info.size || after.size !== info.size || after.mtimeMs !== info.mtimeMs || after.ino !== info.ino)
+      throw Error(`Native save changed while reading: ${save}`);
+    if (flush) await file.sync();
   } finally {
-    closeSync(fd);
+    await file.close();
   }
   return { size, sha256: hash.digest('hex') };
 }
@@ -195,15 +205,15 @@ function readSaveManifest(manifest, level) {
   return saved;
 }
 
-function resumeSave(saves, manifest, level) {
+async function resumeSave(saves, manifest, level) {
   try {
     const saved = readSaveManifest(manifest, level);
     if (!saved) return;
-    const actual = fingerprint(join(saves, saved.stem + '.scop'));
+    const actual = await fingerprint(join(saves, saved.stem + '.scop'));
     if (actual.size !== saved.size || actual.sha256 !== saved.sha256) throw Error('Native save checksum mismatch.');
     const companion = join(saves, saved.stem + '.scoc');
     if (saved.companion !== null) {
-      const sidecar = fingerprint(companion);
+      const sidecar = await fingerprint(companion);
       if (sidecar.size !== saved.companion?.size || sidecar.sha256 !== saved.companion?.sha256)
         throw Error('Script save checksum mismatch.');
     } else if (entry(companion)) {
@@ -223,7 +233,9 @@ function finishSaveCleanup(saves, journal, level, current) {
     (recorded.base !== null && !belongsToLevel(recorded.base, level)) ||
     (recorded.retired !== null && !belongsToLevel(recorded.retired, level)) ||
     (recorded.pending === recorded.base || recorded.pending === recorded.retired) ||
-    (recorded.retired !== null && (recorded.base === null || recorded.retired === recorded.base)))
+    (recorded.retired !== null && (recorded.base === null || recorded.retired === recorded.base)) ||
+    (recorded.abandoned !== undefined && (!belongsToLevel(recorded.abandoned, level) ||
+      [recorded.pending, recorded.base, recorded.retired].includes(recorded.abandoned))))
     throw Error(`Invalid worker save cleanup journal: ${journal}`);
 
   // The manifest rename is the commit point. A crash can leave the same
@@ -236,9 +248,9 @@ function finishSaveCleanup(saves, journal, level, current) {
     throw Error(`Worker cleanup journal does not match the committed save: ${journal}`);
 
   const obsolete = pendingIsCurrent ? recorded.retired : recorded.pending;
-  if (obsolete) {
+  for (const stem of [obsolete, recorded.abandoned].filter(Boolean)) {
     for (const ext of saveExtensions) {
-      const path = join(saves, obsolete + ext);
+      const path = join(saves, stem + ext);
       const info = entry(path);
       if (!info) continue;
       if (!info.isFile()) throw Error(`Cannot clean up a non-regular worker save file: ${path}`);
@@ -248,20 +260,19 @@ function finishSaveCleanup(saves, journal, level, current) {
   unlinkSync(journal);
 }
 
-function commitSave(saves, manifest, level, stem, dir, current) {
-  const receipt = join(dir, savedFile);
+function readReceipt(receipt) {
   const info = entry(receipt);
-  const acknowledged = info?.isFile() && info.size <= 96 && readFileSync(receipt, 'utf8');
-  if (acknowledged !== `${stem} marshal\n` && acknowledged !== `${stem} native\n`)
-    throw Error(`The worker did not validate its ${level} save. The previous save was preserved.`);
-  const data = fingerprint(join(saves, stem + '.scop'), true);
+  if (info?.isFile() && info.size <= 96) return readFileSync(receipt, 'utf8');
+}
+
+async function fingerprintGeneration(saves, level, stem, mode, current) {
+  const data = await fingerprint(join(saves, stem + '.scop'), true);
   const companionPath = join(saves, stem + '.scoc');
-  const companion = acknowledged === `${stem} marshal\n` || entry(companionPath)
-    ? fingerprint(companionPath, true)
+  const companion = mode === 'marshal' || entry(companionPath)
+    ? await fingerprint(companionPath, true)
     : null;
   const next = { version: 1, level, stem, ...data, companion };
   if (current) next.previous = saveRecord(current, level);
-  writeSaveJson(manifest, next);
   return next;
 }
 
@@ -276,9 +287,10 @@ export async function startWorker(root, { level = 'l01_escape', persist = false 
   const lock = join(game, lockName);
   closeSync(openSync(lock, 'wx', 0o600));
   let boot, child, dir, saves, manifest, journal, current;
+  let overlay;
   const cleanup = () => {
     try {
-      boot?.restore();
+      try { boot?.restore(); } finally { if(overlay) unlinkSync(overlay); }
     } finally {
       unlinkSync(lock);
     }
@@ -290,13 +302,27 @@ export async function startWorker(root, { level = 'l01_escape', persist = false 
     manifest = join(saves, `zonem-${level}.json`);
     journal = join(saves, `.zonem-${level}-cleanup.json`);
     if (persist) {
-      current = resumeSave(saves, manifest, level);
+      current = await resumeSave(saves, manifest, level);
       finishSaveCleanup(saves, journal, level, current);
+      for (const path of [manifest + '.tmp', journal + '.tmp']) {
+        if (!entry(path)) continue;
+        requireFile(path);
+        unlinkSync(path);
+      }
     }
     const resume = current?.stem;
     directory(join(app, 'screenshots'));
     const gamedata = directory(join(game, 'gamedata'));
     const configs = directory(join(gamedata, 'configs'));
+    if (!resume && surfaceMaps[level].overlay) {
+      // The isolated new-game worker reads this section before player admission.
+      // Never overwrite an existing plugin or touch the source game.
+      const startFile=join(directory(join(configs,'plugins')),'new_game_start_locations.ltx');
+      const [lvid,gvid,x,y,z]=surfaceMaps[level].overlay;
+      const content=['['+location+']','lvid = '+lvid,'gvid = '+gvid,'x = '+x,'y = '+y,'z = '+z,''].join('\r\n');
+      writeFileSync(startFile,content,{flag:'wx'});
+      overlay=startFile;
+    }
     for (const file of [hostScript, 'zonem_targets.script']) installScript(directory(join(gamedata, 'scripts')),file);
     for (const name of mailboxes) rmSync(join(dir, name), { force: true });
     rmSync(join(game, 'zonem-fs.ltx'), { force: true });
@@ -317,28 +343,59 @@ export async function startWorker(root, { level = 'l01_escape', persist = false 
       boot.args[launch] = `server(${resume}/single/alife/load)`;
     }
     writeFileSync(join(dir, zoneFile), level + '\n', { flag: 'wx' });
-    child = spawn(join(game, executable), boot.args, { cwd: game, windowsHide: true, stdio: 'ignore' });
+    child = spawn(join(game, executable), boot.args, {
+      cwd: game, windowsHide: true, stdio: 'ignore',
+      // Only the separately compiled worker experiment understands this flag.
+      env: {...process.env,ZONEM_WORKER_MODE:'1'},
+    });
   } catch (error) {
     cleanup();
     throw error;
   }
 
-  let cleanupError, saveError, requestedSave, forced = false;
+  let cleanupError, saveError, requestedSave, abandonedSnapshot, forced = false, closed = false;
+  let stopping, snapshotting;
+  const running = () => !closed && child.exitCode === null && child.signalCode === null;
+  function beginSave(abandoned) {
+    const stem = `zonem_${level}_${randomUUID().replaceAll('-', '')}`;
+    if ([current?.stem, current?.previous?.stem, abandoned].includes(stem) ||
+      saveExtensions.some((extension) => entry(join(saves, stem + extension))))
+      throw Error(`The new worker save name is already in use: ${stem}`);
+    writeSaveJson(journal, {
+      version: 1, level, pending: stem, base: current?.stem ?? null, retired: current?.previous?.stem ?? null,
+      ...(abandoned && { abandoned }),
+    });
+    return stem;
+  }
+  async function publishSave(stem, mode, live) {
+    const next = await fingerprintGeneration(saves, level, stem, mode, current);
+    if (live && !running()) throw Error(`The ${level} worker exited during a snapshot. The previous save was preserved.`);
+    writeSaveJson(manifest, next);
+    current = next;
+  }
+  const { promise: processClosed, resolve: markClosed } = Promise.withResolvers();
   const exited = new Promise((done) => {
     // close also fires when spawn fails, after the error event.
-    child.once('close', (code, signal) => {
+    child.once('close', async (code, signal) => {
+      closed = true;
+      markClosed();
+      if (snapshotting) await snapshotting.catch(() => {});
       try {
         if (requestedSave) {
           if (forced || code !== 0 || signal)
             throw Error(`The ${level} worker did not exit cleanly. The previous save was preserved.`);
-          current = commitSave(saves, manifest, level, requestedSave, dir, current);
+          const acknowledged = readReceipt(join(dir, savedFile));
+          const mode = acknowledged === `${requestedSave} marshal\n` ? 'marshal' :
+            acknowledged === `${requestedSave} native\n` ? 'native' : undefined;
+          if (!mode) throw Error(`The worker did not validate its ${level} save. The previous save was preserved.`);
+          await publishSave(requestedSave, mode, false);
         }
       } catch (error) {
         saveError ??= error;
       }
       // Reclaim failed attempts too, but only after the process has stopped.
       try {
-        if (requestedSave) finishSaveCleanup(saves, journal, level, current);
+        if (persist) finishSaveCleanup(saves, journal, level, current);
       } catch (error) {
         saveError = saveError ? new AggregateError([saveError, error], saveError.message) : error;
       }
@@ -362,20 +419,79 @@ export async function startWorker(root, { level = 'l01_escape', persist = false 
     throw error;
   }
 
-  let stopping;
+  async function removeSnapshotRequest(request) {
+    for (let attempt = 0; !closed; attempt++) {
+      try {
+        rmSync(request, { force: true });
+        return;
+      } catch (error) {
+        if (attempt === 4 || !['EBUSY', 'EPERM', 'EACCES'].includes(error.code)) throw error;
+      }
+      await delay(50);
+    }
+  }
+
+  async function captureSnapshot() {
+    finishSaveCleanup(saves, journal, level, current);
+    const stem = beginSave();
+    const request = join(dir, snapshotFile);
+    const receipt = join(dir, snapshotReceipt);
+    let issued = false, finished = false;
+    try {
+      const fd = openSync(request, 'wx');
+      issued = true;
+      try { writeFileSync(fd, `save ${stem}\n`); }
+      finally { closeSync(fd); }
+
+      const deadline = performance.now() + saveTimeoutMs;
+      while (running()) {
+        let acknowledged;
+        try { acknowledged = readReceipt(receipt); }
+        catch (error) {
+          // Monolith may be writing the receipt during this poll.
+          if (!['ENOENT', 'EBUSY', 'EPERM', 'EACCES'].includes(error.code)) throw error;
+        }
+        if (acknowledged === `${stem} unavailable\n`) {
+          finished = true;
+          throw Error(`The ${level} worker could not start a live save with script state.`);
+        }
+        if (acknowledged === `${stem} marshal\n`) {
+          finished = true;
+          await publishSave(stem, 'marshal', true);
+          return { stem };
+        }
+        if (performance.now() >= deadline)
+          throw Error(`Timed out waiting for the ${level} worker snapshot. The previous save was preserved.`);
+        await delay(100);
+      }
+      throw Error(`The ${level} worker exited during a snapshot. The previous save was preserved.`);
+    } finally {
+      // The close handler owns cleanup once it has released the worker lock.
+      if (!closed) {
+        if (issued && !finished) abandonedSnapshot = stem;
+        try {
+          if (issued) await removeSnapshotRequest(request);
+        } finally {
+          if (!closed && !abandonedSnapshot) finishSaveCleanup(saves, journal, level, current);
+        }
+      }
+    }
+  }
+
+  function snapshot() {
+    if (!persist) return Promise.reject(Error('Live worker snapshots require persistence.'));
+    if (stopping || !running()) return Promise.reject(Error('The worker is stopping or has exited.'));
+    if (abandonedSnapshot) return Promise.reject(Error('An earlier live save is unresolved until the worker stops.'));
+    snapshotting ??= captureSnapshot().finally(() => { snapshotting = undefined; });
+    return snapshotting;
+  }
+
   async function stop() {
     return (stopping ??= (async () => {
-      if (child.exitCode === null && child.signalCode === null) {
+      if (snapshotting) await snapshotting.catch(() => {});
+      if (running()) {
         try {
-          if (persist) {
-            const stem = `zonem_${level}_${randomUUID().replaceAll('-', '')}`;
-            if (saveExtensions.some((extension) => entry(join(saves, stem + extension))))
-              throw Error(`The new worker save name is already in use: ${stem}`);
-            writeSaveJson(journal, {
-              version: 1, level, pending: stem, base: current?.stem ?? null, retired: current?.previous?.stem ?? null,
-            });
-            requestedSave = stem;
-          }
+          if (persist) requestedSave = beginSave(abandonedSnapshot);
           writeFileSync(join(dir, 'quit.txt'), requestedSave ? `save ${requestedSave}\n` : 'quit\n', { flag: 'wx' });
         } catch (error) {
           if (persist || error.code !== 'EEXIST') {
@@ -384,13 +500,14 @@ export async function startWorker(root, { level = 'l01_escape', persist = false 
             child.kill();
           }
         }
-        if (!(await waitForExit(exited, persist ? 30000 : 5000))) {
+        if (!(await waitForExit(processClosed, persist ? saveTimeoutMs : 5000))) {
           forced = true;
           child.kill();
         }
-        if (!(await waitForExit(exited, 5000))) {
+        if (!(await waitForExit(processClosed, 5000))) {
           throw Error('The worker did not exit after termination.');
         }
+        await exited;
       } else {
         await exited;
         if (persist) throw Error(`The ${level} worker exited before a save could be requested. The previous save was preserved.`);
@@ -398,7 +515,7 @@ export async function startWorker(root, { level = 'l01_escape', persist = false 
       if (saveError || cleanupError) throw saveError ?? cleanupError;
     })());
   }
-  return { dir, stop, child };
+  return { dir, snapshot, stop, child };
 }
 
 if (import.meta.main) {

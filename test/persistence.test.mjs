@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
@@ -100,4 +101,59 @@ test('visibility settings honor near, far, cross-cell and nearest limits', () =>
   assert.deepEqual(visible(20, 3), ['a', 'c']);
   assert.deepEqual(visible(25, 1), ['a', 'c']);
   assert.deepEqual(visible(25, 2), ['a', 'c', 'b']);
+});
+
+test('durable health and recovery survive a fresh world connection',t=>{
+  const file=temp(t);
+  let db=new DatabaseSync(file);
+  let world=openWorld(db);
+  const p={...session('alpha'),characterId:world.character('alpha').id};
+  world.checkpoint([p]);
+  const deadline=Date.now()+20000;
+  world.saveVitals(p.characterId,0.05,deadline);
+  assert.throws(()=>world.saveVitals(p.characterId,NaN),/Invalid/);
+  db.close();
+  db=new DatabaseSync(file);
+  try{
+    world=openWorld(db);
+    assert.deepEqual(world.vitals(world.character('alpha').id),{hp:0.05,recoverAt:deadline});
+    assert.equal(world.vitals(world.character('bravo').id),undefined);
+    world.saveVitals(p.characterId,0.35);
+    assert.deepEqual(world.vitals(p.characterId),{hp:0.35,recoverAt:null});
+  }finally{db.close()}
+});
+
+test('consumed loot cannot be restored in full, transferred or recreated by native inventory samples',t=>{
+  const path=temp(t);
+  const db=new DatabaseSync(path);
+  try {
+    const w=openWorld(db),p={...session('alpha'),characterId:w.character('alpha').id};
+    w.checkpoint([p]);
+    const id=p.characterId;
+    const item={id:randomUUID(),section:'ammo_12x70_buck',count:2,ammo:8,condition:1};
+    w.confirmLoot(id,item);
+    const run=randomUUID(),mirror=w.liveInventory(id,run);
+    assert.deepEqual(mirror.next(),[item]);
+    w.loot.acknowledge(id,[item.id]);
+    mirror.acknowledge([item.id]);
+    assert.deepEqual(mirror.track(),[item.section]);
+    const sample=n=>mirror.observe({[item.section]:n});
+    sample(0); // Engine ownership has yet to appear.
+    sample(16);
+    sample(14);
+    sample(14);
+    sample(999);
+    assert.throws(()=>w.inventory.drop(id,'drop',item.id,0,{level:'l01_escape',x:0,y:0,z:0}),/ITEM_CHANGED/);
+    assert.deepEqual(w.liveInventory(id,run).next(),[]);
+    assert.equal(w.confirmLoot(id,item),'acknowledged');
+    const next=w.liveInventory(id,randomUUID());
+    const parts=next.next();
+    assert.deepEqual(parts.map(p=>p.ammo),[8,6]);
+    next.acknowledge(parts.map(p=>p.id));
+    assert.deepEqual(next.track(),[item.section]);
+    next.observe({[item.section]:14});
+    next.observe({[item.section]:0});
+    assert.deepEqual(w.liveInventory(id,randomUUID()).next(),[]);
+    assert.deepEqual(w.loot.pending(id),[]);
+  } finally {db.close()}
 });

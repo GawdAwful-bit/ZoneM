@@ -11,6 +11,7 @@ import {
   mkdtempSync,
   openSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   statSync,
@@ -20,12 +21,12 @@ import { createServer } from 'node:net';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { loadConfig } from './server.mjs';
+import { loadConfig, surfaceLevels } from './server.mjs';
 
 const sidecars = ['-wal', '-shm', '-journal'];
 const restoreLock = '.restore-lock';
 const workerLock = '.zonem-host.lock';
-const levels = ['l01_escape','l02_garbage','l03_agroprom','k01_darkscape'];
+const requiredWorkerSaves = new Set(['l01_escape', 'l02_garbage']);
 const maxWorkerSaveBytes = 512 * 1024 * 1024;
 
 function entry(path) {
@@ -305,6 +306,31 @@ function workerSaves(root) {
   return checkedDirectory(join(checkedDirectory(join(root, 'appdata')), 'zonem_saves'));
 }
 
+function workerSaveSource(root, level) {
+  if (requiredWorkerSaves.has(level)) return workerSaves(root);
+  const app = join(root, 'appdata');
+  if (!entry(app)) return;
+  checkedDirectory(app);
+  const saves = join(app, 'zonem_saves');
+  const manifest = join(saves, `zonem-${level}.json`);
+  let hasSaveArtifacts = false;
+  if (entry(saves)) {
+    checkedDirectory(saves);
+    if (entry(manifest)) return saves;
+    hasSaveArtifacts = readdirSync(saves).some((file) => {
+      const name = file.toLowerCase();
+      return name.startsWith('.zonem-save-') || surfaceLevels.some((zone) =>
+        name.startsWith(`zonem_${zone}_`) ||
+        [`zonem-${zone}.json`, `zonem-${zone}.json.tmp`,
+          `.zonem-${zone}-cleanup.json`, `.zonem-${zone}-cleanup.json.tmp`].includes(name));
+    });
+  }
+  const mailboxes = join(app, 'zonem');
+  const hasStarted = entry(mailboxes) && entry(join(checkedDirectory(mailboxes), 'worker-level.txt'));
+  if (hasSaveArtifacts || hasStarted)
+    throw Error(`Missing committed worker save manifest for ${level} with existing worker state: ${manifest}`);
+}
+
 async function copyWorkerSave(source, target, level, expectedManifest) {
   const name = `zonem-${level}.json`;
   const original = join(source, name);
@@ -334,8 +360,18 @@ async function copyWorkerSave(source, target, level, expectedManifest) {
   return expectedManifest ?? digest(copied);
 }
 
+function configuredWorkers(config) {
+  return Object.entries({
+    l01_escape: config.simulationGame,
+    l02_garbage: config.garbageGame,
+    l03_agroprom: config.agropromGame,
+    k01_darkscape: config.darkscapeGame,
+    ...config.additionalWorkers,
+  }).filter(([, root]) => root);
+}
+
 function protectivePaths(directory, config) {
-  return [...privateFiles(directory, config), config.database, config.simulationGame, config.garbageGame, config.agropromGame, config.darkscapeGame];
+  return [...privateFiles(directory, config), config.database, ...configuredWorkers(config).map(([, root]) => root)];
 }
 
 async function createBundle(destination, protectedRoots, populate) {
@@ -363,8 +399,7 @@ function bundledWorker(root, level) {
 export async function backupWorkerBundle(directory, destination) {
   if (!destination) throw Error('Specify the path to a new worker bundle folder.');
   const config = loadConfig(directory);
-  const workers = [[levels[0], config.simulationGame], [levels[1], config.garbageGame],[levels[2],config.agropromGame],[levels[3],config.darkscapeGame]]
-    .filter(([, root]) => root).map(([level, root]) => [level, canonical(root)]);
+  const workers = configuredWorkers(config).map(([level, root]) => [level, canonical(root)]);
   if (!workers.length) throw Error('Configure a dedicated simulation worker before backing up worker saves.');
   if (workers.some(([,path],i)=>protectedPath(path,workers.filter((_,j)=>j!==i).map(([,dir])=>dir))))
     throw Error('Zones must use separate worker folders.');
@@ -391,11 +426,16 @@ export async function backupWorkerBundle(directory, destination) {
         const snapshot = join(output, 'world.sqlite');
         await publishSnapshot(source, snapshot);
         const committed = {};
+        const omittedWorkers = [];
         for (const [level, root] of workers) {
-          committed[level] = await copyWorkerSave(workerSaves(root), bundledWorker(output, level), level);
+          const saves = workerSaveSource(root, level);
+          if (saves) committed[level] = await copyWorkerSave(saves, bundledWorker(output, level), level);
+          else omittedWorkers.push(level);
         }
+        if (!Object.keys(committed).length) throw Error('No configured worker has a committed save.');
         writeManifest(join(output, 'bundle.json'), {
           version: 1, database: await digest(snapshot), workers: committed,
+          ...(omittedWorkers.length && { omittedWorkers }),
         });
       });
     } finally {
@@ -426,12 +466,18 @@ export async function restoreWorkerBundle(directory, input, destination) {
   checkedDirectory(bundle);
   const manifest = readManifest(join(bundle, 'bundle.json'));
   const zones = Object.entries(manifest?.workers ?? {});
+  const omitted = manifest?.omittedWorkers;
   if (manifest?.version !== 1 || !validDigest(manifest.database) || !zones.length ||
-    zones.some(([level, expected]) => !levels.includes(level) || !validDigest(expected)))
+    zones.some(([level, expected]) => !surfaceLevels.includes(level) || !validDigest(expected)) ||
+    (omitted !== undefined && (!Array.isArray(omitted) || !omitted.length || new Set(omitted).size !== omitted.length ||
+      omitted.some((level) => !surfaceLevels.includes(level) || requiredWorkerSaves.has(level) ||
+        Object.hasOwn(manifest.workers, level)))))
     throw Error(`Invalid worker bundle manifest: ${join(bundle, 'bundle.json')}`);
   const snapshot = join(bundle, 'world.sqlite');
   requireStandalone(snapshot);
   const sourceWorkers = checkedDirectory(join(bundle, 'workers'));
+  if (omitted?.some((level) => entry(join(sourceWorkers, level))))
+    throw Error('The worker bundle contains files for a map marked as omitted.');
   const guard = await reserveListener(config, 'restoring worker saves');
   try {
     return await createBundle(destination, [...protectivePaths(directory, config), bundle], async (output) => {
@@ -448,11 +494,18 @@ export async function restoreWorkerBundle(directory, input, destination) {
         const source = workerSaves(checkedDirectory(join(sourceWorkers, level)));
         await copyWorkerSave(source, bundledWorker(output, level), level, expected);
       }
-      writeManifest(join(output, 'bundle.json'), { version: 1, database: manifest.database, workers: manifest.workers });
+      writeManifest(join(output, 'bundle.json'), {
+        version: 1, database: manifest.database, workers: manifest.workers, ...(omitted && { omittedWorkers: omitted }),
+      });
     });
   } finally {
     await new Promise((done) => guard.close(done));
   }
+}
+
+function reportOmittedWorkers(output) {
+  const { omittedWorkers } = readManifest(join(output, 'bundle.json'));
+  if (omittedWorkers?.length) console.log(`No committed save for unused maps: ${omittedWorkers.join(', ')}`);
 }
 
 const script = fileURLToPath(import.meta.url);
@@ -461,9 +514,13 @@ if (process.argv[1] && resolve(process.argv[1]) === script) {
   try {
     const directory = dirname(script);
     if (path === '--with-worker-saves' && command === 'backup' && extra.length === 1) {
-      console.log(`World and worker saves backed up to ${await backupWorkerBundle(directory, extra[0])}`);
+      const output = await backupWorkerBundle(directory, extra[0]);
+      console.log(`World and worker saves backed up to ${output}`);
+      reportOmittedWorkers(output);
     } else if (path === '--with-worker-saves' && command === 'restore' && extra.length === 2) {
-      console.log(`World and worker saves restored to ${await restoreWorkerBundle(directory, ...extra)}`);
+      const output = await restoreWorkerBundle(directory, ...extra);
+      console.log(`World and worker saves restored to ${output}`);
+      reportOmittedWorkers(output);
     } else if (path === '--with-worker-saves' || extra.length ||
       !['backup', 'restore'].includes(command) || (command === 'restore' && !path)) {
       throw Error([

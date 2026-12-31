@@ -1,5 +1,6 @@
-const section = 'wpn_pm';
-const pmCapacity = 8; // Stock Anomaly 1.5.3 w_pm.ltx, ordinary wpn_pm section.
+// Explicit base weapon sections use the stock Anomaly 1.5.3 magazines.
+// Other weapons still require a real observation for every claimed shot.
+const capacities = new Map([['wpn_pm',8],['wpn_ak74',30],['wpn_bm16',2]]);
 const maxBatch = 6; // Scene action limit.
 const maxReserve = 100000;
 const actorId = /^[A-Za-z0-9_-]{1,40}$/;
@@ -20,7 +21,9 @@ function matches({ count }, { before, after }) {
 
 // One instance per authenticated scene session. Only observed magazine
 // decrements create evidence, and each decrement can confirm one intent.
-export function createShotPolicy({ windowMs = 1200 } = {}) {
+export function createShotPolicy({ windowMs = 1200, section='wpn_pm' } = {}) {
+  if(typeof section!=='string' || !/^wpn_[a-z0-9_]{1,59}$/.test(section)) throw Error('Invalid weapon section');
+  const capacity=capacities.get(section)??512;
   if (!integer(windowMs, 1, 5000)) throw new RangeError('Shot policy window must be 1–5000 ms');
   let actor, lastFrame = -1, lastAction = -1, lastAt = -Infinity, previous, reload;
   let evidence = [], pending = [];
@@ -43,7 +46,7 @@ export function createShotPolicy({ windowMs = 1200 } = {}) {
         !Array.isArray(frame.actions) || frame.actions.length > maxBatch) return [];
     const { inventory } = frame;
     if (!inventory || typeof inventory.weapon !== 'string' || !integer(inventory.reserve, 0, maxReserve) ||
-        !integer(inventory.loaded, 0, inventory.weapon === section ? pmCapacity : 4096)) return [];
+        !integer(inventory.loaded, 0, inventory.weapon === section ? capacity : 4096)) return [];
     const { weapon, loaded, reserve } = inventory;
     actor = pose.id;
     lastFrame = frame.seq;
@@ -53,7 +56,7 @@ export function createShotPolicy({ windowMs = 1200 } = {}) {
       if (!action || action.type !== 'shot' || action.id !== section ||
           !integer(action.seq, 1, Number.MAX_SAFE_INTEGER) || action.seq <= lastAction) continue;
       lastAction = action.seq;
-      if (integer(action.count, 0, pmCapacity) && Array.isArray(action.ray) && action.ray.length === 6 &&
+      if (integer(action.count, 0, capacity) && Array.isArray(action.ray) && action.ray.length === 6 &&
           [...action.ray].every(Number.isFinite)) shots.push(action);
     }
 
@@ -99,7 +102,7 @@ export function createShotPolicy({ windowMs = 1200 } = {}) {
     for (const action of shots) {
       const { count, ray } = action;
       if (acceptedCounts.has(count) ||
-          pending.some((intent) => intent.action.count === count) || pending.length >= pmCapacity) continue;
+          pending.some((intent) => intent.action.count === count) || pending.length >= capacity) continue;
       if (!evidence.some((round) => matches(action, round)) && (loaded === 0 || count > loaded)) continue;
       // Keep the server pose at intent arrival. A later sample can confirm
       // consumption even after the shooter has moved or turned.

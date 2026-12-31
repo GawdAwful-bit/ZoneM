@@ -23,8 +23,40 @@ local held_models = {
 local aim_variant = {idle=0, crouch=0, walk=2, lowwalk=2, run=3}
 local ready_variant = {idle="idle_0", walk="walk_0", run="run_0"}
 
+-- Additional stock variants use only the local game database. The network
+-- supplies a section identifier, never a model, attachment offset or path.
+local function read_weapon(section)
+    if not ini_sys or not ini_sys:section_exist(section) then return end
+    local function field(name) return ini_sys:r_string_ex(section,name) end
+    if tonumber(field('hand_dependence'))~=1 then return end
+    local slot=tonumber(field('animation_slot'))
+    if slot~=1 and slot~=2 and slot~=3 then return end
+    local path=field('visual')
+    if not path then return end
+    path=path:lower():gsub('/','\\'):gsub('%.ogf$','')
+    if #path>150 or not path:match('^dynamics\\weapons\\[a-z0-9_\\%-]+$') or path:find('\\\\',1,true) then return end
+    local function triple(v)
+        local result={}
+        for n in (v or ''):gmatch('[^,%s]+') do
+            local x=tonumber(n)
+            if not x or x~=x then return end
+            result[#result+1]=x
+        end
+        if #result==3 then return result end
+    end
+    local pos,rot=triple(field('position')),triple(field('orientation'))
+    if not pos or not rot or rot[1]~=0 or rot[3]~=0 or math.abs(rot[2])>90 then return end
+    for _,coord in ipairs(pos) do if math.abs(coord)>0.6 then return end end
+    return {model=path,offset=pos,pitch=rot[2],slot=slot}
+end
+
 local function held_section(section)
-    if type(section) == "string" and held_models[section] then return section end
+    if type(section)~='string' or #section>63 or not section:match('^wpn_[a-z0-9_]+$') then return end
+    if held_models[section]==nil then
+        local ok,spec=pcall(read_weapon,section)
+        if ok and spec then held_models[section]=spec end
+    end
+    if held_models[section] then return section end
 end
 
 local function attack_serial(value)
@@ -174,19 +206,19 @@ local function finger_position(body, held)
     if ok then return pos end
 end
 
-local function play_shot(body, t, serial, now, crouched)
+local function play_shot(body, t, serial, now, crouched, reload)
     if t.recover or not t.held or t.held.disabled then return false end
-    local clip = (crouched and "cr_torso_" or "norm_torso_") .. t.held.slot .. "_attack_0"
+    local clip = (crouched and "cr_torso_" or "norm_torso_") .. t.held.slot .. (reload and "_reload_0" or "_attack_0")
     if t.held.shot_failed == clip then return false end
     -- A whole-body one-shot. A no-op callback prevents the engine from
     -- inserting its default idle before the renderer resumes the right gait.
     local ok, duration = pcall(body.play_motion, body, clip, false, 1, finish_in_frame)
-    if not ok or type(duration) ~= "number" or duration <= 0 or duration > 2000 or duration ~= duration then
+    if not ok or type(duration) ~= "number" or duration <= 0 or duration > (reload and 6000 or 2000) or duration ~= duration then
         t.held.shot_failed = clip
         t.clip = nil
         return false
     end
-    t.reaction = {kind="shot", serial=serial, clip=clip, length=duration, start=now,
+    t.reaction = {kind=reload and "reload" or "shot", serial=serial, clip=clip, length=duration, start=now,
         finger=finger_position(body, t.held), peak=0, samples=0}
     t.recover, t.clip = now + duration, clip
     return true
@@ -208,7 +240,7 @@ local function clear_reaction(t)
 end
 
 local function cancel_changed_weapon(t, section)
-    if t.weapon ~= section and t.recover and t.reaction.kind == "shot" then clear_reaction(t) end
+    if t.weapon ~= section and t.recover and (t.reaction.kind == "shot" or t.reaction.kind=="reload") then clear_reaction(t) end
     t.weapon = section
 end
 
@@ -242,7 +274,7 @@ local function set_gait(object, t, gait)
     if crouched then gait = stationary and "crouch" or "lowwalk"
     elseif stationary then gait = "idle"
     elseif gait == "lowwalk" then gait = "walk" end
-    if t.recover then t.gait = gait; return end
+    if t.recover or t.wound_phase then t.gait = gait; return end
     local body = object:get_attachment("body")
     if not body then return end
     local held = t.held
@@ -265,30 +297,110 @@ local function set_gait(object, t, gait)
     end
 end
 
+local wound_clips = {wounded_enter="idle_to_wounded_0", wounded="wounded_idle_0", wounded_rise="wounded_to_idle_0"}
+
+local function play_wound(body, t, phase, now)
+    local clip = wound_clips[phase]
+    local ok, duration = pcall(body.play_motion, body, clip, false, 1, finish_in_frame)
+    t.wound_phase, t.wound_at, t.wound_until = phase, now, nil
+    t.clip = ok and clip or nil
+    if ok and type(duration) == "number" and duration > 0 and duration <= 10000 then
+        t.wound_until = now + duration
+    end
+    return t.wound_until
+end
+
+local function finish_wound(object, body, t)
+    t.wound_phase, t.wound_at, t.wound_until, t.clip = nil, nil, nil, nil
+    sync_held(t, body, t.weapon)
+    if t.idle_only then
+        t.clip = motions.idle
+        pcall(body.play_motion, body, motions.idle, false, 1)
+    else
+        set_gait(object, t, t.gait)
+    end
+end
+
+local function begin_wound(body, t, now, entering)
+    if t.recover then clear_reaction(t) end
+    remove_held(body)
+    t.held = nil
+    if entering and play_wound(body, t, "wounded_enter", now) then return end
+    play_wound(body, t, "wounded", now)
+end
+
+local function valid_peer_id(id)
+    return type(id) == "string" and #id > 0 and #id <= 64 and id:match("^[%w_%.%-]+$")
+end
+
+function wounded(id, down, now)
+    if not valid_peer_id(id) or type(down) ~= "boolean" or type(now) ~= "number" or not (math.abs(now) < math.huge) then return end
+    local scene = scene_equipment[id] or {}
+    scene.down = down or nil
+    scene_equipment[id] = scene
+    local t = tracks[id]
+    if not t then return end
+    local object = level.get_attachment(key(id))
+    local body = object and object:get_attachment("body")
+    if not body then return end
+    if down and (not t.wound_phase or t.wound_phase == "wounded_rise") then
+        begin_wound(body, t, now, true)
+    elseif not down and t.wound_phase and t.wound_phase ~= "wounded_rise" then
+        if not play_wound(body, t, "wounded_rise", now) then finish_wound(object, body, t) end
+    end
+end
+
+function aid_point(id)
+    local t = tracks[id]
+    if not t or not t.clip or (t.wound_phase ~= "wounded" and t.wound_phase ~= "wounded_enter") then return end
+    local object = level.get_attachment(key(id))
+    local body = object and object:get_attachment("body")
+    if not body or not object:get_visible() or not body:get_visible() then return end
+    local ok, point = pcall(function()
+        local bone = body:bone_id("bip01_spine2")
+        if not valid_grip_bone(bone) or not body:bone_visible(bone) then return end
+        body:force_update_xform(false)
+        return body:bone_position(bone)
+    end)
+    if ok then return point end
+end
+
 -- The scene arrives before its pose frame on the client update path.
 local function player_combat(body, t, section, attack, aim, now, flags)
     cancel_changed_weapon(t, section)
     if t.recover and now and now >= t.recover then clear_reaction(t) end
     t.aim = aim
-    sync_held(t, body, section)
     local serial = new_attack(t, attack)
-    if serial and section == "wpn_pm" and not t.idle_only and now then
+    if t.wound_phase then return end
+    sync_held(t, body, section)
+    if serial and section and not t.idle_only and now then
         play_shot(body, t, serial, now, (flags or 0)%2 == 1)
     end
 end
 
-function equip(id, section, attack, aim, now)
-    if type(id) ~= "string" or #id == 0 or #id > 64 or not id:match("^[%w_%.%-]+$") then return end
+function equip(id, section, attack, aim, now, reload)
+    if not valid_peer_id(id) then return end
     section = held_section(section)
     attack = attack_serial(attack)
     if type(aim) ~= "boolean" then aim = nil end
-    scene_equipment[id] = {held=section, attack=attack, aim=aim}
+    local scene = scene_equipment[id] or {}
+    scene.held, scene.attack, scene.aim = section, attack, aim
+    scene_equipment[id] = scene
     local track = tracks[id]
     if not track then return end
     local object = level.get_attachment(key(id))
     local body = object and object:get_attachment("body")
     if body then
+        local entering=reload==true and track.reload~=section
+        if track.recover and (entering or (track.reaction.kind=="reload" and not reload)) then
+            clear_reaction(track)
+        end
+        track.reload=reload and section or nil
         player_combat(body, track, section, attack, aim, now, track.target.flags)
+        if entering and now and not track.idle_only and not track.wound_phase then
+            if track.recover then clear_reaction(track) end
+            play_shot(body,track,attack or 0,now,(track.target.flags or 0)%2==1,true)
+        end
         set_gait(object, track, track.gait)
     end
 end
@@ -357,6 +469,7 @@ function accept(peers, now)
             object, body = create(p)
             t = {current=p, target=p, sample_at=now, gait="idle", clip=motions.idle}
             tracks[p.id] = t
+            if scene_equipment[p.id] and scene_equipment[p.id].down then begin_wound(body, t, now, false) end
             player_combat(body, t, pose_combat(p))
             set_gait(object, t, "idle")
         -- Pose rows may be reused while their scene metadata advances.
@@ -368,7 +481,7 @@ function accept(peers, now)
             player_combat(body, t, weapon, attack, aim, now >= t.sample_at and now or nil, p.flags)
             update_target(object, t, p, now)
             set_gait(object, t, t.gait)
-        elseif t.weapon and (not t.held or not t.held.disabled and not body:get_attachment(gun_child)) then
+        elseif not t.wound_phase and t.weapon and (not t.held or not t.held.disabled and not body:get_attachment(gun_child)) then
             sync_held(t, body, t.weapon)
             set_gait(object, t, t.gait)
         end
@@ -567,9 +680,10 @@ end
 local function place_population(object, t, p)
     local human = t.kind == "s"
     local prone = t.dead and not t.dying
-    local lift = prone and (human and t.asset.lift_human or t.asset.lift_mutant) or 0
+    local bank = not human and (prone and 90 or t.fall or 0) or 0
+    local lift = human and (prone and t.asset.lift_human or 0) or math.sin(math.rad(bank))*t.asset.lift_mutant
     object:set_position(p.x, p.y+lift, p.z)
-    object:set_rotation(math.deg(p.yaw), prone and human and 90 or 0, prone and not human and 90 or 0)
+    object:set_rotation(math.deg(p.yaw), prone and human and 90 or 0, bank)
     t.current = p
 end
 
@@ -603,13 +717,15 @@ local function update_population(object, t, p, now)
     if hit then t.impact = impact end
     population_held(body, t, p)
     if transition or dt < 0 or horizontal + dy*dy > snap_distance_squared then
-        t.recover,t.resume,t.dying=nil,nil,nil
+        t.recover,t.resume,t.dying,t.fall=nil,nil,nil,nil
         t.start, t.moved_at, t.gait, t.clip = nil, nil, nil, nil
         if transition and dead and dt>=0 and horizontal+dy*dy<=snap_distance_squared then
             local clip=t.kind=='s' and 'norm_death_0' or 'death_init'
             local ok,duration=pcall(function() return body:play_motion(clip,false,1) end)
             if ok and type(duration)=='number' and duration>0 then
                 t.dying=now+math.min(duration,1500)
+                t.fall_start=now
+                t.reaction={kind='death',serial=p.impact or 0,clip=clip,length=duration,base=head_height(body),peak=0,samples=0}
             end
         end
         place_population(object, t, p)
@@ -681,6 +797,22 @@ local function frame_population(now)
                 place_population(object,t,t.target)
                 population_motion(object,t,'idle',now)
             end
+        elseif t.dying then
+            local object=level.get_attachment(population_key(id))
+            -- The stock mutant death_init is a pose for the physics handoff.
+            -- Roll the whole isolated carrier onto its flank over the clip,
+            -- keeping the underside clear of the ground throughout the fall.
+            if object and t.kind=='m' then
+                local fraction=math.max(0,math.min(1,(now-t.fall_start)/(t.dying-t.fall_start)))
+                t.fall=90*fraction*fraction
+                place_population(object,t,t.target)
+            end
+            local body=object and object:get_attachment("body")
+            local r=t.reaction
+            if body and r and r.base then
+                local y=head_height(body)
+                if y then r.peak=math.max(r.peak,math.abs(y-r.base));r.samples=r.samples+1 end
+            end
         elseif not t.dead and (t.start or t.moved_at or t.motion_end or t.recover or (t.held and not t.held.disabled)) then
             local object = level.get_attachment(population_key(id))
             if object then
@@ -736,7 +868,7 @@ function inspect_population()
             local p = body:get_transform().c
             rows[#rows+1] = string.format("%s %.6f %.6f %.6f %.6f %s", id, p.x, p.y, p.z, t.target.hp, t.kind)
             local r=t.reaction
-            if r then rows[#rows]=rows[#rows]..string.format(" %d %s %d %.5f %d %s", r.serial,r.clip,r.length,r.peak,r.samples,t.recover and "hit" or t.gait or "idle") end
+            if r then rows[#rows]=rows[#rows]..string.format(" %d %s %d %.5f %d %s", r.serial,r.clip,r.length,r.peak,r.samples,t.dying and "dying" or t.dead and "dead" or t.recover and "hit" or t.gait or "idle") end
         end
     end
     table.sort(rows)
@@ -745,7 +877,7 @@ end
 
 function frame(now)
     for id, t in pairs(tracks) do
-        if t.start or t.moved_at or t.recover or (t.held and not t.held.disabled) then
+        if t.start or t.moved_at or t.recover or t.wound_until or (t.held and not t.held.disabled) then
             local object = level.get_attachment(key(id))
             if object and t.moved_at and (now < t.moved_at or now - t.moved_at >= stop_ms) then
                 stop(object, t)
@@ -775,6 +907,13 @@ function frame(now)
                     set_gait(object, t, t.gait)
                 end
             end
+            if object and t.wound_until and (now >= t.wound_until or now < t.wound_at) then
+                local body = object:get_attachment("body")
+                if body then
+                    if t.wound_phase == "wounded_rise" then finish_wound(object, body, t)
+                    else play_wound(body, t, "wounded", now) end
+                end
+            end
         end
     end
     frame_population(now)
@@ -784,11 +923,11 @@ end
 function inspect_combat()
     local rows = {}
     local function append(source, id, t)
-        if not t.held and not t.reaction then return end
+        if not t.held and not t.reaction and not t.wound_phase then return end
         local r = t.reaction
         local held = t.held and not t.held.disabled and t.held.section or "-"
         rows[#rows+1] = string.format("%s %s %s %d %s %s %.0f %s %d %.5f %d", source, id, held,
-            held ~= "-" and t.aim ~= false and 1 or 0, t.recover and r.kind or "gait", t.clip or "-",
+            held ~= "-" and t.aim ~= false and 1 or 0, t.wound_phase or (t.recover and r.kind or "gait"), t.clip or "-",
             r and r.serial or 0, r and r.clip or "-", r and r.length or 0, r and r.peak or 0, r and r.samples or 0)
     end
     for id, t in pairs(tracks) do append("peer", id, t) end
@@ -837,6 +976,24 @@ function inspect()
             local height = body:bone_position("bip01_head").y - body:bone_position("bip01_l_foot").y
             rows[#rows+1] = string.format("%s %.6f %.6f %.6f %.6f %.6f %s", id, pos.x, pos.y, pos.z, math.rad(object:get_rotation().x), height, tracks[id].gait)
         end
+    end
+    return rows
+end
+
+-- Diagnostic rows for a disposable game. Read the attachment hierarchy
+-- independently from the expected replication roster, including stale roots.
+function crowd_rows(peers, known)
+    local expected, rows = {}, {}
+    for _,peer in ipairs(peers) do expected[peer.id]=true;known[peer.id]=true end
+    for id in pairs(tracks) do known[id]=true end
+    for id in pairs(known) do
+        local root=level.get_attachment(key(id))
+        local body=root and root:get_attachment("body")
+        local visible=body and root:get_visible() and body:get_visible()
+        if expected[id] or root then
+            rows[#rows+1]=string.format("p %s %d %d %d %d", id, expected[id] and 1 or 0,
+                root and 1 or 0, body and 1 or 0, visible and 1 or 0)
+        else known[id]=nil end
     end
     return rows
 end

@@ -209,3 +209,39 @@ test('enabled expansions share exactly one worker per level and shut down togeth
   for(const host of hosts) assert.deepEqual(host.calls.at(-1),['stop']);
   assert.throws(()=>createZones({enabled:['unknown'],start:fixture}),/Unsupported zone/);
 });
+
+test('cold loads serialize at capacity and only an unoccupied non-Cordon map can retire',async()=>{
+  const hosts=new Map(), order=[];
+  const zones=createZones({enabled:[cordon,garbage,'k00_marsh','l05_bar'],maxResident:3,
+    async start(level){order.push(level);const host=fixture(level);hosts.set(level,host);return host;}});
+  const leave=zones.retain(garbage);
+  const leaveMarsh=zones.retain('k00_marsh');
+  await Promise.all([cordon,garbage,'k00_marsh'].map(zones.ensure));
+  assert.deepEqual(order,[cordon,garbage,'k00_marsh']);
+  await assert.rejects(zones.ensure('l05_bar'),/occupied/);
+  leaveMarsh();
+  leaveMarsh();
+  await zones.ensure('l05_bar');
+  assert.deepEqual(hosts.get('k00_marsh').calls,[['stop']]);
+  assert.deepEqual(zones.simulation.view({level:'k00_marsh'},0),[]);
+  assert.deepEqual(zones.simulation.view({level:garbage},0),[garbage]);
+  leave();
+  await zones.ensure('k00_marsh');
+  assert.equal(order.filter(n=>n==='k00_marsh').length,2);
+  assert.deepEqual(hosts.get(garbage).calls.at(-1),['stop']);
+  await zones.stop();
+});
+
+test('failed save leaves the old zone quarantined and cannot oversubscribe memory',async()=>{
+  const zones=createZones({enabled:[cordon,garbage,'k00_marsh'],maxResident:2,start(level){
+    const host=fixture(level);
+    if(level===garbage)host.stop=async()=>{throw Error('save refused')};
+    return host;
+  }});
+  await zones.ensure(cordon);
+  await zones.ensure(garbage);
+  await assert.rejects(zones.ensure('k00_marsh'),/save refused/);
+  await assert.rejects(zones.ensure(garbage),/retiring/);
+  await assert.rejects(zones.ensure('k00_marsh'),/occupied/);
+  await zones.stop();
+});

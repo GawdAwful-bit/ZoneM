@@ -161,6 +161,12 @@ test('mutant attack and death transitions only play for fresh host events',()=>w
   local corpse=row('dog',0,2,0,0,'m',dog)
   accept_population({corpse},700)
   assert(obj.body.motions[4]=='death_init' and obj.bank==0)
+  frame(850)
+  assert(obj.bank>0 and obj.bank<90)
+  local half=obj.bank
+  accept_population({corpse},865)
+  frame(925)
+  assert(obj.bank>half and obj.bank<90)
   frame(1050)
   assert(obj.bank==90)
   clear()

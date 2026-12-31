@@ -1,9 +1,10 @@
+import {surfaceLevels} from './maps.mjs';
 import { openInventory } from './inventory.mjs';
 import { openLoot } from './loot.mjs';
 import { randomUUID } from 'node:crypto';
 import { validPosition, validYaw } from './world.mjs';
 
-const levels = new Set(['l01_escape','l02_garbage','l03_agroprom','k01_darkscape']);
+const levels = new Set(surfaceLevels);
 
 // A character belongs to one authenticated principal on one server. Game
 // process IDs, session UUIDs and editable display names are never lookup keys.
@@ -62,11 +63,101 @@ export function openWorld(db) {
     }
   }
 
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS character_vitals(
+      character_id TEXT PRIMARY KEY REFERENCES characters(character_id),
+      hp REAL NOT NULL CHECK(hp BETWEEN 0 AND 1),
+      recover_at INTEGER CHECK(recover_at >= 0)
+    ) STRICT;
+  `);
+  const getVitals=db.prepare('SELECT hp,recover_at FROM character_vitals WHERE character_id=?');
+  const putVitals=db.prepare(`INSERT INTO character_vitals VALUES(?,?,?)
+    ON CONFLICT(character_id) DO UPDATE SET hp=excluded.hp,recover_at=excluded.recover_at`);
+  function vitals(id) {
+    const row=getVitals.get(id);
+    return row && {hp:row.hp, recoverAt:row.recover_at};
+  }
+  function saveVitals(id,hp,recoverAt=null) {
+    if (!Number.isFinite(hp) || hp<0 || hp>1 ||
+        (recoverAt!==null && (!Number.isSafeInteger(recoverAt)||recoverAt<0))) throw Error('Invalid character vitals');
+    putVitals.run(id,hp,recoverAt);
+  }
+
   const loot=openLoot(db);
   // The trusted host adapter has already matched an actual native item to the
   // authenticated looter. No client inventory observation can credit a lot.
   let confirming;
   const inventory=openInventory(db,{isStockSection:section=>section===confirming});
+  // A projection is the native copy materialized in one running game.
+  // Its acknowledgement never changes the owner or creates stock.
+  db.exec(`CREATE TABLE IF NOT EXISTS projected_items(
+    item_id TEXT PRIMARY KEY REFERENCES inventory_items(id),
+    character_id TEXT NOT NULL REFERENCES characters(character_id),
+    run TEXT NOT NULL
+  ) STRICT;`);
+  const projected=db.prepare('SELECT 1 FROM projected_items WHERE item_id=? AND character_id=? AND run=?');
+  const delivered=db.prepare('INSERT OR REPLACE INTO projected_items SELECT id,owner,? FROM inventory_items WHERE owner=? AND id=?');
+  const balances=db.prepare(`SELECT i.section,SUM(
+      CASE WHEN substr(i.section,1,5)='ammo_' THEN i.count*i.ammo ELSE i.count END - ifnull(c.units,0)
+    ) AS available FROM inventory_items i LEFT JOIN inventory_consumption c ON c.item_id=i.id
+    WHERE i.owner=? GROUP BY i.section HAVING available>0`);
+  function liveInventory(characterId,run) {
+    let cursor='', restoring=true, holdings, offset=0;
+    const pending=new Map(), seen=new Map();
+    function acknowledge(ids) {
+      for(const id of ids) {
+        const entry=pending.get(id);
+        pending.delete(id);
+        if(!entry)continue;
+        const parent=entry.parent;
+        if(run && ![...pending.values()].some(p=>p.parent===parent))
+          delivered.run(run,characterId,parent);
+      }
+      holdings=undefined;
+    }
+    function next() {
+      if(!pending.size && restoring) {
+        // Yield after one page even if all eight lots are spent.
+        const page=inventory.page(characterId,cursor);
+        for(const lot of page) {
+          cursor=lot.id;
+          if(run && projected.get(lot.id,characterId,run))continue;
+          for(const row of inventory.depletion.remaining(lot))pending.set(row.id,{row,parent:lot.id});
+        }
+        if(page.length<8)restoring=false;
+      }
+      if(!pending.size && !restoring) {
+        for(const row of loot.pending(characterId))pending.set(row.id,{row,parent:row.id});
+      }
+      return [...pending.values()].slice(0,8).map(entry=>entry.row);
+    }
+    function observe(samples) {
+      if(restoring || pending.size || !samples || Array.isArray(samples) || typeof samples!=='object')return;
+      for(const [section,units] of Object.entries(samples)) {
+        const held=holdings?.get(section);
+        if(!held || !Number.isSafeInteger(units) || units<0 || units>100000)continue;
+        const before=seen.get(section);
+        if(before!==undefined && units<before){
+          const used=Math.min(held,before-units);
+          inventory.depletion.consume(characterId,section,used,randomUUID());
+          if(used===held)holdings.delete(section);
+          else holdings.set(section,held-used);
+        }
+        // A native object can appear a frame after its creation acknowledgement.
+        if(before!==undefined || units>=held)seen.set(section,units);
+      }
+    }
+    function track() {
+      if(restoring || pending.size)return [];
+      holdings??=new Map(balances.all(characterId).map(row=>[row.section,row.available]));
+      const names=[...holdings.keys()];
+      if(names.length<=8)return names;
+      const slice=names.slice(offset,offset+8);
+      offset=(offset+8>=names.length?0:offset+8);
+      return slice;
+    }
+    return {next,acknowledge,observe,track};
+  }
   function confirmLoot(characterId,grant) {
     db.exec('SAVEPOINT native_item');
     try {
@@ -81,5 +172,5 @@ export function openWorld(db) {
       throw error;
     } finally { confirming=undefined; }
   }
-  return { worldId, character, checkpoint, clock, loot, confirmLoot, inventory };
+  return { worldId, character, checkpoint, clock, loot, confirmLoot, inventory, liveInventory, vitals, saveVitals };
 }

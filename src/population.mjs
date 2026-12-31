@@ -19,7 +19,7 @@ function parseRow(line) {
   const fields = line.split(/[ \t]+/);
   if (fields.length !== 11 && fields.length !== 12) return;
   const [prefix, id, sx, sy, sz, syaw, shp, kind, section, model, target, events] = fields;
-  if (events!==undefined && !/^(?:[1-9][0-9]{0,9}|(?:0|[1-9][0-9]{0,9}):(?:[1-9][0-9]{0,9}|(?:0|[1-9][0-9]{0,9}):wpn_(?:pm|ak74|bm16)))$/.test(events)) return;
+  if (events!==undefined && !/^(?:[1-9][0-9]{0,9}|(?:0|[1-9][0-9]{0,9}):(?:[1-9][0-9]{0,9}|(?:0|[1-9][0-9]{0,9}):wpn_[a-z0-9_]{1,59}))$/.test(events)) return;
   const [hit,attack,held]=(events??'').split(':');
   if(held && (kind!=='s' || +shp<=0)) return;
   if (prefix !== 'n' || !validId(id) || (kind !== 's' && kind !== 'm') ||

@@ -29,6 +29,18 @@ Press Ctrl+C in the supervisor's console to stop. It cancels any pending retry a
 
 The supervisor reacts to process exits. It does not poll the game's health or restart a process that is still running. Use the existing operator reports to inspect a live server.
 
+## Verify recovery with disposable clients
+
+From a repository checkout, run:
+
+```powershell
+node harness/supervised.mjs
+```
+
+The harness creates a temporary dedicated server on loopback and authenticates two synthetic clients through the client bridge. It waits for both accepted positions to reach SQLite, then has only its disposable server child exit abruptly. The same bridges reconnect after the supervisor restarts the server. The check verifies the restored world and character identities, accepted positions, and rejection of impossible moves. The harness deletes its temporary directory after shutdown and does not launch Monolith.
+
+Run `node --test test/supervised.test.mjs` to include the scenario in automated checks.
+
 ## Packaging
 
 Include `dedicated/supervisor.mjs` beside `server.mjs` and `node.exe` in the Windows package. The supervisor uses the existing `run(directory)` function and the server's signal handling. It needs no new settings in `server.cfg`.

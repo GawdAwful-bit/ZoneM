@@ -1,0 +1,450 @@
+#!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { parseArgs } from 'node:util';
+import { startBridge } from '../client/bridge.mjs';
+import { connect } from '../client/session.mjs';
+import { prepareGame } from '../launcher/controller.mjs';
+import { startServer } from '../src/server.mjs';
+import { cordonSpawn, PLAYTEST } from '../src/world.mjs';
+import { sampleWorkerProcess } from './soak.mjs';
+
+const host = '127.0.0.1';
+const map = 'l01_escape';
+const viewerId = 'crowd-viewer';
+const cap = 47;
+const maxPeers = 96;
+const staleMs = 3000;
+const tokenFile = 'crowd-token.txt';
+const renderFile = 'crowd-render.txt';
+const boundedInt = (value) => /^\d+$/.test(value) && Number.isSafeInteger(Number(value));
+
+export function readCrowdFrame(text, token) {
+  if (typeof text !== 'string' || !text.endsWith('\nEND\n')) return;
+  if (text.length > 24576) throw Error('Oversized crowd telemetry');
+  const [line, timing, ...rows] = text.slice(0, -5).split('\n');
+  const [protocol, epoch, ...numbers] = line.split(' ');
+  if (epoch !== token) return;
+  if (protocol !== 'ZMC1' || !/^[a-f0-9]{32}$/.test(epoch) || numbers.length !== 4 || !numbers.every(boundedInt))
+    throw Error('Invalid crowd telemetry header');
+  const [seq, frame, engineMs, errors] = numbers.map(Number);
+  const [dt, ...durations] = (timing ?? '').split(' ');
+  if (dt !== 'dt' || durations.length > 256 || durations.some((value) =>
+    !/^\d+(?:\.\d+)?$/.test(value) || !Number.isFinite(Number(value)) || Number(value) > 60000))
+    throw Error('Invalid crowd timing samples');
+  if (rows.length > 128) throw Error('Too many crowd telemetry rows');
+  const ids = new Set();
+  const peers = rows.map((row) => {
+    const [type, id, ...flags] = row.split(' ');
+    if (type !== 'p' || !/^[A-Za-z0-9_-]{1,40}$/.test(id) || ids.has(id) || id === viewerId ||
+        flags.length !== 4 || !flags.every((flag) => flag === '0' || flag === '1')) throw Error('Invalid crowd peer row');
+    ids.add(id);
+    const [expected, root, body, visible] = flags.map(Number);
+    if (visible > body || body > root) throw Error('Invalid crowd attachment hierarchy');
+    return { id, expected, root, body, visible };
+  });
+  return { seq, frame, engineMs, errors, durations: durations.map(Number), peers };
+}
+
+export function crowdHealth(frame, count, recentRosters) {
+  const expected = frame.peers.filter((peer) => peer.expected);
+  const deployed = expected.filter((peer) => peer.visible).length;
+  const orphaned = frame.peers.filter((peer) => !peer.expected && peer.root).map((peer) => peer.id);
+  const missing = expected.filter((peer) => !peer.visible).map((peer) => peer.id);
+  const roster = expected.map((peer) => peer.id).sort().join(' ');
+  const matches = recentRosters.includes(roster);
+  return { ok: frame.errors === 0 && expected.length === count && matches && !missing.length && !orphaned.length,
+    expected: expected.length, deployed, matches, missing, orphaned, errors: frame.errors };
+}
+
+const timingStats = () => ({ histogram: new Uint32Array(60001), count: 0, sum: 0, max: 0, zero: 0 });
+
+function addTiming(stats, durations) {
+  for (const ms of durations) {
+    stats.histogram[Math.ceil(ms)]++;
+    stats.count++;
+    stats.sum += ms;
+    stats.max = Math.max(stats.max, ms);
+    if (ms === 0) stats.zero++;
+  }
+}
+
+function timingReport(stats) {
+  const { count, zero, max, sum } = stats;
+  const percentile = (p) => {
+    if (!count) return null;
+    let total = 0;
+    for (let ms = 0; ms < stats.histogram.length; ms++) {
+      total += stats.histogram[ms];
+      if (total >= Math.ceil(count * p)) return ms;
+    }
+  };
+  return { samples: count, zero, meanMs: count ? Number((sum / count).toFixed(3)) : null,
+    p50MsUpper: percentile(0.5), p95MsUpper: percentile(0.95), p99MsUpper: percentile(0.99), maxMs: max };
+}
+
+function inside(parent, path) {
+  const sub = relative(parent, path);
+  return sub === '' || (sub !== '..' && !sub.startsWith('..' + sep) && !isAbsolute(sub));
+}
+
+function disposableGame(root) {
+  if (process.platform !== 'win32') throw Error('Monolith crowd runs require Windows');
+  const exe = join(root, 'bin', 'AnomalyDX11.exe');
+  for (const path of [exe, join(root, 'fsgame.ltx'), join(root, 'gamedata', 'scripts', 'zonem.script'),
+    join(root, 'gamedata', 'scripts', 'zonem_render.script')]) {
+    if (!lstatSync(path, { throwIfNoEntry: false })?.isFile() || !inside(root, realpathSync(path)))
+      throw Error(`Expected a regular launcher game file at ${path}`);
+  }
+  const appRoot = /^\s*\$app_data_root\$\s*=([^\r\n]+)/mi.exec(readFileSync(join(root, 'fsgame.ltx'), 'latin1'));
+  const fields = appRoot?.[1].split(';', 1)[0].split('|').map((field) => field.trim());
+  if (!fields || !/^(?:\.\/?|\.\\)?appdata[\\/]?$/i.test(fields.at(-1)) ||
+      (fields.length > 3 && fields.at(-2).toLowerCase() !== '$fs_root$'))
+    throw Error('Expected a game-local appdata directory in fsgame.ltx');
+  for (const path of [join(root, 'gamedata', 'configs'), join(root, 'appdata', 'zonem_saves'), join(root, 'appdata', 'screenshots')]) {
+    const entry = lstatSync(path, { throwIfNoEntry: false });
+    if (entry && (!entry.isDirectory() || !inside(root, realpathSync(path)))) throw Error(`Unexpected game directory ${path}`);
+  }
+  const layout = join(root, 'zonem-fs.ltx'), video = join(root, 'appdata', 'zonem-user.ltx');
+  for (const path of [layout, video]) {
+    const entry = lstatSync(path, { throwIfNoEntry: false });
+    if (entry && !entry.isFile()) throw Error(`Unexpected game setting path ${path}`);
+  }
+  const originalLayout = existsSync(layout) ? readFileSync(layout) : undefined;
+  const originalVideo = existsSync(video) ? readFileSync(video) : undefined;
+  let boot;
+  function restore() {
+    const errors = [];
+    for (const cleanup of [() => boot?.restore(),
+      () => originalLayout ? writeFileSync(layout, originalLayout) : rmSync(layout, { force: true }),
+      () => originalVideo ? writeFileSync(video, originalVideo) : rmSync(video, { force: true }),
+    ]) {
+      try { cleanup(); } catch (error) { errors.push(error); }
+    }
+    if (errors.length) throw new AggregateError(errors, 'Could not restore launcher test settings');
+  }
+  try {
+    boot = prepareGame(root);
+    const child = spawn(exe, boot.args, { cwd: root, stdio: 'ignore', windowsHide: true });
+    let closed = false;
+    const exited = new Promise((done) => {
+      let spawnError;
+      child.once('error', (error) => { spawnError = error; });
+      child.once('close', (code, signal) => { closed = true; done({ code, signal, error: spawnError }); });
+    });
+    return { pid: child.pid, exited, async dispose() {
+      if (!closed) child.kill();
+      if (!closed && !(await Promise.race([exited.then(() => true), sleep(5000, false, { ref: false })])))
+        throw Error('Could not stop the disposable game');
+      restore();
+    } };
+  } catch (error) {
+    restore();
+    throw error;
+  }
+}
+
+function openPeer(port, id, token, index, center, fail) {
+  const angle = index * Math.PI * (3 - Math.sqrt(5));
+  const radius = (index < cap ? 4 : 15) + index % 4 * 1.7;
+  const peer = { id, ready: false, placed: false, next: 0, at: performance.now(), ack: 0, moved: 0 };
+  const session = connect({ host, port, id, token, build: PLAYTEST }, cordonSpawn(0), (msg) => {
+    if (msg.type === 'error' || msg.type === 'correction') throw Error(msg.code ?? msg.type);
+    if (msg.type !== 'state') return;
+    const own = msg.players.find((row) => row.id === id);
+    if (!own || own.level !== map) throw Error('Missing synthetic peer pose');
+    if (msg.ack !== peer.ack) {
+      const change = peer.pending;
+      if (!change || change.seq !== msg.ack || own.x !== change.x || own.y !== change.y || own.z !== change.z)
+        throw Error('Synthetic move acknowledgement did not match');
+      peer.pending = undefined;
+      peer.ack = msg.ack;
+      peer.moved++;
+    }
+    peer.position = own;
+    peer.at = performance.now();
+    peer.ready = true;
+  }, (error) => fail(Error(`${id}: ${error.message}`)));
+  peer.close = session.close;
+  peer.drive = (now, movingSince) => {
+    if (now - peer.at > staleMs || (peer.pending && now - peer.pending.at > staleMs))
+      return fail(Error(`${id}: synthetic player stream stalled`));
+    if (!peer.ready || peer.pending || now < peer.next) return;
+    const phase = movingSince === undefined ? angle : angle + (now - movingSince) / 1000 * 0.35;
+    const { x, y, z } = peer.position;
+    const dx = center.x + radius * Math.cos(phase) - x;
+    const dz = center.z + radius * Math.sin(phase) - z;
+    const length = Math.hypot(dx, dz);
+    peer.next = now + 100;
+    if (length <= 0.03) {
+      peer.placed = true;
+      return;
+    }
+    const fraction = Math.min(length, 0.55) / length;
+    const move = { type: 'move', seq: peer.ack + 1, x: x + dx * fraction, y, z: z + dz * fraction,
+      yaw: Math.atan2(-dx, dz) };
+    peer.pending = { ...move, at: now };
+    session.send(move);
+  };
+  return peer;
+}
+
+function startCpuSampling(game, sampleProcess, getPhase) {
+  const samples = new Map(), controller = new AbortController();
+  let task, previous, unavailable;
+  const sample = () => {
+    if (task || unavailable) return;
+    const label = getPhase();
+    task = Promise.resolve().then(() => sampleProcess(game.pid, controller.signal)).then((value) => {
+      if (!value) { unavailable = 'Client process counters unavailable'; return; }
+      const now = performance.now();
+      const phase = samples.get(label) ?? { samples: 0, cpuMs: 0, wallMs: 0, peakWorkingSetBytes: 0, peakPrivateBytes: 0 };
+      phase.samples++;
+      phase.peakWorkingSetBytes = Math.max(phase.peakWorkingSetBytes, value.workingSetBytes);
+      phase.peakPrivateBytes = Math.max(phase.peakPrivateBytes, value.privateBytes);
+      if (previous?.label === label && value.cpuMs >= previous.cpuMs) {
+        phase.cpuMs += value.cpuMs - previous.cpuMs;
+        phase.wallMs += now - previous.now;
+      }
+      previous = { label, now, cpuMs: value.cpuMs };
+      samples.set(label, phase);
+    }).catch((error) => { if (!controller.signal.aborted) unavailable = error.message; }).finally(() => { task = undefined; });
+  };
+  const timer = setInterval(sample, 1000);
+  sample();
+  return async () => {
+    clearInterval(timer);
+    controller.abort();
+    await task;
+    return { ...(unavailable && { unavailable }), phases: Object.fromEntries([...samples].map(([key, value]) =>
+      [key, { ...value, cpuPct: value.wallMs ? Number((value.cpuMs * 100 / value.wallMs).toFixed(2)) : null }])) };
+  };
+}
+
+export async function runCrowd(options, { launchGame = disposableGame, sampleProcess = sampleWorkerProcess, signal } = {}) {
+  const root = realpathSync(options.game);
+  const app = join(root, 'appdata'), dir = join(app, 'zonem');
+  const output = resolve(realpathSync(dirname(options.output)), basename(options.output));
+  if (inside(dir, output)) throw Error('Place the report outside the game mailbox');
+  const reportFd = openSync(output, 'wx');
+  const lock = join(root, '.zonem-crowd.lock');
+  const token = randomBytes(16).toString('hex');
+  const started = performance.now();
+  const cohort = Array.from({ length: options.peers }, (_, index) => `crowd-${String(index + 1).padStart(4, '0')}`);
+  const ids = new Set(cohort);
+  const accounts = Object.fromEntries([viewerId, ...cohort].map((id) => [id, randomBytes(32).toString('hex')]));
+  const report = { version: 1, build: PLAYTEST, options, visibleCap: cap, phases: {} };
+  const bots = [], recent = [];
+  let server, bridge, game, stopCpu, failure, lockOwned, mailboxOwned, disposed, expectExit = false;
+  let phase = 'startup', viewer, actor, latest, movingSince, receivedStateAt;
+  const fail = (error) => { failure ??= error; };
+
+  function check() {
+    signal?.throwIfAborted();
+    if (failure) throw failure;
+  }
+
+  function event(msg) {
+    if (msg.type === 'actor') actor = msg;
+    if (msg.type === 'retry' || msg.type === 'outside') fail(Error(`Game client left the crowd session (${msg.type})`));
+    if (msg.type !== 'state') return;
+    const own = msg.players.find((row) => row.id === viewerId);
+    const visible = msg.players.filter((row) => row.id !== viewerId).map((row) => row.id).sort();
+    if (!own || own.level !== map || visible.length > cap || new Set(visible).size !== visible.length ||
+        visible.some((id) => !ids.has(id))) return fail(Error('Unexpected game client replication roster'));
+    viewer = own;
+    receivedStateAt = performance.now();
+    recent.push({ at: receivedStateAt, roster: visible.join(' ') });
+    if (recent.length > 30) recent.shift();
+  }
+
+  function poll() {
+    check();
+    const now = performance.now();
+    for (const bot of bots) bot.drive(now, movingSince);
+    let text;
+    try { text = readFileSync(join(dir, renderFile), 'utf8'); } catch (error) {
+      if (!['ENOENT', 'EBUSY', 'EPERM'].includes(error.code)) throw error;
+    }
+    const next = readCrowdFrame(text, token);
+    if (!next || next.seq === latest?.seq) return;
+    if (latest && (next.seq < latest.seq || next.frame <= latest.frame || next.engineMs <= latest.engineMs || next.errors < latest.errors))
+      throw Error('Crowd telemetry sequence or clock went backwards');
+    latest = next;
+    report.latest = { seq: next.seq, frame: next.frame, at: now };
+    if (next.errors) throw Error(`Game renderer reported ${next.errors} errors`);
+    return next;
+  }
+
+  function health(frame, count) {
+    const now = performance.now();
+    return crowdHealth(frame, count, recent.filter((entry) => now - entry.at <= 1200).map((entry) => entry.roster));
+  }
+
+  async function settle(label, count, condition = () => true) {
+    const until = performance.now() + options.startupMs;
+    let stable = 0;
+    for (;;) {
+      const frame = poll();
+      if (frame) {
+        report.lastHealth = health(frame, count);
+        stable = report.lastHealth.ok && condition() ? stable + 1 : 0;
+        if (stable >= 2) return;
+      }
+      if (performance.now() >= until) throw Error(`Timed out waiting for ${label}`);
+      await sleep(25, undefined, { signal });
+    }
+  }
+
+  async function measure(label, seconds, count) {
+    phase = label;
+    const timing = timingStats();
+    const begin = performance.now(), deadline = begin + seconds * 1000;
+    const firstFrame = latest.frame;
+    let batches = 0, lastSeq = latest.seq;
+    const observed = new Set();
+    do {
+      const frame = poll();
+      const now = performance.now();
+      if (now - receivedStateAt > staleMs || now - report.latest.at > staleMs)
+        throw Error(`${label} lost live replication or crowd telemetry`);
+      if (frame) {
+        const state = report.lastHealth = health(frame, count);
+        if (!state.ok) throw Error(`${label} attachment health failed at telemetry batch ${frame.seq}`);
+        if (frame.seq !== lastSeq + 1) throw Error(`${label} missed crowd telemetry batches (${lastSeq} to ${frame.seq})`);
+        for (const row of frame.peers) if (row.expected) observed.add(row.id);
+        lastSeq = frame.seq;
+        batches++;
+        addTiming(timing, frame.durations);
+        report.phases[label] = { elapsedMs: Math.round(now - begin), batches, engineFrames: frame.frame - firstFrame,
+          expectedPerBatch: count, distinctPeers: observed.size, timing: timingReport(timing) };
+      }
+      if (now >= deadline && batches) break;
+      await sleep(25, undefined, { signal });
+    } while (true);
+    if (timing.count === timing.zero || (label === 'crowd' && timing.count < options.minSamples))
+      throw Error(`${label} did not collect enough usable frame timing samples`);
+  }
+
+  try {
+    check();
+    closeSync(openSync(lock, 'wx'));
+    lockOwned = true;
+    if (!existsSync(app)) mkdirSync(app);
+    if (!lstatSync(app).isDirectory() || !inside(root, realpathSync(app))) throw Error('Expected game-local appdata');
+    if (existsSync(dir)) throw Error('Use a fresh disposable launcher game without an appdata/zonem mailbox');
+    mkdirSync(dir);
+    mailboxOwned = true;
+    writeFileSync(join(dir, tokenFile), token + '\n', { flag: 'wx' });
+    writeFileSync(join(dir, 'test.flag'), '', { flag: 'wx' });
+    writeFileSync(join(dir, 'replica.txt'), 'client', { flag: 'wx' });
+
+    server = await startServer({ host, port: 0, accounts, maxPlayers: cohort.length + 1, dbPath: ':memory:',
+      playtest: true, persistCharacters: false, maxVisible: cap });
+    bridge = startBridge(dir, { host, port: server.port, id: viewerId, token: accounts[viewerId],
+      build: PLAYTEST, run: token }, { onEvent: event, onError: fail });
+    game = await launchGame(root, dir);
+    game.exited.then(({ code, signal, error }) => {
+      if (!expectExit) fail(error ?? Error(`Disposable game exited during ${phase} (${code ?? signal})`));
+    });
+    stopCpu = startCpuSampling(game, sampleProcess, () => phase);
+
+    await settle('baseline viewer telemetry', 0, () => actor?.level === map && !!viewer);
+    await measure('baseline', options.baselineSeconds, 0);
+    phase = 'joining';
+    for (let i = 0; i < cohort.length; i++) bots.push(openPeer(server.port, cohort[i], accounts[cohort[i]], i, viewer, fail));
+    const target = Math.min(cap, cohort.length);
+    await settle('full crowd and attachment placement', target, () => bots.every((bot) => bot.placed));
+    const initialMoves = bots.map((bot) => bot.moved);
+    movingSince = performance.now();
+    await measure('crowd', options.seconds, target);
+    report.movingPeers = bots.filter((bot, i) => bot.moved > initialMoves[i]).length;
+    if (report.movingPeers !== cohort.length) throw Error('Some synthetic peers never moved during the measured crowd');
+    phase = 'departure';
+    for (const bot of bots.splice(0)) bot.close();
+    await settle('crowd departure and attachment cleanup', 0, () => recent.at(-1)?.roster === '');
+    report.departureVerified = true;
+    if (options.p95Ms !== undefined && report.phases.crowd.timing.p95MsUpper > options.p95Ms)
+      throw Error(`Crowd p95 frame time exceeded the ${options.p95Ms} ms budget`);
+  } catch (error) {
+    fail(error);
+  } finally {
+    expectExit = true;
+    for (const bot of bots) bot.close();
+    if (stopCpu) report.process = await stopCpu();
+    if (game) {
+      try {
+        bridge?.issue('quit');
+        const exit = await Promise.race([game.exited, sleep(4500, null, { ref: false })]);
+        if (!exit || exit.code !== 0) fail(exit?.error ?? Error('Disposable game did not acknowledge a clean quit'));
+      } catch (error) { fail(error); }
+      try { await game.dispose(); disposed = true; } catch (error) { fail(error); }
+    }
+    try { bridge?.stop(); } catch (error) { fail(error); }
+    if (server) {
+      report.server = server.stats();
+      try { await server.close(); } catch (error) { fail(error); }
+    }
+    if ((!game || disposed) && mailboxOwned) {
+      try {
+        if (realpathSync(dir) !== dir || !inside(root, dir)) throw Error('Unexpected crowd mailbox during cleanup');
+        rmSync(dir, { recursive: true, force: true, maxRetries: 2 });
+      } catch (error) { fail(error); }
+    }
+    if (lockOwned && (!game || disposed)) {
+      try { rmSync(lock); } catch (error) { fail(error); }
+    }
+    try {
+      Object.assign(report, { ok: !failure, elapsedMs: Math.round(performance.now() - started),
+        ...(failure && { error: failure.message }) });
+      writeFileSync(reportFd, JSON.stringify(report, null, 2) + '\n');
+    } finally { closeSync(reportFd); }
+  }
+  if (failure) throw failure;
+  return report;
+}
+
+function parseCrowdArgs(args) {
+  const settings = { peers: [24, 1, maxPeers], seconds: [15, 0.5, 900], 'baseline-seconds': [3, 0.5, 120],
+    'startup-ms': [120000, 500, 300000], 'min-samples': [30, 1, 5000], 'p95-ms': [undefined, 1, 60000] };
+  const { values } = parseArgs({ args, options: { game: { type: 'string' }, output: { type: 'string' },
+    disposable: { type: 'boolean' }, ...Object.fromEntries(Object.keys(settings).map((key) => [key, { type: 'string' }])) } });
+  if (!values.game || !values.output || !values.disposable)
+    throw Error('Supply --game, --disposable, and a new --output report');
+  const options = { game: resolve(values.game), output: resolve(values.output) };
+  for (const [key, [defaultValue, min, max]] of Object.entries(settings)) {
+    const value = values[key] === undefined ? defaultValue : Number(values[key]);
+    if (value !== undefined && (!Number.isFinite(value) || value < min || value > max ||
+        (['peers', 'startup-ms', 'min-samples'].includes(key) && !Number.isInteger(value))))
+      throw Error(`--${key} must be within ${min}–${max}`);
+    options[key.replace(/-(\w)/g, (_, letter) => letter.toUpperCase())] = value;
+  }
+  return options;
+}
+
+if (import.meta.main) {
+  const args = process.argv.slice(2);
+  if (args.includes('--help')) {
+    console.log('Usage: node harness/crowd.mjs --game DIR --disposable --output REPORT [--peers N] [--seconds N] ' +
+      '[--baseline-seconds N] [--startup-ms N] [--min-samples N] [--p95-ms N]');
+  } else {
+    const control = new AbortController();
+    const interrupt = () => control.abort(Error('Crowd run interrupted'));
+    process.once('SIGINT', interrupt);
+    process.once('SIGTERM', interrupt);
+    try {
+      const options = parseCrowdArgs(args);
+      const result = await runCrowd(options, { signal: control.signal });
+      console.log(`Crowd p95 at most ${result.phases.crowd.timing.p95MsUpper} ms; report ${options.output}`);
+    } catch (error) {
+      console.error(`Crowd failed: ${error.message}`);
+      process.exitCode = 1;
+    } finally {
+      process.off('SIGINT', interrupt);
+      process.off('SIGTERM', interrupt);
+    }
+  }
+}

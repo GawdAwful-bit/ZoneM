@@ -6,7 +6,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 const [game,destination,mode] = process.argv.slice(2);
 if(!game || !destination) throw Error('Supply a source Game and a new disposable worker path');
-const combat=mode==='--combat';
+const live=mode==='--live';
+const combat=mode==='--combat' || live;
+let interrupted=false;
 let standIn;
 const root=provisionWorker(game,destination);
 async function world(run) {
@@ -40,11 +42,30 @@ async function world(run) {
       standIn=await wait(()=>read('target-status.txt').match(/^[a]+ (\d+) true /)?.[1],15000);
       console.log('Active proxy before save',standIn);
     }
-    return await run(wait,async(seq,id)=>{
+    const result=await run(wait,async(seq,id)=>{
       writeFileSync(path('commands.txt'),seq+' hit '+id+' wpn_pm 0 0 1\n');
       await wait(()=>read('results.txt').startsWith(seq+' '),4000);
     });
-  } finally { clearInterval(timer); await host.stop(); }
+    if(live && !interrupted){
+      const first=await host.snapshot();
+      assert.equal(host.child.exitCode,null);
+      await wait(()=>read('target-status.txt').match(/^[a]+ (\d+) true /)?.[1],15000);
+      const second=await host.snapshot();
+      assert.notEqual(first.stem,second.stem);
+      const manifest=JSON.parse(readFileSync(join(root,'appdata/zonem_saves/zonem-l01_escape.json'),'utf8'));
+      assert.equal(manifest.stem,second.stem);
+      assert.equal(manifest.previous.stem,first.stem);
+      console.log('PASS live generation rotation and proxy recovery');
+      interrupted=true;
+      clearInterval(timer);
+      const closed=new Promise(done=>host.child.once('close',done));
+      assert.ok(host.child.kill(),'could not interrupt disposable worker');
+      await closed;
+      await assert.rejects(host.stop(),/exited before a save/);
+      console.log('PASS interrupted private worker before final shutdown save');
+    }
+    return result;
+  } finally { clearInterval(timer); if(host.child.exitCode===null && host.child.signalCode===null)await host.stop(); }
 }
 const dead=await world(async(wait,hit)=>{
   let target=await wait(rows=>rows.find(r=>r.section.startsWith('sim_default_stalker_') && r.hp===1));

@@ -6,12 +6,29 @@ local registered, hud_active = false, false
 local origin,last_minute,sky_error
 local native_clear
 local test_crouch=false
-local verbs = {idle=true, probe=true, screenshot=true, quit=true, step=true, walk=true, restore=true, alpha=true, bravo=true, turn=true, dropammo=true,takeammo=true,testweapon=true,lootbody=true,aimnpc=true,downplayer=true,revive=true,crouch=true,stand=true,lookdown=true,travel=true,garbage=true,cordon=true}
+local verbs = {idle=true, probe=true, screenshot=true, quit=true, step=true, walk=true, restore=true, alpha=true, bravo=true, turn=true, dropammo=true,takeammo=true,testweapon=true,reloadweapon=true,lootbody=true,aimnpc=true,downplayer=true,aimally=true,testkit=true,revive=true,crouch=true,stand=true,lookdown=true,travel=true,garbage=true,cordon=true}
 -- Stock portal 1 reject paths, on the map side of the change trigger.
 local travel_points = {
     l01_escape = {x=27.576677, y=16.519125, z=681.452881, lvid=338146, gvid=369},
     k01_darkscape = {x=-602.018494, y=-2.273104, z=-399.335175, lvid=1519, gvid=1385},
     l03_agroprom = {x=250.076263, y=2.321783, z=-252.185150, lvid=405211, gvid=881},
+    k00_marsh = {x=558.0408935546875, y=2.228588104248047, z=-180.6396942138672, lvid=515490, gvid=223},
+    l04_darkvalley = {x=-44.81621551513672, y=0.4347740113735199, z=-542.580322265625, lvid=119647, gvid=1556},
+    l05_bar = {x=389.8496398925781, y=18.187198638916016, z=-300.1445617675781, lvid=90608, gvid=1673},
+    l06_rostok = {x=31.43199348449707, y=-0.6321619749069214, z=140.40797424316406, lvid=67881, gvid=1923},
+    l07_military = {x=-327.775634765625, y=-25.740942001342773, z=51.86040496826172, lvid=21232, gvid=1968},
+    l08_yantar = {x=230.3804473876953, y=6.9530720710754395, z=-255.95709228515625, lvid=152124, gvid=2190},
+    l09_deadcity = {x=-11.69542407989502, y=0.8330579996109009, z=-217.6268768310547, lvid=127288, gvid=2310},
+    l10_limansk = {x=-54.444854736328125, y=-5, z=-244.6209716796875, lvid=2211, gvid=2471},
+    l10_radar = {x=568.3263549804688, y=-53.470733642578125, z=-408.6855773925781, lvid=199698, gvid=2491},
+    l10_red_forest = {x=-12.564614295959473, y=0.7672640085220337, z=-436.1598205566406, lvid=55313, gvid=2749},
+    l11_hospital = {x=-77.98076629638672, y=32.341835021972656, z=845.3930053710938, lvid=6520, gvid=2887},
+    l11_pripyat = {x=14.647947311401367, y=-1.8552240133285522, z=-281.74298095703125, lvid=119353, gvid=3059},
+    l12_stancia = {x=919.4636840820312, y=-0.09973199665546417, z=-397.65399169921875, lvid=416285, gvid=3210},
+    l12_stancia_2 = {x=149.9925994873047, y=0.1500840038061142, z=331.1469421386719, lvid=184410, gvid=3492},
+    l13_generators = {x=-62.9416618347168, y=33.0786018371582, z=-536.6814575195312, lvid=139603, gvid=3507},
+    k02_trucks_cemetery = {x=-43.29750061035156, y=10.012852668762207, z=-395.7431640625, lvid=389781, gvid=5287},
+    y04_pole = {x=-198.8895721435547, y=-17.67351531982422, z=-30.004810333251953, lvid=972, gvid=5337},
     l02_garbage = {x=30.3444023, y=0.488276, z=-326.264557, lvid=188618, gvid=764},
 }
 local function supported_level(name)
@@ -260,6 +277,43 @@ end
 -- population. These hooks apply only to a launcher-managed connection.
 local function replica_mode()
     return read_file('replica.txt',16)=='client'
+end
+
+-- The native level changer still needs its internal transition file.
+-- Suppress player-facing saves and stock scripted snapshots only for ZoneM.
+local function restrict_saves()
+    if not replica_mode() then return end
+    local function veto_save(flags) flags.ret=true end
+    local function veto_load(_,_,flags) flags.ret=true end
+    RegisterScriptCallback("on_before_save_input",veto_save)
+    RegisterScriptCallback("on_before_load_input",veto_load)
+
+    local original=_G.exec_console_cmd
+    _G.exec_console_cmd=function(command,...)
+        if type(command)=='string' then
+            local op,rest=command:lower():match('^%s*(%S+)%s*(.*)$')
+            if op=='save' or op=='load' or op=='load_last_save' then return end
+            if op=='start' then
+                local options=rest:match('server%s*%(([^)]*)%)')
+                if options then
+                    for part in options:gmatch('/([^/]+)') do
+                        if part:match('^%s*load%s*$') then return end
+                    end
+                end
+            end
+        end
+        return original(command,...)
+    end
+    local function block(class,method)
+        if class and type(class[method])=='function' then class[method]=function() end end
+    end
+    if ui_main_menu then
+        for _,name in ipairs({'OnButton_load_clicked','OnButton_save_clicked','OnButton_last_save','LoadLastSave'}) do
+            block(ui_main_menu.main_menu,name)
+        end
+    end
+    if ui_load_dialog then block(ui_load_dialog.UILoadDialog,'load_game_internal') end
+    if ui_save_dialog then block(ui_save_dialog.UISaveDialog,'SaveFile') end
 end
 
 local function travel_point(destination, current)
@@ -841,155 +895,10 @@ end
 
 local scene_key, scene_seq, scene_serial, scene_last, scene_actions, won, sound_seen
 local downed,recover,revives,ally_hp=false,0,0,{}
-local checkpoints=(function()
--- Native player checkpoint pilot. The bridge owns the request and manifest.
-local request_name = 'player-checkpoint.txt'
-local receipt_name = 'player-saved.txt'
-local prefix = 'zonem_player_'
-local max_bytes = 512 * 1024 * 1024
-local gap_ms, period_ms, settle_ms, timeout_ms = 5000, 60000, 250, 15000
-
-local function mailbox(name)
-    return getFS():update_path('$app_data_root$', 'zonem/' .. name)
-end
-
-local function save_file(stem, ext)
-    return getFS():update_path('$game_saves$', stem .. ext)
-end
-
--- nil means absent, false means the state could not be established.
-local function size(path)
-    local f, _, code = io.open(path, 'rb')
-    if not f then
-        if code == 2 or code == nil then return nil end
-        return false
-    end
-    local bytes = f:seek('end')
-    if not f:close() then return false end
-    return bytes or false
-end
-
-local function read_request()
-    local f = io.open(mailbox(request_name), 'rb')
-    if not f then return end
-    local data = f:read(81)
-    if not f:close() or not data or #data > 80 then return end
-    local kind, stem = data:match('^ZMCP1 ([a-z]+) ([a-z0-9_]+)\n$')
-    if kind ~= 'manual' and kind ~= 'periodic' then return end
-    if #stem ~= #prefix + 32 or stem:sub(1, #prefix) ~= prefix
-        or not stem:sub(#prefix + 1):match('^[0-9a-f]+$') then return end
-    return kind, stem
-end
-
-local function safe(state)
-    local actor = db and db.actor
-    return state.connected == true and state.ready == true
-        and state.pending_grants == false and state.down == false and state.transfer == false
-        and actor and actor:alive() and alife() and device():is_paused() == false
-end
-
-local function preflight(stem)
-    return size(mailbox(receipt_name)) == nil and size(save_file(stem, '.scop')) == nil
-        and size(save_file(stem, '.scoc')) == nil and size(save_file(stem, '.dds')) == nil
-end
-
-local function bounded(bytes)
-    return type(bytes) == 'number' and bytes >= 1 and bytes <= max_bytes
-end
-
-local function files_ready(stem, marshal)
-    local native = size(save_file(stem, '.scop'))
-    local companion = size(save_file(stem, '.scoc'))
-    if not bounded(native) or ((marshal or companion ~= nil) and not bounded(companion)) then return end
-    local ok, valid = pcall(valid_saved_game, stem)
-    if ok and valid == true then return native, companion end
-end
-
-local function publish(stem, marshal)
-    local receipt = mailbox(receipt_name)
-    if size(receipt) ~= nil then return false end
-    local f = io.open(receipt, 'wb')
-    if not f then return false end
-    local written = f:write(stem .. (marshal and ' marshal\n' or ' native\n'))
-    local closed = f:close()
-    return written and closed
-end
-
-local function new()
-    local attempted = {}
-    local pending, last_dispatch, last_time, online_since
-    local halted = false
-
-    return {
-        -- Call when the actor/connection is torn down. Never clear attempted stems.
-        reset = function()
-            online_since = nil
-            if pending then pending.abandoned = true end
-        end,
-
-        tick = function(now, state)
-            if halted then return 'halted' end
-            if last_time and now < last_time then
-                if pending then halted = true return 'timeout', pending.stem end
-                online_since, last_dispatch = nil, nil
-            end
-            last_time = now
-            if state.connected == true then online_since = online_since or now
-            else online_since = nil end
-
-            local kind, stem = read_request()
-            local allowed = safe(state)
-            if pending then
-                if now - pending.started >= timeout_ms then
-                    halted = true
-                    return 'timeout', pending.stem
-                end
-                if not allowed or stem ~= pending.stem or kind ~= pending.kind then pending.abandoned = true end
-                local native, companion = files_ready(pending.stem, pending.marshal)
-                if not native then
-                    pending.sampled = nil
-                    return 'waiting'
-                end
-                if not pending.sampled or native ~= pending.native or companion ~= pending.companion then
-                    pending.sampled, pending.native, pending.companion = now, native, companion
-                    return 'waiting'
-                end
-                if now - pending.sampled < settle_ms then return 'waiting' end
-                if pending.abandoned then
-                    local finished = pending.stem
-                    pending = nil
-                    return 'abandoned', finished
-                end
-                if not publish(pending.stem, pending.marshal) then return 'waiting' end
-                local finished = pending.stem
-                pending = nil
-                return 'saved', finished
-            end
-
-            if not allowed or not stem or attempted[stem] then return 'idle' end
-            if last_dispatch and now - last_dispatch < gap_ms then return 'idle' end
-            if kind == 'periodic' and now - math.max(online_since, last_dispatch or online_since) < period_ms then return 'idle' end
-            if not preflight(stem) then return 'blocked', stem end
-            if type(valid_saved_game) ~= 'function' or (USE_MARSHAL~=nil and type(USE_MARSHAL) ~= 'boolean') then return 'blocked', stem end
-
-            attempted[stem], last_dispatch = true, now
-            pending = { stem = stem, kind = kind, started = now, marshal = USE_MARSHAL }
-            local ok = pcall(function() get_console():execute('save ' .. stem) end)
-            if not ok then
-                pending.abandoned = true
-                return 'unconfirmed', stem
-            end
-            return 'started', stem
-        end,
-    }
-end
-
-return new()
-
-end)()
-
+local restored_vitals,aid
 local function scene_reset()
-    checkpoints.reset()
+    restored_vitals=nil
+    if aid then aid.reset() end
     downed,recover,revives,ally_hp=false,0,0,{}
     scene_key,scene_seq,scene_serial,scene_last,scene_actions,won,sound_seen=nil,0,0,nil,{},{},{}
 end
@@ -1034,29 +943,18 @@ local function receive_loot(t,acks)
     local id,scope=t[2],t[7]
     local key='r'..id
     local persistent=scope and scope~='-'
-    local file
-    if persistent then
-        if #id~=36 or #scope~=69 or not id:match('^[a-f0-9%-]+$') or not scope:match('^[a-f0-9%-]+$') then return end
-        file='received-'..scope..'-'..id..'.txt'
-    end
+    if persistent and (#id~=36 or #scope~=69 or not id:match('^[a-f0-9%-]+$') or not scope:match('^[a-f0-9%-]+$')) then return end
     if not won[key] then
-        local old=file and read_file(file,32)
-        if old=='done' then won[key]='done'
-        elseif old or (file and not mark_receipt(file,'applying')) then
-            won[key]='uncertain'
-            printf('ZoneM interrupted inventory delivery requires review %s',id)
-        else
             won[key]='applying'
             local before=read_file('test.flag',1024) and native_inventory()
             local ok,reason=grant_native(t[3],number(t[4]),number(t[5]),number(t[6]))
             if not ok then printf('ZoneM item delivery failed %s',tostring(reason))
-            elseif not file or mark_receipt(file,'done') then won[key]='done' end
+            else won[key]='done' end
             if before then
                 local n=before.items[t[3]] or 0
                 local amount=number(t[4])*math.max(1,number(t[6]))
                 loot_probe={section=t[3],before=n,expected=n+amount,ok=ok,reason=reason}
             end
-        end
     end
     if persistent and won[key]=='done' then acks[#acks+1]='l '..id end
 end
@@ -1144,19 +1042,154 @@ local function update_loot(now,body,items,outcome)
         if q.seq then q.started=now;scene_actions[#scene_actions].coords=' '..q.tokens[1] end
     end
 end
-local function revive(key)
-    if scene_key and nearest_body and dik_to_bind(key)==key_bindings.kUSE
-        and not (level.get_target_obj and level.get_target_obj()) then loot_nearest() end
-    if key~=44 or not scene_key or not refreshed then return end
-    if downed then scene_action('revive','self',0); return end
-    local pos=db.actor:position()
-    local target,nearest=nil,2.5^2
-    for _,p in ipairs(peers) do
-        local d=(pos.x-p.x)^2+(pos.y-p.y)^2+(pos.z-p.z)^2
-        if ally_hp[p.id]==0 and d<=nearest then target,nearest=p.id,d end
+-- A remote player is a rendered skeleton. The stock wounded dialogue expects
+-- an ALife NPC, so bind its actor-side checks and transfer to a specific peer.
+aid=(function()
+    local kits={'medkit','medkit_army','medkit_scientic'}
+    local pending,dialog
+    local function record(status)
+        if read_file('test.flag',1024) then mark_receipt('aid-test.txt',status) end
     end
-    if target then scene_action('revive',target,0) end
-end
+    local function measure()
+        local totals={medkit=0,medkit_army=0,medkit_scientic=0}
+        db.actor:iterate_inventory(function(_,item)
+            local name=item:section()
+            if totals[name] then
+                totals[name]=totals[name]+(IsItem('multiuse',name) and item:get_remaining_uses() or 1)
+            end
+        end,db.actor)
+        return totals
+    end
+    local function kit()
+        if not dialogs.actor_have_medkit(db.actor) then return end
+        local counts=measure()
+        for _,name in ipairs(kits) do
+            if counts[name]>0 then return name,counts[name] end
+        end
+    end
+    local function target()
+        if not scene_key or downed or not refreshed or time_global()-refreshed>1800 then return end
+        local actor=db.actor:position()
+        local origin,dir=device().cam_pos,device().cam_dir
+        local choice,score,ambiguous=nil,0.987,false
+        for _,p in ipairs(peers) do
+            if ally_hp[p.id]==0 and (actor.x-p.x)^2+(actor.y-p.y)^2+(actor.z-p.z)^2<=2.5^2 then
+                local point=zonem_render.aid_point(p.id)
+                if point then
+                    local x,y,z=point.x-origin.x,point.y-origin.y,point.z-origin.z
+                    local d=math.sqrt(x*x+y*y+z*z)
+                    local dot=d>0 and (dir.x*x+dir.y*y+dir.z*z)/d or -1
+                    if dot>=score-0.0001 and dot>=0.987 and d*d*(1-dot*dot)<0.32^2 and
+                        not level.ray_pick(origin,vector():set(x/d,y/d,z/d),math.max(0,d-0.12),rq_target.rqtStatic,rq_result(),db.actor) then
+                        if choice and math.abs(dot-score)<0.0001 then ambiguous=true
+                        else choice,score,ambiguous=p,dot,false end
+                    end
+                end
+            end
+        end
+        if not ambiguous then return choice end
+    end
+    local function offer(peer,test)
+        if pending or dialog then return end
+        local name,count=kit()
+        if not name then record('no medkit'); return end
+        local label=peer.label or peer.id
+        local function confirm()
+            dialog=nil
+            local current=target()
+            local section,n=kit()
+            if not current or current.id~=peer.id or section~=name or n~=count then record('changed');return end
+            local seq=scene_action('aid',peer.id,count)
+            if not seq then return end
+            scene_actions[#scene_actions].coords=' '..name
+            pending={id=peer.id,seq=seq,name=name,count=count,at=time_global()}
+            record('requested '..peer.id..' '..name..' '..count)
+        end
+        dialog=ui_dyn_msg_box.msg_box_ui('message_box_yes_no',true,
+            label..' - '..game.translate_string('dm_wounded_medkit'),confirm,function() dialog=nil end)
+        if test then
+            local box=dialog
+            box.message_box:HideDialog()
+            box:OnMsgOk()
+        end
+    end
+    local function use(key,test)
+        if not scene_key or not refreshed then return end
+        if downed then
+            if key==44 and recover==0 then scene_action('recover','self',0) end
+            return
+        end
+        if dik_to_bind(key)~=key_bindings.kUSE then return end
+        if level.get_target_obj and level.get_target_obj() then record('native target');return end
+        local peer=target()
+        if peer then offer(peer,test==true)
+        elseif nearest_body then loot_nearest()
+        else record('no target') end
+    end
+    local function spend(t)
+        if not pending or pending.token or pending.id~=t[2] or pending.seq~=number(t[3])
+            or pending.name~=t[5] or pending.count~=number(t[6]) or time_global()-pending.at>3500 then return end
+        local peer=target()
+        local name,count=kit()
+        if not peer or peer.id~=pending.id or name~=pending.name or count~=pending.count then
+            record('cancelled '..tostring(peer and peer.id)..' '..tostring(name)..' '..tostring(count))
+            pending=nil
+            return
+        end
+        pending.token=t[4]
+        -- Same outgoing transfer as dialogs.transfer_medkit. With no local
+        -- NPC the stock item manager removes one use from the actor.
+        dialogs.relocate_item_section(nil,name,'out',1)
+    end
+    local function counts()
+        local n=measure()
+        if pending then
+            if time_global()-pending.at>5000 then pending=nil
+            elseif pending.token and not pending.sent and n[pending.name]==pending.count-1 then
+                local seq=scene_action('treat',pending.id,0)
+                if seq then
+                    scene_actions[#scene_actions].coords=' '..pending.token
+                    pending.sent=true
+                    record('spent '..pending.id..' '..pending.name..' '..pending.count..' '..n[pending.name])
+                end
+            end
+        end
+        return string.format(' %d %d %d',n.medkit,n.medkit_army,n.medkit_scientic)
+    end
+    local function aim()
+        local id=read_file('aid-target.txt',64)
+        local point=id and zonem_render.aid_point(id)
+        if not point then record('no pose');return end
+        local p=device().cam_pos
+        local d=vector():set(point.x-p.x,point.y-p.y,point.z-p.z)
+        db.actor:set_actor_direction(-d:getH(),-math.atan2(d.y,math.sqrt(d.x*d.x+d.z*d.z)))
+        record('aim '..id..' '..point.x..' '..point.y..' '..point.z)
+    end
+    local function reset()
+        pending=nil
+        if dialog then pcall(function() dialog.message_box:HideDialog() end);dialog=nil end
+    end
+    local last_hint,visible_hint
+    local function hint(now)
+        if last_hint and now>=last_hint and now-last_hint<80 then return end
+        last_hint=now
+        local p=not dialog and not (pending and now-pending.at<5000) and actor_menu.is_hud_free()
+            and not (level.get_target_obj and level.get_target_obj()) and target()
+        if not p then
+            if visible_hint and read_file('test.flag',1024) then mark_receipt('aid-hint.txt','hidden') end
+            visible_hint=nil
+            return
+        end
+        local name=p.label or p.id
+        local key=dik_to_keyname(bind_to_dik(key_bindings.kUSE),true) or 'Use'
+        local text=dialogs.actor_have_medkit(db.actor) and ('Give first aid to '..name..' ('..key..')')
+            or ('First aid kit required to help '..name)
+        actor_menu.set_msg(1,text,0.16,GetARGB(255,225,225,250))
+        if visible_hint~=text and read_file('test.flag',1024) then mark_receipt('aid-hint.txt',text) end
+        visible_hint=text
+    end
+    return {hint=hint,target=target,counts=counts,spend=spend,aim=aim,reset=reset,use=use}
+end)()
 
 local strike_ack
 local function hostile_hit(t)
@@ -1195,10 +1228,19 @@ local function native_step(lvl,now)
         strike_ack=0
         drops_start(scene_action)
     end
+    if not restored_vitals then
+        local hp,down=data:match('\nv ([%d%.eE%+%-]+) (%d)\n')
+        hp=tonumber(hp)
+        if hp and hp>=0 and hp<=1 then
+            downed=down=='1'
+            db.actor.health=downed and 0.05 or math.max(0.00001,hp)
+            restored_vitals=true
+        end
+    end
     while #scene_actions>0 and scene_actions[1].seq<=tonumber(ack) do table.remove(scene_actions,1) end
     if tonumber(heals)>revives then
         revives=tonumber(heals)
-        if downed then db.actor.health=0.35 end
+        if downed then db.actor.health=data:find('\nhealed 1\n',1,true) and 1 or 0.35 end
         downed=false
     end
     if isdown=='1' then downed=true end
@@ -1206,6 +1248,7 @@ local function native_step(lvl,now)
     if downed then db.actor.health=0.05 end
     ally_hp={}
     local rows,drops,receipts={},{},{}
+    local treatment
     local body,items,outcome=nil,{},nil
     for line in data:gmatch('[^\n]+') do
         local t={}
@@ -1215,6 +1258,7 @@ local function native_step(lvl,now)
         elseif t[1]=='b' then body={id=t[2],revision=number(t[3]),request=number(t[4])}
         elseif t[1]=='i' then items[#items+1]={token=t[2],section=t[3],count=number(t[4]),condition=number(t[5]),ammo=number(t[6])}
         elseif t[1]=='c' then outcome={seq=number(t[2]),token=t[3],ok=t[4]=='1'}
+        elseif t[1]=='m' then treatment=t
         elseif t[1]=='h' then hostile_hit(t)
         elseif t[1]=='r' then receive_loot(t,receipts)
         elseif t[1]=='d' then
@@ -1225,10 +1269,11 @@ local function native_step(lvl,now)
         elseif t[1]=='p' then
             ally_hp[t[2]]=number(t[3])
             if zonem_render and zonem_render.equip then
-                zonem_render.equip(t[2],t[5]~='-' and t[5] or nil,number(t[4]),t[6]=='1',now)
+                zonem_render.equip(t[2],t[5]~='-' and t[5] or nil,number(t[4]),t[6]=='1',now,t[7]=='1')
             end
+            zonem_render.wounded(t[2],number(t[3])==0,now)
             local value=number(t[4])
-            if value and sound_seen[t[2]] and value>sound_seen[t[2]] then
+            if t[5]=='wpn_pm' and value and sound_seen[t[2]] and value>sound_seen[t[2]] then
                 for _,p in ipairs(peers) do
                     if p.id==t[2] then pcall(native_sound,p) end
                 end
@@ -1236,6 +1281,7 @@ local function native_step(lvl,now)
             sound_seen[t[2]]=value
         end
     end
+    if treatment then aid.spend(treatment) end
     nearest_body,aim_target=nil,nil
     local aim=read_file('test.flag',1024) and read_file('aim.txt',64)
     local origin,best=db.actor:position(),2.5^2
@@ -1269,8 +1315,29 @@ local function native_step(lvl,now)
         inv.weapon,inv.loaded,inv.items.ammo_9x18_fmj or 0)}
     local active=db.actor:active_item()
     local condition=active and active:condition() or 0
-    lines[1]=lines[1]..string.format(' %.6f %d',condition,axr_main.weapon_is_zoomed and 1 or 0)
+    local compatible=0
+    if active and inv.weapon~='-' then
+        local ammo=ini_sys:r_string_ex(inv.weapon,'ammo_class') or ''
+        local seen={}
+        for section in ammo:gmatch('[%w_%.%-]+') do
+            if not seen[section] then compatible=compatible+(inv.items[section] or 0);seen[section]=true end
+        end
+    end
+    local aiming,reloading=false,false
+    if active and inv.weapon~='-' then
+        local state=active:get_state()
+        reloading=state==(weapon_state and weapon_state.reload or 7)
+        if not reloading and state~=1 and state~=2 and state~=3 then
+            local ok,zoomed=pcall(function() return active:cast_Weapon():IsZoomed() end)
+            aiming=ok and zoomed or (not ok and axr_main.weapon_is_zoomed)
+        end
+    end
+    lines[1]=lines[1]..string.format(' %.6f %d %d %d',condition,aiming and 1 or 0,compatible,reloading and 1 or 0)..aid.counts()
     for _,a in ipairs(scene_actions) do lines[#lines+1]=string.format('a %d %s %s %d',a.seq,a.action,a.id,a.count)..a.coords end
+    for section in data:gmatch('\nq ([%w%._%-]+)') do
+        lines[#lines+1]='q '..section..' '..(inv.items[section] or 0)
+    end
+    if restored_vitals then lines[#lines+1]='v' end
     if strike_ack>0 then lines[#lines+1]='h '..strike_ack end
     for _,ack in ipairs(receipts) do lines[#lines+1]=ack end
     local f=io.open(path('native.txt'),'wb')
@@ -1281,15 +1348,6 @@ local function native_step(lvl,now)
             local out=io.open(path('stock-count.txt'),'wb')
             if out then out:write(sample..' '..(inv.items[sample] or 0));out:close() end
         end
-    end
-    local disposition=checkpoints.tick(now,{
-        connected=true, ready=time_global()-refreshed<1800, down=downed==true,
-        pending_grants=#receipts>0 or #scene_actions>0 or data:find('\nr ',1,true)~=nil,
-        transfer=read_file('travel.txt',64)~=nil
-    })
-    if disposition~='idle' and read_file('test.flag',1024) then
-        local out=io.open(path('checkpoint-status.txt'),'wb')
-        if out then out:write(disposition);out:close() end
     end
     return string.format('%d %d %d %d %d',0,#rows,0,#drops,scene_seq)
 end
@@ -1348,6 +1406,8 @@ local function show_nearest(pos, now)
             return
         end
         local nearest, distance=closest(pos)
+        local focused=aid.target()
+        if focused then nearest=focused; distance=math.sqrt((pos.x-focused.x)^2+(pos.y-focused.y)^2+(pos.z-focused.z)^2) end
         if not hud_active and ui:GetCustomStatic('cs_debug') then return end
         ui:AddCustomStatic('cs_debug', true)
         local static = ui:GetCustomStatic('cs_debug')
@@ -1356,14 +1416,44 @@ local function show_nearest(pos, now)
             if nearest and nearest.flags>=4 then text=text..' [armed]' end
             if nearest and ally_hp[nearest.id] then
                 local hp=ally_hp[nearest.id]
-                text=text..(hp==0 and '  Down  |  Z revive nearby' or string.format('  HP %d',math.ceil(hp*100)))
+                text=text..(hp==0 and '  Down' or string.format('  HP %d',math.ceil(hp*100)))
             end
-            if nearest_body and not downed then text=text..'  |  Use to loot' end
+            if not focused and nearest_body and not downed then text=text..'  |  Use to loot' end
             if downed then text=text..(recover>0 and ('  |  Down  '..recover..'s') or '  |  Z recover') end
             static:wnd():TextControl():SetText(text)
             hud_active = true
         end
     end)
+end
+
+local crowd, next_probe
+local function crowd_sample(now)
+    if not next_probe or now>=next_probe or now<next_probe-500 then
+        next_probe=now+200
+        local raw=read_file('test.flag',1024) and read_file('crowd-token.txt',40)
+        local token=raw and raw:match('^([a-f0-9]+)\n$')
+        if not token or #token~=32 then crowd=nil;return end
+        if not crowd or crowd.token~=token or now<crowd.at then
+            crowd={token=token,seq=0,frame=0,at=now,errors=0,known={},samples={}}
+        end
+    end
+    if not crowd then return end
+    if crowd.prev and #crowd.samples<256 then crowd.samples[#crowd.samples+1]=now-crowd.prev end
+    crowd.prev=now
+    crowd.frame=crowd.frame+1
+    if now-crowd.at<200 then return end
+    local ok,rows=pcall(zonem_render.crowd_rows,peers,crowd.known)
+    if not ok or render_error then crowd.errors=crowd.errors+1 end
+    local f=io.open(path('crowd-render.txt'),'wb')
+    if not f then return end
+    crowd.seq=crowd.seq+1
+    f:write(string.format('ZMC1 %s %d %d %d %d\ndt',crowd.token,crowd.seq,crowd.frame,now,crowd.errors))
+    for _,ms in ipairs(crowd.samples) do f:write(' ',ms) end
+    f:write('\n')
+    if ok then for _,row in ipairs(rows) do f:write(row,'\n') end end
+    f:write('END\n')
+    f:close()
+    crowd.at,crowd.samples=now,{}
 end
 
 local function update()
@@ -1372,6 +1462,7 @@ local function update()
         local ok, err = pcall(zonem_render.frame, now)
         if not ok then render_error = tostring(err) end
     end
+    if rendering then crowd_sample(now) end
     if last_tick and now >= last_tick and now - last_tick < 100 then return end
     last_tick = now
     if not db or not db.actor then return end
@@ -1388,7 +1479,7 @@ local function update()
         if world.id > last_command_id then
             local permitted
             if world.verb == 'travel' then
-                if replica_mode() then destination = read_file('travel.txt', 16) end
+                if replica_mode() then destination = read_file('travel.txt', 64) end
             elseif world.verb == 'garbage' or world.verb == 'cordon' then
                 if read_file('test.flag', 1024) then
                     destination = world.verb == 'garbage' and 'l02_garbage' or 'l01_escape'
@@ -1474,7 +1565,7 @@ local function update()
                 origin = {level=lvl, x=pos.x, y=pos.y, z=pos.z}
                 -- Move toward the middle of the test room, away from the beds and walls.
                 local sign = rendering and pos.x > -221.33 and pos.x < -220 and -1 or 1
-                local target = vector():set(pos.x + sign*(command=='walk' and 0.14 or 0.76), pos.y, pos.z)
+                local target = vector():set(pos.x + sign*(command=='walk' and 0.22 or 0.76), pos.y, pos.z)
                 -- For these measured test steps only, avoid the engine's automatic
                 -- relocation of a tiny displacement to a nearby free spot.
                 if rendering then db.actor:set_actor_position(target, true, false) else db.actor:set_actor_position(target) end
@@ -1489,9 +1580,15 @@ local function update()
                 local p,n=device().cam_pos,aim_target
                 local d=vector():set(n.x-p.x,n.y+(n.kind=='m' and 0.52 or 1.25)-p.y,n.z-p.z)
                 db.actor:set_actor_direction(-d:getH(),-math.atan2(d.y,math.sqrt(d.x*d.x+d.z*d.z)))
+            elseif command == 'reloadweapon' and read_file('test.flag',1024) then
+                local key=bind_to_dik(key_bindings.kWPN_RELOAD)
+                if key and key>0 then level.press_action(key);level.release_action(key) end
             elseif command == 'lootbody' then loot_nearest(true)
             elseif command == 'downplayer' then bind_stalker_ext.actor_on_before_death(nil,db.actor:id())
-            elseif command == 'revive' then revive(44)
+            elseif command=='testkit' and read_file('test.flag',1024) and not dialogs.actor_have_medkit(db.actor) then
+                alife_create_item('medkit',db.actor,{uses=2})
+            elseif command=='aimally' and read_file('test.flag',1024) then aid.aim()
+            elseif command=='revive' and read_file('test.flag',1024) then aid.use(bind_to_dik(key_bindings.kUSE),true)
             elseif command == 'testweapon' then
                 local ok,queued,reason=pcall(test_weapon)
                 if not ok or not queued then zonem_weapon_log(tostring(reason or queued)) end
@@ -1503,6 +1600,7 @@ local function update()
             end
         end) end
     end
+    pcall(aid.hint,now)
     show_nearest(pos, now)
 end
 
@@ -1517,9 +1615,10 @@ function on_game_start()
                 local p,d=device().cam_pos,device().cam_dir
                 scene_actions[#scene_actions].coords=string.format(' %.4f %.4f %.4f %.6f %.6f %.6f',p.x,p.y,p.z,d.x,d.y,d.z)
             end)
+            restrict_saves()
             suppress_local_population()
             RegisterScriptCallback('actor_on_before_death',before_death)
-            RegisterScriptCallback('on_key_press',revive)
+            RegisterScriptCallback('on_key_press',function(key) aid.use(key,false) end)
         end
         RegisterScriptCallback('actor_on_update', update)
         registered = true

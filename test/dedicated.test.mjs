@@ -355,7 +355,7 @@ test('dedicated stock pack selection is private to a verified join or check', {t
   await assert.rejects(run(dir),/pack manifest/i);
 });
 
-test('native checkpoint hints are opt-in and follow only the authenticated character', {timeout:15000}, async t=>{
+test('legacy nativeCheckpoints settings never advertise local saves', {timeout:15000}, async t=>{
   const dir=makeDir(t), port=await availablePort(), token='5'.repeat(64);
   writeFileSync(join(dir,'accounts.json'),JSON.stringify({guest:token,other:'3'.repeat(64)}));
   writeFileSync(join(dir,'server.cfg'),'port='+port+'\nnativeCheckpoints=true\n');
@@ -370,7 +370,7 @@ test('native checkpoint hints are opt-in and follow only the authenticated chara
   try{
     assert.equal((await request('guest',token,'check')).resume,undefined);
     const welcome=await request('guest',token,'join');
-    assert.deepEqual(welcome.resume,{worldId:welcome.worldId,characterId:welcome.characterId,level:'l01_escape'});
+    assert.equal(welcome.resume,undefined);
     await delay(150);
     assert.deepEqual((await request('guest',token,'check')).resume,welcome.resume);
     assert.equal((await request('other','3'.repeat(64),'check')).resume,undefined);
@@ -385,4 +385,21 @@ test('extra maps need the base pair, stock portals and independent worker direct
   await assert.rejects(run(dir),/Additional workers require/);
   writeFileSync(file,'simulationGame=c\ngarbageGame=g\nportalDir=routes\ndarkscapeGame=./g\n');
   await assert.rejects(run(dir),/separate worker directory/);
+});
+
+test('surface map configuration resolves worker roots and limits resident processes',async t=>{
+  const dir=makeDir(t);
+  const cfg=join(dir,'server.cfg');
+  const base='simulationGame=one\ngarbageGame=two\nportalDir=portals\nworkerRoot=other\nmaxZoneWorkers=2\n';
+  writeFileSync(cfg,base+'additionalMaps=k02_trucks_cemetery, l04_darkvalley\n');
+  const config=loadConfig(dir);
+  assert.equal(config.additionalWorkers.k02_trucks_cemetery,join(dir,'other','k02_trucks_cemetery'));
+  assert.equal(config.maxZoneWorkers,2);
+  assert.equal(config.persistSimulation,true);
+  for (const names of ['l01_escape','l02_garbage','l03_agroprom','k01_darkscape','../bad','l05_bar,l05_bar','fake_start']) {
+    writeFileSync(cfg,base+'additionalMaps='+names);
+    assert.throws(()=>loadConfig(dir),/additionalMaps/);
+  }
+  writeFileSync(cfg,base+'additionalMaps=l05_bar\npersistSimulation=false');
+  await assert.rejects(run(dir),/persistSimulation/);
 });

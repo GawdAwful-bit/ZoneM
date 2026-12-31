@@ -14,7 +14,8 @@ Use matching 0.5 clients and server for a two-player test in Rookie Village. Ano
 
 - Start close to each other. Look for Wolf and Fanatic in the village. The server chooses one game to report each recognized NPC's movement. The other game keeps its own AI, so paths and combat decisions can still differ.
 - Use your PM normally. Your teammate receives the gunshot event. Remote player models are visual only. There is no shared PvP hit detection.
-- To revive a downed player, stand within 2.5 metres and press **Z**. They return with 35% health. If alone, press **Z** after 20 seconds to recover.
+- In the downloadable **0.5** build, stand within 2.5 metres and press **Z** to revive. Development builds instead use the named first aid interaction below.
+- On **main**, aim at the downed player's torso within 2.5 metres. Check their name in the lower-center prompt. Press the displayed **Use** key and confirm the first aid offer. Anomaly takes one use of a standard, army or scientific medkit. A player without a kit sees a missing-kit prompt. A downed player can still press **Z** after 20 seconds for self-recovery.
 - Drop a box of standard **9×18 FMJ** from your backpack onto level ground nearby. Wait for it to settle. Your friend can pick it up using Anomaly's usual interaction. Other items and storage remain local.
 - The server saves positions. Health, NPC state and ammo transfers are session-only. Avoid disconnecting during a transfer. Each new game starts with a PDA and PM.
 

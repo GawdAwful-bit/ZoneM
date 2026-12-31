@@ -1,0 +1,25 @@
+// Stock surface levels reachable in both directions. Audit with harness/catalogue.mjs.
+export const surfaceMaps = Object.freeze({
+  k00_marsh: { label: 'hidden_base', name: 'Great Swamps' },
+  l01_escape: { label: 'rookie_village', name: 'Cordon' },
+  l02_garbage: { label: 'train_hangar', name: 'Garbage' },
+  l03_agroprom: { label: 'factory_complex', name: 'Agroprom' },
+  k01_darkscape: { label: 'dasc_sawwill', name: 'Darkscape' },
+  l04_darkvalley: { label: 'northern_factory', name: 'Dark Valley' },
+  l05_bar: { label: 'lodging_house', name: 'Bar' },
+  l06_rostok: { label: 'construction_site', name: 'Wild Territory' },
+  l07_military: { label: 'military_base', name: 'Army Warehouses' },
+  l08_yantar: { label: 'zonem_start_l08_yantar', name: 'Yantar', overlay: [152124, 2190, 230.3804473876953, 6.9530720710754395, -255.95709228515625] },
+  l09_deadcity: { label: 'sports_center', name: 'Dead City' },
+  l10_limansk: { label: 'zonem_start_l10_limansk', name: 'Limansk', overlay: [2211, 2471, -54.444854736328125, -5, -244.6209716796875] },
+  l10_radar: { label: 'brain_scorcher', name: 'Radar' },
+  l10_red_forest: { label: 'red_forest_old_mine', name: 'Red Forest' },
+  l11_hospital: { label: 'zonem_start_l11_hospital', name: 'Hospital', overlay: [6520, 2887, -77.98076629638672, 32.341835021972656, 845.3930053710938] },
+  l11_pripyat: { label: 'cultural_center', name: 'Pripyat' },
+  l12_stancia: { label: 'zonem_start_l12_stancia', name: 'CNPP South', overlay: [416285, 3210, 919.4636840820312, -0.09973199665546417, -397.65399169921875] },
+  l12_stancia_2: { label: 'zonem_start_l12_stancia_2', name: 'CNPP North', overlay: [184410, 3492, 149.9925994873047, 0.1500840038061142, 331.1469421386719] },
+  l13_generators: { label: 'l13_generators', name: 'Generators' },
+  k02_trucks_cemetery: { label: 'truck_cemetery_bandits_post', name: 'Truck Cemetery' },
+  y04_pole: { label: 'zonem_start_y04_pole', name: 'Meadow', overlay: [972, 5337, -198.8895721435547, -17.67351531982422, -30.004810333251953] },
+});
+export const surfaceLevels = Object.freeze(Object.keys(surfaceMaps));

@@ -30,13 +30,17 @@ const { values } = parseArgs({
     internet: { type: 'boolean', default: false },
     mutant: { type: 'boolean', default: false },
     bandit: {type:'boolean',default:false},
-    checkpoint: {type:'boolean',default:false},
+    rejoin: {type:'boolean',default:false},
     lag: {type:'boolean',default:false},
     held: {type:'boolean',default:false},
     ballistic: {type:'boolean',default:false},
     incoming: {type:'boolean',default:false},
     reactions: {type:'boolean',default:false},
     contest: {type:'boolean',default:false},
+    death: {type:'boolean',default:false},
+    family: {type:'string'},
+    retaliate: {type:'boolean',default:false},
+    reload: {type:'boolean',default:false},
     firing: {type:'boolean',default:false},
     combat: { type: 'boolean', default: false },
     worker: { type: 'string' },
@@ -56,8 +60,14 @@ if (values.simultaneous && (!values.garbage || values.returning))
   throw Error('Use --simultaneous with --worker and --garbage for a cold map load');
 if (values.garbage && (!values.worker || values.combat || values.mutant || values.internet))
   throw Error('Use --garbage with --worker and private test identities');
-if(values.contest&&(values.checkpoint||values.reactions||values.incoming||values.mutant))throw Error('Use contest with a human victim and two looters');
-if(values.checkpoint||values.contest) values.combat=true;
+if(values.family){
+  if(!/^(dog|cat|boar|flesh|tushkano|bloodsucker|snork|pseudodog|chimera|burer|controller|gigant|zombie)$/.test(values.family))throw Error('Invalid mutant family');
+  values.mutant=true;
+}
+if(values.death)values.combat=true;
+if(values.retaliate)values.ballistic=true;
+if(values.contest&&(values.rejoin||values.reactions||values.incoming||values.mutant))throw Error('Use contest with a human victim and two looters');
+if(values.rejoin||values.contest) values.combat=true;
 if(values.lag && (values.internet||values.garbage)) throw Error('Use --lag with the private Cordon fixture');
 if(values.ballistic) values.incoming=true;
 if(values.incoming && !values.mutant) values.bandit=true;
@@ -120,10 +130,6 @@ const { local } = provision(root, {
   port: String(port),
   bind: '127.0.0.1',
 });
-if(values.checkpoint){
-  const cfg=join(root,'server.cfg');
-  writeFileSync(cfg,readFileSync(cfg,'utf8').replace('nativeCheckpoints=false','nativeCheckpoints=true'));
-}
 if (values.geometry) {
   const cfg = join(root, 'server.cfg');
   const path = realpathSync(values.geometry);
@@ -150,7 +156,7 @@ const { signal } = control;
 const cancel = () => control.abort(Error('Test interrupted'));
 process.on('SIGINT', cancel);
 process.on('SIGTERM', cancel);
-const deadline = setTimeout(() => control.abort(Error('Playtest timed out')), values.checkpoint || values.simultaneous ? 450000 : 300000);
+const deadline = setTimeout(() => control.abort(Error('Playtest timed out')), values.rejoin || values.simultaneous ? 450000 : 300000);
 const checks = [];
 const sample = () =>
   clients.map(({ id, pid, actor, render, welcomes, gaits, native, scene, replica }) => ({
@@ -365,8 +371,6 @@ try {
           writeFileSync(join(dir, 'test.flag'), '', { flag: 'wx' });
         },
         onEvent(m) {
-          if(m.type==='checkpoint') c.saved=m;
-          if(m.type==='checkpoint-error') control.abort(Error(m.message));
           if (m.type === 'welcome') {
             c.welcomes++;
             if (!c.firstWelcome) c.firstWelcome = m;
@@ -662,6 +666,27 @@ try {
         result.firing=line;
         return fields[7].includes('_attack_') && +fields[8]>0 && +fields[9]>0.003 && +fields[10]>=2;
       },3800);
+      if(values.reload){
+        const before={...a.native.inventory};
+        await sleep(650);
+        await issue(a,'reloadweapon');
+        await check('real PM enters reload and the other game moves the gun hand',()=>{
+          const file=join(b.dir,'animations.txt');
+          if(!existsSync(file))return false;
+          const line=readFileSync(file,'utf8').split('\n').find(l=>l.startsWith('peer '+a.id+' wpn_pm '));
+          if(!line)return false;
+          result.reload={before,line};
+          const fields=line.split(' ');
+          return a.native.inventory.reload && fields[4]==='reload' && fields[7].includes('_reload_') && +fields[9]>0.01 && +fields[10]>=2;
+        },5000);
+        await check('PM reload used actual reserve and returned to gait',()=>{
+          const current=a.native.inventory;
+          const file=join(b.dir,'animations.txt');
+          result.reload.after=current;
+          return current.loaded>before.loaded && !current.reload && current.compatible+current.loaded===before.compatible+before.loaded &&
+            existsSync(file) && readFileSync(file,'utf8').split('\n').some(l=>l.startsWith('peer '+a.id+' wpn_pm ') && l.includes(' gait '));
+        },6000);
+      }
       await issue(b, 'downplayer');
       await check(
         'death callback intercepted and teammate sees zero HP',
@@ -673,13 +698,56 @@ try {
       // The JS callback precedes the next mailbox publish and Lua sample.
       const beforeRevive = a.native.seq;
       await check('rescuer has consumed the downed state', () => a.native.seq > beforeRevive + 1);
+      await sleep(2400);
+      writeFileSync(join(a.dir,'aid-target.txt'),b.id);
+      await issue(a,'aimally');
+      await check('rescuer aims at the named wounded skeleton',()=>{
+        const file=join(a.dir,'aid-test.txt');
+        return existsSync(file) && readFileSync(file,'utf8').startsWith('aim '+b.id+' ');
+      },5000);
+      await sleep(350);
+      const readHint=()=>existsSync(join(a.dir,'aid-hint.txt'))?readFileSync(join(a.dir,'aid-hint.txt'),'utf8'):'';
+      const hasKit=()=>Object.values(a.native.inventory.kits??{}).some(n=>n>0);
+      if(!hasKit()){
+        await check('in-range HUD names the wounded player and reports missing medkit',()=>readHint().includes('required to help '+(b.label??b.id)),3500);
+        await issue(a,'revive');
+        await check('wounded assistance offers no free treatment without a kit',()=>{
+          const status=readFileSync(join(a.dir,'aid-test.txt'),'utf8');
+          result.aid=status;
+          return status==='no medkit' && b.scene.down;
+        },3500);
+        // A disposable starting character has no medkit. Supply the stock test fixture.
+        await issue(a,'testkit');
+        await check('test actor carries an actual medkit',hasKit,5000);
+      }
+      await check('aid prompt names the target and shows the bound Use key',()=>{
+        result.aidHint=readHint();
+        return result.aidHint.startsWith('Give first aid to '+(b.label??b.id)+' (');
+      },4000);
+      await issue(a,'turn');
+      await check('looking away clears the first aid prompt',()=>readHint()==='hidden',2500);
+      await issue(a,'aimally');
+      await check('aiming back restores only the chosen player prompt',()=>readHint()===result.aidHint,2500);
+      const shotAt=Date.now();
+      await issue(a,'screenshot');
+      await check('record the in-range first aid hint',()=>{
+        const file=readdirSync(a.shots).find(f=>/\.jpg$/i.test(f) && statSync(join(a.shots,f)).mtimeMs>=shotAt);
+        if(!file)return false;
+        copyFileSync(join(a.shots,file),join(report,'aid.jpg'));
+        return true;
+      });
       await issue(a, 'revive');
+      await check('stock wounded dialogue consumed one medkit use for the chosen player',()=>{
+        const value=readFileSync(join(a.dir,'aid-test.txt'),'utf8');
+        result.aid=value;
+        const [status,id,section,before,after]=value.split(' ');
+        return status==='spent' && id===b.id && section.startsWith('medkit') && +before-1===+after;
+      },7000);
       await check(
         'revive restores actual actor health',
         () =>
           !b.scene.down &&
-          b.native.inventory.hp > 0.3 &&
-          b.native.inventory.hp < 0.45 &&
+          b.native.inventory.hp > 0.95 &&
           a.scene.peers.some((p) => p.id === b.id && p.hp > 0.3),
       );
       const original = a.native.inventory.reserve,
@@ -787,7 +855,7 @@ try {
           .filter((l) => l.startsWith('n '))
           .map((l) => {
             const [, id, x, y, z, yaw, hp, kind, section] = l.split(' ');
-            return { id, x: +x, y: +y, z: +z, hp: +hp, kind, section };
+            return { id, x: +x, y: +y, z: +z, hp: +hp, kind, section, held:l.split(':').at(-1).startsWith('wpn_') };
           });
       const graph=values.geometry && (await import('../src/geometry.mjs')).loadGeometry(values.geometry);
       async function stage(target, label) {
@@ -832,14 +900,14 @@ try {
       }
       const startHP=clients.map(c=>c.native.inventory.hp);
       const mutant = bodies()
-        .filter((n) => n.kind === 'm' && n.hp > 0 && /^(dog|cat|boar|flesh|tushkano)/.test(n.section))
+        .filter((n) => n.kind === 'm' && n.hp > 0 && (values.family?n.section.startsWith(values.family):/^(dog|cat|boar|flesh|tushkano)/.test(n.section)))
         .sort(
           (a, b) =>
             Number(!a.section.startsWith('dog')) - Number(!b.section.startsWith('dog')) || a.hp - b.hp,
         )[0];
       if (!mutant && !values.bandit) throw Error('No suitable native mutant in this run');
       if (!values.bandit) await stage(mutant, mutant.section);
-      const victim = values.bandit ? bodies().sort((a,b)=>Math.hypot(a.x-109,a.z+40)-Math.hypot(b.x-109,b.z+40)).find(n=>n.hp>0.9 && n.section.includes('bandit')) : values.mutant
+      const victim = values.bandit ? bodies().sort((a,b)=>(values.retaliate?Number(b.held)-Number(a.held):0)||Math.hypot(a.x-109,a.z+40)-Math.hypot(b.x-109,b.z+40)).find(n=>n.hp>0.9 && n.section.includes('bandit')) : values.mutant
         ? mutant
         : bodies()
             .sort((a, b) => Math.abs(a.x + 227.5) - Math.abs(b.x + 227.5))
@@ -866,6 +934,15 @@ try {
           console.log('incoming',JSON.stringify(result.incoming));
           return true;
         },35000);
+        if(values.retaliate)await check('native attacker fires a matching weapon cycle',()=>{
+          const file=join(a.dir,'animations.txt');
+          if(!existsSync(file))return false;
+          const line=readFileSync(file,'utf8').split('\n').find(l=>l.startsWith('npc e'+a.strike.source+'_'));
+          if(!line)return false;
+          const fields=line.split(' ');
+          result.returnFire=line;
+          return fields[7].includes('_attack_') && +fields[8]>0 && +fields[9]>0.003 && +fields[10]>=2;
+        },6500);
         await check('distant teammate stays outside combat',()=>!b.strike && !b.native.strikeAck && !b.scene.down);
       } else {
       for (const c of clients) writeFileSync(join(c.dir, 'aim.txt'), victim.id);
@@ -925,6 +1002,12 @@ try {
         () => clients.every((c) => at(c, victim.id)?.hp === 0 && live(c, victim.id)?.hp === 0),
         4500,
       );
+      if(values.death)await check('lethal hit animates both skeletons before settling',()=>{
+        const reactions=clients.map(c=>live(c,victim.id)?.reaction);
+        result.death=reactions;
+        return reactions.every(r=>r?.phase==='dead' && r.clip.includes('death') && r.length>0 && r.samples>=2 && r.peak>0.02);
+      },4400);
+      if(!values.death || values.contest || values.rejoin){
       const body = at(a, victim.id);
       const searchers=values.contest?clients:[a];
       if (searchers.some(c=>Math.hypot(c.actor.x-body.x,c.actor.y-body.y,c.actor.z-body.z)>2.3)) await stage(body, 'corpse');
@@ -983,33 +1066,40 @@ try {
       } finally { ledger.close(); }
       }
       }
+      }
     }
     if (values.combat)
       await check('both clients follow a moving host creature over two metres', () => !!result.motion);
   }
-  if(values.checkpoint){
+  if(values.rejoin){
     const {section,after}=result.combat.loot;
-    const generation=a.saved;
-    writeFileSync(join(a.dir,'checkpoint-test.txt'),'save');
-    await check('native inventory checkpoint committed',()=>a.saved && a.saved!==generation,35000);
     const before=a.welcomes;
     a.quitting=true;
     await issue(a,'quit');
-    await check('original Anomaly process exits before native reload',()=>a.exited);
+    await check('original Anomaly process exits before clean client rejoin',()=>a.exited);
     await a.task;
     await check('surviving player removes the old identity',()=>b.actor.peers===0 && !b.render.objects.length);
     rmSync(join(a.dir,'test.flag'),{force:true});
     rmSync(join(a.dir,'stock-count.txt'),{force:true});
+    rmSync(join(a.dir,'replicas.txt'),{force:true});
     writeFileSync(join(a.dir,'probe-stock.txt'),section);
     a.actor=a.render=a.scene=a.native=undefined;
     a.quitting=a.exited=false;
     a.task=a.launch();
-    await check('new process restores the same character and native loot without another grant',()=>{
+    await check('fresh game restores server-owned gear without a client save',()=>{
       const file=join(a.dir,'stock-count.txt');
       return a.welcomes>before && a.welcome.characterId===a.firstWelcome.characterId &&
         a.scene && !a.scene.rewards?.length && a.actor && both() && existsSync(file) &&
         readFileSync(file,'utf8')===section+' '+after;
     },130000);
+    await check('late client sees the same corpse without replaying its death',()=>{
+      const id=result.combat.target;
+      const joined=replicas(a)?.rows.find(row=>row.id===id);
+      const survivor=replicas(b)?.rows.find(row=>row.id===id);
+      if(!joined || !survivor || joined.hp!==0 || survivor.hp!==0 || joined.reaction) return false;
+      result.lateCorpse={id,joined,survivor};
+      return true;
+    },12000);
   }
   for (const c of [b, a]) {
     c.quitting = true;
@@ -1055,7 +1145,7 @@ try {
         'test.flag',
         'rendered.txt',
         'held.txt',
-        'checkpoint-test.txt','checkpoint-status.txt','probe-stock.txt','stock-count.txt',
+        'probe-stock.txt','stock-count.txt',
         'scene.txt',
         'scene.txt.tmp',
         'native.txt',
@@ -1063,7 +1153,7 @@ try {
         'replicas.txt',
         'replica.txt',
         'travel.txt',
-        'loot-test.txt','loot-status.txt','loot-wait.txt','animations.txt',
+        'aid-target.txt','aid-test.txt','aid-hint.txt','loot-test.txt','loot-status.txt','loot-wait.txt','animations.txt',
         'aim.txt',
         'weapon-test.txt',
         'sky-target.txt',

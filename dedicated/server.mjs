@@ -1,3 +1,5 @@
+import {surfaceLevels} from '../src/maps.mjs';
+export {surfaceLevels};
 import {
   appendFileSync,
   closeSync,
@@ -94,7 +96,7 @@ export function loadConfig(directory) {
     persistCharacters: 'true',
     operatorReports: 'false',
     localAdmin:'false',
-    persistSimulation:'false',npcCombat:'false',nativeCheckpoints:'false',
+    persistSimulation:'true',snapshotSeconds:'120',npcCombat:'false',nativeCheckpoints:'false',
     enabledModules: '',
     accounts: 'accounts.json',
     bannedFile: 'bans.txt',
@@ -105,6 +107,7 @@ export function loadConfig(directory) {
     packManifest: '',
     simulationGame: '',
     garbageGame: '',
+    additionalMaps:'', workerRoot:'workers', maxZoneWorkers:'4',
     agropromGame:'',darkscapeGame:'',agropromGeometryDir:'',darkscapeGeometryDir:'',
     log: 'logs/server.log',
     tlsCert: '',
@@ -136,6 +139,8 @@ export function loadConfig(directory) {
     ['tickRate', 10, 30],
     ['visibilityRadius', 20, 500],
     ['maxVisible', 1, 47],
+    ['maxZoneWorkers',2,21],
+    ['snapshotSeconds',30,3600],
   ]) {
     if (!/^\d+$/.test(config[key]) || Number(config[key]) < min || Number(config[key]) > max)
       throw Error(`${key} must be between ${min} and ${max}`);
@@ -154,6 +159,8 @@ export function loadConfig(directory) {
     if (!['true', 'false'].includes(config[key])) throw Error(key + ' must be true or false');
     config[key] = config[key] === 'true';
   }
+  // Older installations may still carry this retired setting.
+  delete config.nativeCheckpoints;
   if (config.public) config.allowProfiles = true;
   if (config.allowProfiles && !config.tlsCert)
     throw Error('Use setup.bat to configure TLS before enabling public profiles.');
@@ -165,8 +172,14 @@ export function loadConfig(directory) {
   ])
     if (config[key].length > max || /[\x00-\x1F\x7f]/.test(config[key])) throw Error('Invalid ' + key);
   const path = (value) => resolve(directory, value);
+  const extra=config.additionalMaps?config.additionalMaps.split(',').map(id=>id.trim()):[];
+  if(new Set(extra).size!==extra.length || extra.some(level=>!surfaceLevels.includes(level) ||
+    ['l01_escape','l02_garbage','l03_agroprom','k01_darkscape'].includes(level)))throw Error('Invalid additionalMaps');
+  if(extra.length && !config.workerRoot)throw Error('Missing workerRoot');
+  const additionalWorkers=Object.fromEntries(extra.map(level=>[level,resolve(directory,config.workerRoot,level)]));
   return {
     ...config,
+    additionalWorkers,
     enabled,
     accounts: path(config.accounts),
     bannedFile: config.bannedFile && path(config.bannedFile),
@@ -262,15 +275,21 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     }
   };
   const workers={l01_escape:config.simulationGame,l02_garbage:config.garbageGame,
-    l03_agroprom:config.agropromGame,k01_darkscape:config.darkscapeGame};
+    l03_agroprom:config.agropromGame,k01_darkscape:config.darkscapeGame,...config.additionalWorkers};
   const enabled=Object.keys(workers).filter(level=>workers[level]);
-  if((config.darkscapeGame||config.agropromGame)&&(!config.portalDir||!config.garbageGame||!config.simulationGame))
+  if(enabled.length>config.maxZoneWorkers && !config.persistSimulation)
+    throw Error('Enable persistSimulation before allowing empty maps to be unloaded');
+  if((config.darkscapeGame||config.agropromGame||Object.keys(config.additionalWorkers).length)&&(!config.portalDir||!config.garbageGame||!config.simulationGame))
     throw Error('Additional workers require portalDir and a configured Cordon/Garbage pair');
   if(enabled.length>2 && new Set(enabled.map(level=>workers[level].toLowerCase())).size!==enabled.length)
     throw Error('Each zone requires a separate worker directory');
   const extraGeometry={};
   for(const [level,dir] of [['l03_agroprom',config.agropromGeometryDir],['k01_darkscape',config.darkscapeGeometryDir]]){
     if(dir)extraGeometry[level]=(await import('../src/geometry.mjs')).loadGeometry(dir,level);
+  }
+  for(const level of Object.keys(config.additionalWorkers)){
+    const dir=resolve(config.portalDir,'levels',level);
+    if(existsSync(dir))extraGeometry[level]=(await import('../src/geometry.mjs')).loadGeometry(dir,level);
   }
   let packs,portals;
   if(config.packManifest) {
@@ -289,6 +308,13 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     });
     if(!portals.routes.some(r=>r.from==='l01_escape') || !portals.routes.some(r=>r.from==='l02_garbage'))
       throw Error('Missing stock Cordon or Garbage routes');
+    for(const reverse of [false,true]){
+      const seen=new Set(['l01_escape']);
+      for(const level of seen)for(const route of portals.routes){
+        if((reverse?route.to:route.from)===level)seen.add(reverse?route.from:route.to);
+      }
+      for(const level of enabled)if(!seen.has(level))throw Error('No verified round trip for '+level);
+    }
   }
   const garbageGeometry = config.garbageGeometryDir
     ? (await import('../src/geometry.mjs')).loadGeometry(config.garbageGeometryDir,'l02_garbage')
@@ -296,7 +322,6 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
   const geometry = config.geometryDir
     ? await (await import('../src/geometry.mjs')).loadGeometry(config.geometryDir)
     : undefined;
-  if(config.nativeCheckpoints && !config.persistCharacters) throw Error("Player checkpoints require persistent characters");
   if (config.garbageGame && (!config.simulationGame || config.garbageGame === config.simulationGame))
     throw Error('Garbage requires a separate worker directory alongside simulationGame');
   let managed,
@@ -306,15 +331,16 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     const { startWorker } = await import('./worker.mjs');
     const { connectSimulation } = await import('../src/simulation.mjs');
     const { createZones } = await import('../src/zones.mjs');
-    managed = createZones({enabled,
+    managed = createZones({enabled,maxResident:config.maxZoneWorkers,
       async start(level) {
         const path = workers[level];
         if (!path) throw Error('No worker installed for ' + level);
         const worker = await startWorker(path, { level,persist:config.persistSimulation });
         const instance = connectSimulation(worker.dir, level, {npcCombat:config.npcCombat});
-        let closing = false;
+        let closing = false, snapshotTimer;
         async function stop() {
           closing = true;
+          clearTimeout(snapshotTimer);
           instance.close();
           await worker.stop();
         }
@@ -334,6 +360,22 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
             shuttingDown = true;
             onFailure?.();
           });
+          function scheduleSnapshot() {
+            if(closing || shuttingDown || !config.persistSimulation) return;
+            snapshotTimer=setTimeout(async()=>{
+              try {
+                await worker.snapshot();
+                log('World snapshot committed in '+level);
+              } catch(error) {
+                onAudit({type:'save-error'});
+                console.error('World snapshot failed in '+level,error.message);
+              } finally {
+                scheduleSnapshot();
+              }
+            },config.snapshotSeconds*1000);
+            snapshotTimer.unref();
+          }
+          scheduleSnapshot();
           log('Anomaly ready in ' + level);
           return { simulation: instance, stop };
         } catch (error) {
@@ -363,7 +405,6 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     simulation,
     zones,
     geometry,garbageGeometry,extraGeometry,portals,packs,
-    nativeCheckpoints:config.nativeCheckpoints,
     playtest: true,
     profiles: config.allowProfiles,
     metadata,

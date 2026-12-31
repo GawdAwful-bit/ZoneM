@@ -29,7 +29,6 @@ export async function startServer({
   password = '',
   metadata = {},
   persistCharacters = true,
-  nativeCheckpoints = false,
   tickRate = 20,
   visibilityRadius = 150,
   maxVisible = 47,
@@ -75,7 +74,15 @@ export async function startServer({
   const world = store.world;
   const available=zones?.levels??(zones?['l01_escape','l02_garbage']:['l01_escape']);
   const geometryFor = (level)=>level==='l01_escape'?geometry:level==='l02_garbage'?garbageGeometry:extraGeometry[level];
-  const scene = playtest ? createScene(geometryFor, zones?.simulation ?? simulation) : undefined;
+  function persistVitals(id,hp,until) {
+    const p=players.get(id);
+    if(!p?.characterId) return;
+    const recoverAt=until===null?null:p.vitals?.recoverAt ?? Date.now()+Math.max(0,Math.round(until-performance.now()));
+    if(p.vitals?.hp===hp && p.vitals.recoverAt===recoverAt) return;
+    world.saveVitals(p.characterId,hp,recoverAt);
+    p.vitals={hp,recoverAt};
+  }
+  const scene = playtest ? createScene(geometryFor, zones?.simulation ?? simulation,persistVitals) : undefined;
   const players = new Map(),
     connections = new Set();
   const resumes = new Map();
@@ -126,6 +133,7 @@ export async function startServer({
   }
 
   function depart(player) {
+    player.releaseZone?.();
     players.delete(player.pose.id);
     scene?.leave(player.pose.id);
     audit('leave', player.pose.id);
@@ -197,9 +205,7 @@ export async function startServer({
         if (players.size >= maxPlayers) return reject('FULL', true);
         if (m.type === 'check') {
           ended = true;
-          const saved=nativeCheckpoints && persistCharacters && world?.character(m.id);
-          const resume=saved?.spawn && {worldId:world.worldId,characterId:saved.id,level:saved.spawn.level};
-          socket.end(encode({ type: 'ready', v: 1, ...content, ...(packs && {packs}), ...(resume && {resume}) }));
+          socket.end(encode({ type: 'ready', v: 1, ...content, ...(packs && {packs}) }));
           socket.setTimeout(1000, () => socket.destroy());
           return;
         }
@@ -251,6 +257,16 @@ export async function startServer({
             throw error;
           }
         }
+        if(player.characterId) {
+          player.vitals=world.vitals(player.characterId);
+          if(player.vitals?.recoverAt!=null)
+            downUntil=now+Math.max(0,player.vitals.recoverAt-Date.now());
+          if(m.liveWorld===true) {
+            player.gear=world.liveInventory(player.characterId,player.run);
+            player.awaitVitals=!!player.vitals;
+          }
+        }
+        player.releaseZone=zones?.retain?.(player.pose.level);
         players.set(id, player);
         if (downUntil !== undefined) scene.resumeDown(id, downUntil);
         audit('join', id);
@@ -268,11 +284,14 @@ export async function startServer({
           spawn,
           characterId: player.characterId,
           worldId: world?.worldId,
-          ...(nativeCheckpoints && player.characterId && {resume:{worldId:world.worldId,characterId:player.characterId,level:spawn.level}}),
+          ...(player.awaitVitals && {vitals:{hp:player.vitals.hp,down:downUntil!==undefined}}),
           restored: !!character?.spawn,
         });
         if (zones && spawn?.level && spawn.level!=='l01_escape') {
-          zones.ensure(spawn.level).catch(() => {
+          player.transfer=true;
+          zones.ensure(spawn.level).then(()=>{
+            if (!ended && !socket.destroyed) player.transfer=false;
+          }).catch(() => {
             if (!ended && !socket.destroyed) reject('ZONE_UNAVAILABLE', true);
           });
         }
@@ -287,6 +306,7 @@ export async function startServer({
           send({ type: 'zone', accepted: false, spawn: player.pose });
           player.previous = undefined;
         } else {
+          const releaseTarget=zones.retain?.(target.level);
           player.transfer = true;
           scene.transfer(player.pose.id);
           const active = () =>
@@ -294,12 +314,14 @@ export async function startServer({
           zones
             .ensure(target.level)
             .then(() => {
-              if (!active()) return;
+              if (!active()) {releaseTarget?.();return;}
               const pose = { ...player.pose, ...target };
               const next = { ...player, pose };
               // Keep the original checkpoint if loading or persistence fails.
               world?.checkpoint([next]);
+              player.releaseZone?.();
               Object.assign(player, {
+                releaseZone:releaseTarget,
                 pose,
                 saved: next.saved,
                 transfer: false,
@@ -311,6 +333,7 @@ export async function startServer({
               send({ type: 'zone', accepted: true, spawn: pose });
             })
             .catch(() => {
+              releaseTarget?.();
               if (!active()) return;
               player.transfer = false;
               player.previous = undefined;
@@ -334,10 +357,13 @@ export async function startServer({
         if (code) return reject(code);
         metrics.moves++;
       } else if (scene && m.type === 'scene') {
+        if (player.awaitVitals && m.restored!==true) return;
+        player.awaitVitals=false;
         const recipient = player.characterId && world?.loot;
         if (recipient && m.received !== undefined) {
           try {
             recipient.acknowledge(player.characterId, m.received);
+            player.gear?.acknowledge(m.received);
           } catch (error) {
             if (error instanceof RangeError) return reject('INVALID_RECEIPT',true);
             throw error;
@@ -346,7 +372,12 @@ export async function startServer({
         const frame = scene.update(player.pose, m, now, recipient ?
           grant => world.confirmLoot(player.characterId,grant) : undefined);
         if (frame) {
-          if (recipient) frame.rewards = recipient.pending(player.characterId);
+          if(player.gear){
+            player.gear.observe(m.inventory.stock);
+            frame.rewards=player.gear.next();
+            const track=player.gear.track();
+            if(track.length)frame.track=track;
+          }else if(recipient)frame.rewards=recipient.pending(player.characterId);
           send(frame);
         }
       } else if (m.type === 'command') {

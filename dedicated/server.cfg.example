@@ -43,15 +43,21 @@ simulationGame=
 # Optional second private worker directory for Cordon to Garbage travel.
 garbageGame=
 # Optional additional workers require both previous zones and the stock portalDir.
+# Other verified stock levels use a separate provisioned workerRoot/<level> directory.
+# Supply comma-separated engine names. See docs/catalogue.md for stock routes.
+additionalMaps=
+workerRoot=workers
+# Limit simultaneous native processes. Eviction requires persistSimulation=true.
+maxZoneWorkers=4
 agropromGame=
 darkscapeGame=
 agropromGeometryDir=
 darkscapeGeometryDir=
-# Save the worker's native world on a clean shutdown and resume it at next start.
-persistSimulation=false
+# Snapshot each running world automatically and save again at shutdown.
+persistSimulation=true
+# Seconds between completed worker saves and the next attempt, 30 to 3600.
+snapshotSeconds=120
 # Experimental native enemy targeting. Only use on disposable workers.
 npcCombat=false
-# Opt-in native player checkpoints, scoped to this server and profile.
-nativeCheckpoints=false
 # Local operator CLI. Requires a private server folder. See docs/admin.md.
 localAdmin=false

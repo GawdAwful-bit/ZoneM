@@ -1,4 +1,4 @@
-import {playerCheckpoints} from './checkpoint.mjs';
+import {surfaceLevels} from '../src/maps.mjs';
 import { mkdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -6,16 +6,18 @@ import { createInterface } from 'node:readline';
 import { connect } from './session.mjs';
 import { validPosition, validYaw, PLAYTEST } from '../src/world.mjs';
 
+const equipment=id=>typeof id==='string' && /^wpn_[a-z0-9_]{1,59}$/.test(id);
 const sceneID = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id);
 function readScene(data, connection) {
   if (data.length > 4096 || !data.endsWith('END\n')) return;
   const [header, ...lines] = data.trimEnd().split('\n');
-  const [key, seq, hp, weapon, loaded, reserve, condition, aim] = header.split(' ');
+  const [key, seq, hp, weapon, loaded, reserve, condition, aim, compatible, reload, kit, army, scientific] = header.split(' ');
   if (key !== connection || !Number.isSafeInteger(+seq) || !sceneID(weapon)) return;
   let strikeAck;
-  const actions = [], received=[];
+  const actions = [], received=[], stock=Object.create(null);
   for (const line of lines.slice(0, -1)) {
     const [type, id, x, y, z, yaw, health, last] = line.split(' ');
+    if (type==='q' && /^[a-zA-Z0-9_.-]{1,96}$/.test(id) && Number.isSafeInteger(+x) && +x>=0 && +x<=100000) stock[id]=+x;
     if (type==='h' && Number.isSafeInteger(+id) && +id>0) strikeAck=+id;
     if (type==='l' && /^[0-9a-f-]{36}$/.test(id) && received.length<8) received.push(id);
     if (type === 'a' && sceneID(y))
@@ -24,7 +26,7 @@ function readScene(data, connection) {
         type: x,
         id: y,
         count: +z,
-        ...(x==='claim' && {token:yaw}),
+        ...((x==='claim'||x==='treat') && {token:yaw}), ...(x==='aid' && {section:yaw}),
         ray: x === 'shot' ? line.split(' ').slice(5).map(Number) : undefined,
         position: x === 'drop' ? { x: +yaw, y: +health, z: +last } : undefined,
       });
@@ -32,17 +34,25 @@ function readScene(data, connection) {
   const message = {
     type: 'scene',
     seq: +seq,
-    inventory: { hp: +hp, weapon, loaded: +loaded, reserve: +reserve, ...(condition!==undefined && {condition:+condition}), ...(aim==='1' && {aim:true}) },
+    inventory: { ...(Object.keys(stock).length && {stock}), ...(kit!==undefined && {kits:{medkit:+kit,medkit_army:+army,medkit_scientic:+scientific}}), hp: +hp, weapon, loaded: +loaded, reserve: +reserve, ...(compatible!==undefined && {compatible:+compatible}), ...(condition!==undefined && {condition:+condition}), ...(aim==='1' && {aim:true}), ...(reload==='1' && {reload:true}) },
     actions,
-    ...(received.length && {received}), ...(strikeAck && {strikeAck}),
+    ...(lines.includes("v") && {restored:true}), ...(received.length && {received}), ...(strikeAck && {strikeAck}),
   };
   if (JSON.stringify(message).length <= 3900) return message;
 }
 
-function writeScene(frame, connection, pending, loot) {
+function writeScene(frame, connection, pending, loot, vitals) {
   const lines = [
     [connection, frame?.ack ?? 0, frame?.down ? 1 : 0, frame?.revives ?? 0, frame?.recover ?? 0].join(' '),
   ];
+  if (vitals) lines.push('v '+vitals.hp+' '+(vitals.down?1:0));
+  if (frame?.aid) {
+    const a=frame.aid;
+    if(!sceneID(a.target)||!sceneID(a.token)||!Number.isSafeInteger(a.seq)||!Number.isSafeInteger(a.count)||
+        !['medkit','medkit_army','medkit_scientic'].includes(a.section))throw Error('Invalid aid request');
+    lines.push(['m',a.target,a.seq,a.token,a.section,a.count].join(' '));
+  }
+  if (frame?.healed===1) lines.push('healed 1');
   if (frame) {
     if (!Array.isArray(frame.strikes??[]) || (frame.strikes?.length??0)>16) throw Error('Invalid host hits');
     for (const h of frame.strikes??[]) {
@@ -72,7 +82,7 @@ function writeScene(frame, connection, pending, loot) {
       )
         throw Error('Invalid NPC identity');
       lines.push(
-        ['n', p.id, p.x, p.y, p.z, p.yaw, p.hp, p.kind, p.section, p.model, p.target || '-', p.impact ?? 0,p.attack??0,...(p.held && ['wpn_pm','wpn_bm16','wpn_ak74'].includes(p.held)?[p.held]:[])].join(' '),
+        ['n', p.id, p.x, p.y, p.z, p.yaw, p.hp, p.kind, p.section, p.model, p.target || '-', p.impact ?? 0,p.attack??0,...(equipment(p.held)?[p.held]:[])].join(' '),
       );
     }
     for (const d of frame.drops) {
@@ -89,7 +99,14 @@ function writeScene(frame, connection, pending, loot) {
     }
     for (const p of frame.peers) {
       if (!sceneID(p.id) || !Number.isFinite(p.hp) || !Number.isSafeInteger(p.shots)) continue;
-      lines.push(['p', p.id, p.hp, p.shots, ['wpn_pm','wpn_ak74','wpn_bm16'].includes(p.weapon)?p.weapon:'-',...(p.aim?[1]:[])].join(' '));
+      lines.push(['p', p.id, p.hp, p.shots, equipment(p.weapon)?p.weapon:'-',p.aim?1:0,p.reload?1:0].join(' '));
+    }
+  }
+  if(frame?.track) {
+    if(!Array.isArray(frame.track)||frame.track.length>8) throw Error('Invalid inventory check');
+    for(const section of frame.track) {
+      if(typeof section!=='string'||!/^[a-zA-Z0-9_.-]{1,96}$/.test(section))throw Error('Invalid inventory section');
+      lines.push('q '+section);
     }
   }
   if(frame?.body) {
@@ -144,10 +161,12 @@ export function parseActor(text) {
   return pose;
 }
 
-export function startBridge(directory, config, { resume,onEvent = () => {}, onError = console.error } = {}) {
+export function startBridge(directory, config, { onEvent = () => {}, onError = console.error } = {}) {
   mkdirSync(directory, { recursive: true });
-  let saveWelcome;
-  const saves=resume && playerCheckpoints(directory,resume,onEvent);
+  // This cache only deduplicates delivery to this live Anomaly process.
+  // A new game always receives the server's current holdings.
+  const applied = new Set();
+  let vitals;
   let session,
     actor,
     state,
@@ -166,7 +185,7 @@ export function startBridge(directory, config, { resume,onEvent = () => {}, onEr
     nativeSeq = -1;
   let receiptScope;
   let serverLevel,
-    levels = resume?.loaded?.level ? ['l01_escape',resume.loaded.level] : ['l01_escape'],
+    levels = ['l01_escape'],
     pendingTravel,
     loading,
     lastPing = 0;
@@ -187,7 +206,8 @@ export function startBridge(directory, config, { resume,onEvent = () => {}, onEr
     loot = new Map();
   function nativePoll() {
     if (!controlled || !ready || !connection) return;
-    const text = writeScene(scene, connection, grants, loot);
+    const pending=new Map([...loot].filter(([id,r])=>!r.id || !applied.has(receiptScope+id)));
+    const text = writeScene(scene, connection, grants, pending, vitals);
     if (text !== lastScene) {
       const path = join(directory, 'scene.txt');
       writeFileSync(path + '.tmp', text);
@@ -204,6 +224,14 @@ export function startBridge(directory, config, { resume,onEvent = () => {}, onEr
     const message = readScene(input, connection);
     if (!message || message.seq === nativeSeq) return;
     nativeSeq = message.seq;
+    if(message.restored) vitals=undefined;
+    if(receiptScope) {
+      for(const id of message.received??[]) applied.add(receiptScope+id);
+      for(const [id,r] of loot) if(r.id && applied.has(receiptScope+id)){
+        message.received??=[];
+        if(!message.received.includes(id) && message.received.length<8)message.received.push(id);
+      }
+    }
     session.send(message);
     onEvent({ ...message, type: 'native' });
   }
@@ -253,7 +281,6 @@ export function startBridge(directory, config, { resume,onEvent = () => {}, onEr
     renameSync(file + '.tmp', file);
   }
   function disconnect() {
-    saves?.cancel();
     session?.close();
     if (loading) rmSync(transferFile, { force: true });
     serverLevel = loading = pendingTravel = undefined;
@@ -270,7 +297,7 @@ export function startBridge(directory, config, { resume,onEvent = () => {}, onEr
   function receive(msg) {
     if (msg.type === 'welcome' && controlled && msg.build !== PLAYTEST) throw Error('INCOMPATIBLE');
     if (controlled && msg.type === 'welcome')
-      levels = ['l01_escape',...['l02_garbage','l03_agroprom','k01_darkscape'].filter(l=>Array.isArray(msg.levels) && msg.levels.includes(l))];
+      levels = ['l01_escape',...surfaceLevels.filter(l=>l!=='l01_escape' && Array.isArray(msg.levels) && msg.levels.includes(l))];
     if (pendingTravel && ['state', 'scene', 'correction'].includes(msg.type)) return;
     if (msg.type === 'correction' || (controlled && ['welcome', 'zone'].includes(msg.type))) {
       const p = msg.type === 'correction' ? msg.pose : msg.spawn;
@@ -333,10 +360,10 @@ export function startBridge(directory, config, { resume,onEvent = () => {}, onEr
       }
       scene = msg;
     }
-    if(msg.type==='zone' && saveWelcome) saves?.welcome(saveWelcome,msg.spawn.level);
     if (msg.type === 'welcome') {
-      saveWelcome=msg;
-      saves?.welcome(msg);
+      vitals=msg.vitals;
+      if (vitals && (!Number.isFinite(vitals.hp) || vitals.hp<0 || vitals.hp>1 ||
+          typeof vitals.down!=='boolean')) throw Error('Invalid character health');
       receiptScope = /^[0-9a-f]{32}$/.test(msg.worldId) && /^[0-9a-f-]{36}$/.test(msg.characterId)
         ? msg.worldId+'-'+msg.characterId : undefined;
       failures = 0;
@@ -385,7 +412,7 @@ export function startBridge(directory, config, { resume,onEvent = () => {}, onEr
         if (!retryAt) onEvent({ type: 'outside' });
         retryAt = performance.now();
       } else if (performance.now() >= retryAt) {
-        session = connect(config, actor, receive, controlled ? reconnect : fail);
+        session = connect({...config,liveWorld:controlled}, actor, receive, controlled ? reconnect : fail);
       }
     } else if (controlled && ready && loading) {
       if (actor.level === serverLevel) {
@@ -399,7 +426,6 @@ export function startBridge(directory, config, { resume,onEvent = () => {}, onEr
         correction = undefined;
         verb = 'idle';
         resetScene();
-        saves?.cancel();
         session.send({ type: 'travel', level: actor.level });
       }
     } else if (ready && correction) {
@@ -412,16 +438,6 @@ export function startBridge(directory, config, { resume,onEvent = () => {}, onEr
       const { seq, x, y, z, yaw } = actor;
       session.send({ type: 'move', seq, x, y, z, yaw, flags: actor.flags });
       nativePoll();
-      if(saves && scene && !scene.down && !scene.rewards?.length && !pendingTravel && !loading){
-        let manual=false;
-        try {
-          readFileSync(join(directory,'test.flag'));
-          manual=
-            readFileSync(join(directory,'checkpoint-test.txt'),'utf8')==='save';
-          if(manual)rmSync(join(directory,'checkpoint-test.txt'));
-        }catch{}
-        saves.tick(actor.level,manual);
-      }
     }
     publish(loading || pendingTravel ? [] : (state?.players ?? []));
   }
@@ -484,9 +500,12 @@ export function startBridge(directory, config, { resume,onEvent = () => {}, onEr
           'bravo',
           'turn',
           'testweapon',
+          'reloadweapon',
           'lootbody',
           'aimnpc',
           'downplayer',
+          'testkit',
+          'aimally',
           'revive',
           'dropammo',
           'takeammo',

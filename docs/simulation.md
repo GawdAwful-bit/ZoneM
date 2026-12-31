@@ -82,3 +82,17 @@ The additional stock Darkscape and Agroprom locations have separate worker and g
 ## Remote firing
 
 Add `--firing --held` to the paired native check. A real PM discharge moved the hand of the remote player by 10.27 cm over 27 sampled frames, using the stock 367 ms firing motion. The attachment returned to an idle cycle. The host also publishes active PM, AK-74 and BM-16 weapons on living stalkers, using the independent attack serial for discharge. Unrecognized models stay hidden. A simultaneous wound takes priority over firing. The [renderer tests](../test/renderer.test.mjs) cover that overlap.
+
+## Lethal impacts
+
+Use `--death` with a Cordon worker for a human or add `--family dog` for a blind dog. This mode checks skeletal displacement during the lethal transition and the settled state in both clients. It skips looting unless combined with a separate transfer check. A stock stalker used norm_death_0 for 1,367 ms with 1.30 m of measured head movement in each game. The dog death_init by itself produced zero movement over 22 and 23 samples. The renderer now rolls the mutant attachment onto its flank over that starter's duration, raising the root to clear the ground. In the next live dog run both clients observed 0.679 m of head movement over 26 samples during 367 ms. This measures a controlled transition. Terrain-aware native ragdolls remain open.
+
+Use `--retaliate --geometry <Cordon-geometry>` to require a firing cycle for the same host NPC that injured the exposed player. In a live run a TT-33 bandit fired, the targeted player lost health from 1 to 0.06341 and the distant teammate received no strike. The renderer resolves additional weapons from local Anomaly configuration and checks the model prefix, file existence, slot, hand dependence, offsets and orientation. Only section identifiers travel over the network.
+
+### Additional hit checks
+
+The paired harness accepts `--reactions --family boar` and `--reactions --family flesh`. Both returned to normal movement after a host wound. The boar used critical_hit_head_0. The flesh used critical_hit_torso_0. The two clients measured about 59 cm of head motion on the flesh. These results apply to the tested stock variants.
+
+### Native reload
+
+Add `--held --firing --reload --rejoin --death` to the paired native scenario. A live 9×18 PM reload increased the magazine from seven to eight with one fewer compatible reserve round. The remote hand moved about 61 cm during the stock reload and resumed the idle cycle. The rejoin stage closes one game and requires its replacement to recover the same inventory from the server and see the same corpse without replaying its death. No ammunition was created for the test. Reload observation is based on the active item's native state, with local stock clip selection. It does not reproduce per-shell timing.

@@ -1,3 +1,4 @@
+import {openDepletion} from './depletion.mjs';
 import { validPosition } from './world.mjs';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -61,6 +62,7 @@ export function openInventory(db, { isStockSection, isTrustedStash = () => false
       PRIMARY KEY (actor, request)
     ) STRICT;
   `);
+  const depletion=openDepletion(db);
   const findCharacter = db.prepare('SELECT 1 FROM characters WHERE character_id = ?');
   const findItem = db.prepare('SELECT * FROM inventory_items WHERE id = ?');
   const insertItem = db.prepare(`
@@ -74,6 +76,8 @@ export function openInventory(db, { isStockSection, isTrustedStash = () => false
   const findRequest = db.prepare('SELECT payload, result FROM inventory_requests WHERE actor = ? AND request = ?');
   const saveRequest = db.prepare('INSERT INTO inventory_requests VALUES (?, ?, ?, ?)');
   const listOwned = db.prepare('SELECT * FROM inventory_items WHERE owner = ? ORDER BY id');
+  const pageOwned=db.prepare(`SELECT id,section,count,ammo,condition FROM inventory_items
+    WHERE owner=? AND id>? ORDER BY id LIMIT 8`);
   const listDrops = db.prepare('SELECT * FROM inventory_items WHERE drop_level = ? ORDER BY id');
 
   function transaction(action) {
@@ -114,7 +118,7 @@ export function openInventory(db, { isStockSection, isTrustedStash = () => false
       checkCharacter(actor);
       const current = findItem.get(id);
       if (!current) fail('UNKNOWN_ITEM');
-      if (current.revision !== revision) fail('ITEM_CHANGED');
+      if (current.revision !== revision || depletion.hasConsumption(id)) fail('ITEM_CHANGED');
       let owner = actor;
       let location = null;
       if (kind === 'pickup') {
@@ -141,6 +145,7 @@ export function openInventory(db, { isStockSection, isTrustedStash = () => false
   }
 
   return {
+    depletion,
     grant(characterId, id, stock) {
       checkId(characterId);
       checkId(id);
@@ -172,6 +177,11 @@ export function openInventory(db, { isStockSection, isTrustedStash = () => false
       checkId(targetCharacterId);
       if (characterId === targetCharacterId) throw new RangeError('Cannot transfer inventory to the same character');
       return mutate(characterId, request, id, revision, 'transfer', targetCharacterId);
+    },
+    page(characterId,after='') {
+      checkId(characterId);
+      if(after!=='') checkId(after);
+      return pageOwned.all(characterId,after).map(row=>({...row}));
     },
     owned(characterId) {
       checkId(characterId);

@@ -241,3 +241,42 @@ test('malformed receipt batches disconnect without consuming grants, and repeate
     assert.deepEqual((await scout.next('scene')).rewards, []);
   }
 });
+
+test('new game loads owned inventory and down state from the server, even with no local receipts', {timeout:8000},async t=>{
+  const items=Array.from({length:10},()=>({id:randomUUID(),section:'ammo_12x70_buck',count:1,condition:1,ammo:3}));
+  const {peer,server}=await fixture(t,{playtest:true,simulation:{
+    view:()=>[],leave(){},collect:()=>[],loot(_pose,_action,_now,_geometry,confirm){for(const item of items) confirm(item);}
+  }});
+  const scout=await peer();
+  scout.send({...joinFrame('scout'),liveWorld:true});
+  const first=await scout.next('welcome');
+  scout.send(sceneFrame({actions:[{type:'loot',seq:1,id:'body',count:0}]}));
+  const batch=(await scout.next('scene')).rewards;
+  assert.equal(batch.length,8);
+  scout.send(sceneFrame({received:batch.map(i=>i.id)}));
+  const tail=(await scout.next('scene')).rewards;
+  assert.equal(tail.length,2);
+  scout.send(sceneFrame({inventory:{hp:0.05,weapon:'-',reserve:0,loaded:0},
+    received:tail.map(i=>i.id),actions:[{seq:2,type:'down',id:'actor',count:0}]}));
+  const down=await scout.next('scene');
+  assert.equal(down.down,true);
+  assert.deepEqual(down.rewards,[]);
+  scout.socket.destroy();
+  await waitForOnline(server,0);
+  const other=await peer();
+  other.send({...joinFrame('guide'),liveWorld:true});
+  assert.equal((await other.next('welcome')).vitals,undefined);
+  other.send(sceneFrame());
+  assert.deepEqual((await other.next('scene')).rewards,[]);
+  const returning=await peer();
+  returning.send({...joinFrame('scout'),liveWorld:true,run:randomUUID(),hp:1,items:[{section:'wpn_pm'}]});
+  const welcome=await returning.next('welcome');
+  assert.equal(welcome.characterId,first.characterId);
+  assert.deepEqual(welcome.vitals,{hp:0.05,down:true});
+  returning.send(sceneFrame({restored:true}));
+  const restored=await returning.next('scene');
+  assert.equal(restored.down,true);
+  assert.deepEqual(restored.rewards,batch);
+  returning.send(sceneFrame({received:batch.map(i=>i.id)}));
+  assert.deepEqual((await returning.next('scene')).rewards,tail);
+});

@@ -40,7 +40,11 @@ Use this option when you need a coordinated recovery point for the dedicated dat
 .\backup.bat --with-worker-saves 'D:\ZoneM private\playtest-bundle'
 ```
 
-The bundle contains a standalone `world.sqlite` and the committed generation for every configured worker. Each configured worker needs a successful persistent shutdown before it can be bundled. The tool reads `simulationGame` for Cordon and `garbageGame` for Garbage from `server.cfg`. It reserves the configured server port, checks exclusive access to SQLite, and holds the worker startup locks while reading their saves. Consider a bundle complete when the command reports success and the folder contains `bundle.json`.
+The bundle contains a standalone `world.sqlite` and each configured worker's committed generation. The tool reads `simulationGame`, `garbageGame`, `agropromGame`, `darkscapeGame`, and the workers configured through `additionalMaps` and `workerRoot` in `server.cfg`. It reserves the configured server port, checks exclusive access to SQLite, and holds the worker startup locks while reading their saves. The command reports success after it writes `bundle.json`.
+
+Configured Cordon and Garbage workers need a committed save. A prepared additional map that has never started can be omitted. The command lists those engine map IDs and records them under `omittedWorkers` in `bundle.json`. A broken manifest, mismatched save file, or missing manifest with evidence of startup or saving blocks backup. Review any reported omission before using a bundle for recovery.
+
+The backup and restore tools use the shared catalogue of 21 two-way surface maps. Jupiter and Zaton lack a verified return to Cordon. Outskirts uses the engine ID `pripyat` and lacks a verified incoming route. Pripyat proper, `l11_pripyat`, is in the catalogue. Underground maps and `fake_start` are outside this backup format's worker map list. [Stock map catalogue audit](catalogue.md)
 
 The bundle captures the worker manifest, the corresponding `.scop` save, and its matching `.scoc` script state when the manifest includes one. It contains no game installation, credentials, or server configuration. SQLite-only backups remain available through the commands above.
 
@@ -54,6 +58,6 @@ With the server stopped, restore the bundle to a new folder under an existing pr
 .\restore.bat --with-worker-saves 'D:\ZoneM private\playtest-bundle' 'D:\ZoneM private\recovered'
 ```
 
-The command verifies the SQLite schema and integrity, checks the database and worker file checksums against their manifests, and extracts the verified files. It leaves the configured database and worker installations in place.
+The command verifies the SQLite schema and integrity, checks the database and worker file checksums against their manifests, and extracts the verified files. It leaves the configured database and worker installations in place. Restore repeats the unused-map list. A map on that list has no worker save in the bundle and needs a freshly prepared worker when first loaded.
 
 To use the recovered world, point the intended server's `database` setting at the restored `world.sqlite` or use the SQLite-only restore command on that file. For each restored level, copy the contents of its `workers/<level>/appdata/zonem_saves` folder into the matching save folder under a freshly provisioned worker Game directory. Configure those worker directories, enable `persistSimulation=true`, and use the same game build and content as the backup. Keep the original bundle until you verify the recovered world.

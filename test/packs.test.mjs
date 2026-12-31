@@ -416,9 +416,15 @@ test('play rejects missing local assets before game preparation and cleans packs
   const target = join(root, 'controller.mjs');
   await copyFile(source, target);
   const stubs = {
-    'launcher/browser.mjs': 'export const browser = () => ({ config: () => (' + JSON.stringify(probe.config) + ') });',
+    'launcher/browser.mjs': 'export const browser = () => ({ config: () => (' + JSON.stringify(probe.config) + '), record() {} });',
     'launcher/content.mjs': 'export async function verifyContent() {}',
-    'client/bridge.mjs': 'export function startBridge() { throw Error("bridge must not start"); }',
+    'client/bridge.mjs': [
+      'export function startBridge(_dir, config, hooks) {',
+      '  if (Object.hasOwn(hooks, "resume") || Object.hasOwn(config, "resume")) throw Error("legacy resume reached bridge");',
+      '  hooks.onEvent({ type: "welcome", id: "fixture", spawn: { level: "l02_garbage" } });',
+      '  throw Error("fixture stopped before game spawn");',
+      '}',
+    ].join('\n'),
     'src/world.mjs': 'export const PLAYTEST = ' + JSON.stringify(build) + ';',
   };
   for (const [name, contents] of Object.entries(stubs)) {
@@ -445,5 +451,22 @@ test('play rejects missing local assets before game preparation and cleans packs
   delete ready.packs;
   await assert.rejects(play('net-fixture'), /fsgame\.ltx/);
   await assert.rejects(lstat(join(game, 'gamedata', 'textures')), { code: 'ENOENT' });
-  assert.equal(probe.checks, 3);
+
+  ready.resume = { worldId: 'legacy', characterId: 'legacy', level: 'l02_garbage' };
+  await writeFile(join(game, 'fsgame.ltx'), '$game_saves$ = true | false | $app_data_root$ | savedgames\\ | *.scop');
+  const events = [];
+  await assert.rejects(play('net-fixture', { onEvent: (event) => events.push(event) }), /fixture stopped before game spawn/);
+  assert.deepEqual(events, [{ type: 'welcome', id: 'fixture', spawn: { level: 'l02_garbage' } }]);
+  assert.equal(probe.checks, 4);
+});
+
+test('authenticated preflight ignores legacy native resume metadata', async (t) => {
+  const ready = {
+    packs: framePacks([pack('main', [decal])]),
+    resume: { path: 'obsolete-client-save.scop', level: 'l02_garbage' },
+  };
+  const probe = await probeServer(t, ready);
+  assert.equal(await query(probe.config, build, true), sessionPackManifest(ready));
+  delete ready.packs;
+  assert.equal(await query(probe.config, build, true), undefined);
 });
