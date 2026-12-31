@@ -188,6 +188,43 @@ test('stock Lua methods select and tag the existing ordinary squad and restore w
       load_probe()
       update()
       assert(quits == 1 and #jumps == 2, 'interrupted Garbage leg can quit without another move')
+
+      -- Only explicit relocation in the disposable worker can move a squad.
+      files['zonem/squad-world-abort.txt'] = nil
+      files['zonem/squad-world-control.txt'] = 'restore ' .. tag .. ' 12 relocate\n'
+      files['zonem/squad-world-leg-1-sent.txt'] = nil
+      files['zonem/squad-world-leg-2-sent.txt'] = nil
+      files['zonem/squad-world-leg-1.txt'] = nil
+      files['zonem/squad-world-leg-2.txt'] = nil
+      loaded = 'l01_escape'
+      local moves, bound = 0, {}
+      function level.object_by_id(id) return bound[id] end
+      function TeleportSquad(squad, pos, lvid, gvid)
+        assert(squad == existing and gvid == 763 and lvid == 35 and pos.x == 763)
+        moves = moves + 1
+        squad.m_game_vertex_id = gvid
+        objects[50].m_game_vertex_id = gvid
+      end
+      load_probe()
+      files['zonem/squad-world-move.txt'] = 'stale\n'
+      local prev = update()
+      assert(moves == 0)
+      files['zonem/squad-world-move.txt'] = tag .. '\n'
+      update()
+      assert(update() == prev and moves == 1, 'wait for every member to arrive')
+      objects[51].m_game_vertex_id = 763
+      moved = update()
+      loaded = 'l02_garbage'
+      load_probe()
+      objects[50].online, objects[51].online = true, true
+      assert(update() == moved, 'ALife flags alone are insufficient')
+      for i=50,51 do
+        local id = i
+        bound[id] = { id = function() return id end, alive = function() return true end }
+      end
+      active = update()
+      assert(moves == 1, 'do not relocate twice after reconnect')
+
     `);
     const before = parseSquadFrame(lua.ctx.before, tag);
     const restored = parseSquadFrame(lua.ctx.restored, tag);
@@ -201,6 +238,14 @@ test('stock Lua methods select and tag the existing ordinary squad and restore w
     assert.equal(restored.gameVertex, 763);
     assert.equal(sameSquad(before, restored), true);
     assert.equal(sameSquad(before, { ...restored, leaderId: 50 }), false);
+    const moved = parseSquadFrame(lua.ctx.moved, tag);
+    const active = parseSquadFrame(lua.ctx.active, tag);
+    assert.equal(moved.level, 'l02_garbage');
+    assert.equal(moved.actorLevel, 'l01_escape');
+    assert.ok(moved.members.every(m => !m.online));
+    assert.ok(active.members.every(m => m.online));
+    assert.equal(active.actorLevel, 'l02_garbage');
+    assert.ok(sameSquad(before, active));
     const cordon = parseSquadFrame(lua.ctx.travel_cordon, tag);
     const garbage = parseSquadFrame(lua.ctx.travel_garbage, tag);
     const returned = parseSquadFrame(lua.ctx.travel_return, tag);

@@ -90,7 +90,9 @@ The same level names appear in the extracted stock simulation configuration.
   decisions will eventually cross a given edge.
   Stock helper, lines 522–533 (`_g.script`) · [Engine teleport](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/alife_update_manager.cpp#L432-L485)
 
-## Recommended next proof
+## Native verification sequence
+
+The [disposable relocation test](squad-world.md#activating-a-relocated-squad) now covers a forced group move, activation in Garbage and deactivation on return. It still uses one world and one active level. The natural smart-terrain route and the independent-worker handoff below remain open.
 
 1. **Follow one stock human squad within one world.** Use a disposable
    Cordon worker, select an existing living generic stalker squad with no

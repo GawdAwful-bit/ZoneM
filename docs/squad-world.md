@@ -99,3 +99,13 @@ These tests do not start a game.
 The patched Cordon worker selected an existing stalker_sim_squad_advanced with three living sim_default_stalker_1 members. The same commander, three-member roster, native squad ID and persistent tag survived a live checkpoint, clean shutdown and cold reopen. The harness did not move the group to another level. Independent worlds still need an explicit ownership transfer.
 
 A separate live `--travel` run kept the same registered one-member novice squad across native Cordon to Garbage travel and back. The group and commander remained offline in Cordon on two successive samples while the actor was in Garbage. The group was still offline in Cordon at the first return samples. The tag and roster survived both transitions. This was a single saved world and one moving actor. No cross-process import was attempted.
+
+## Activating a relocated squad
+
+```powershell
+node harness/squad-world.mjs --live --relocate --source .local/hidden21 --root .local/squad-new
+```
+
+This opt-in test runs only inside a fresh private worker. After cold recovery it calls stock `TeleportSquad` once for the original tagged squad, moving it to Garbage graph vertex 763. The actor stays in Cordon until every member resolves to Garbage and has gone offline. The actor then loads Garbage. The test checks every member against its living native level object and allows eight additional half-second samples before leaving. Once the actor returns to Cordon, every squad member must still belong to Garbage and have no live Cordon object. The ordinary `--travel` control leaves the squad in place.
+
+An initial two-member run activated both stalkers in Garbage, then timed out on the immediate return. With the extra observation period, an advanced one-member squad passed all three phases and clean shutdown with the same tag, member, commander and health. This exercises a forced move in one saved world. Natural routing and cross-process transfers still need separate evidence.

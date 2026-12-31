@@ -169,9 +169,20 @@ function allocate(source, root) {
   return { source, root };
 }
 
-async function roundTrip(host, next, selected, start, travel) {
+async function roundTrip(host, next, selected, start, travel, relocate) {
   requireEvidence(start.actorLevel === level, 'The restored actor was not loaded in Cordon before travel.');
   travel.cordon = start;
+  if (relocate) {
+    requireEvidence(start.level === level, 'Squad left Cordon before relocation.');
+    writeFileSync(join(host.dir, 'squad-world-move.txt'), selected.tag + '\n', { flag: 'wx' });
+    travel.relocated = await next('restored', { actorLevel: level, accept: frame => {
+      requireEvidence(sameSquad(selected, frame), 'Squad identity changed during relocation.');
+      return frame.level === garbage && !frame.online && frame.members.every(member => !member.online);
+    } });
+    requireEvidence(readWorkerFile(join(host.dir, 'squad-world-move-sent.txt'), 33) === selected.tag + '\n',
+      'Missing tagged squad relocation receipt.');
+    console.log('Verified the entire tagged squad offline in Garbage while the actor remained in Cordon.');
+  }
   for (const [leg, destination] of [[1, garbage], [2, level]]) {
     const request = 'squad-world-leg-' + leg;
     writeFileSync(join(host.dir, request + '.txt'), selected.tag + '\n', { flag: 'wx' });
@@ -182,16 +193,27 @@ async function roundTrip(host, next, selected, start, travel) {
     requireEvidence(sameSquad(selected, arrival), 'The tagged stock squad or roster changed in transit to ' + destination);
     const advancing = await next('restored', { actorLevel: destination, accept: frame => {
       requireEvidence(sameSquad(selected, frame), 'The tagged stock squad or roster changed in ' + destination);
+      if (relocate) return frame.level === garbage &&
+        frame.members.every(member => member.online === (destination === garbage));
       if (destination !== garbage) return true;
       return frame.level !== destination && !frame.online && frame.members.every(member => !member.online);
     } });
     travel[destination].advancing = advancing;
+    if (relocate && destination === garbage) {
+      // Allow native post-load callbacks and squad AI to run before another M_CHANGE_LEVEL.
+      travel[destination].settled = await next('restored', { actorLevel: destination, accept: frame => {
+        requireEvidence(sameSquad(selected, frame), 'Stock membership changed after activation.');
+        return frame.sequence >= advancing.sequence + 8 && frame.level === destination &&
+          frame.members.every(member => member.online);
+      } });
+    }
     console.log('Verified native actor travel to ' + destination + ' in the same saved ALife world.');
   }
 }
 
-export async function runSquadWorld({ source, root, travel = false, signal = new AbortController().signal }) {
+export async function runSquadWorld({ source, root, travel = false, relocate = false, signal = new AbortController().signal }) {
   signal.throwIfAborted();
+  if (relocate) travel = true;
   ({ source, root } = allocate(source, root));
   const worker = join(root, 'worker');
   const tag = randomBytes(16).toString('hex');
@@ -250,14 +272,14 @@ export async function runSquadWorld({ source, root, travel = false, signal = new
     report.checkpoints.shutdown = await verifySave(worker, { previous: report.checkpoints.live });
 
     const selected = report.frames.selected;
-    await withWorker('restore ' + tag + ' ' + selected.id + (travel ? ' travel' : ''), async (host, next) => {
+    await withWorker('restore ' + tag + ' ' + selected.id + (relocate ? ' relocate' : travel ? ' travel' : ''), async (host, next) => {
       const restored = await next('restored');
       const advancing = await next('restored');
       requireEvidence(sameSquad(selected, restored) && sameSquad(selected, advancing),
         'The restored native squad, commander or roster differs from the original.');
       report.frames.restored = restored;
       report.frames.afterRestore = advancing;
-      if (travel) await roundTrip(host, next, selected, advancing, report.travel);
+      if (travel) await roundTrip(host, next, selected, advancing, report.travel, relocate);
     });
     report.checkpoints.afterRestore = await verifySave(worker, { previous: report.checkpoints.shutdown });
     report.passed = true;
@@ -275,11 +297,11 @@ export async function runSquadWorld({ source, root, travel = false, signal = new
 
 async function main() {
   const { values } = parseArgs({ options: {
-    live: { type: 'boolean' }, travel: { type: 'boolean' },
+    live: { type: 'boolean' }, travel: { type: 'boolean' }, relocate: { type: 'boolean' },
     source: { type: 'string' }, root: { type: 'string' }, help: { type: 'boolean' },
   } });
   if (values.help) {
-    console.log('Usage: node harness/squad-world.mjs --live --source DIR --root NEW_DIR [--travel]');
+    console.log('Usage: node harness/squad-world.mjs --live --source DIR --root NEW_DIR [--travel | --relocate]');
     return;
   }
   requireEvidence(values.live && values.source && values.root, 'Specify --live, --source and --root to run the disposable worker.');

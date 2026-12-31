@@ -52,15 +52,19 @@ local function read_control()
     if not request then return end
     local tag = request:match('^select ([a-f0-9]+)\n$')
     if tag and #tag == 32 then return { mode = 'selected', tag = tag } end
-    local id, travel
+    local id, travel, relocate
     tag, id = request:match('^restore ([a-f0-9]+) ([1-9]%d*)\n$')
     if not tag then
         tag, id = request:match('^restore ([a-f0-9]+) ([1-9]%d*) travel\n$')
+        if not tag then
+            tag, id = request:match('^restore ([a-f0-9]+) ([1-9]%d*) relocate\n$')
+            relocate = true
+        end
         travel = true
     end
     id = tonumber(id)
     if tag and #tag == 32 and engine_id(id) then
-        return { mode = 'restored', tag = tag, id = id, travel = travel }
+        return { mode = 'restored', tag = tag, id = id, travel = travel, relocate = relocate }
     end
 end
 
@@ -157,6 +161,38 @@ local function write_receipt(file)
     return output:close() and wrote
 end
 
+local function relocated(sim, actor_level, squad, sample)
+    local receipt = 'squad-world-move-sent.txt'
+    local expected = control.tag .. '\n'
+    if read(receipt, 33) ~= expected then
+        if actor_level ~= level_name or read('squad-world-move.txt', 33) ~= expected then return true end
+        local edge = travel_legs[level_name].vertex
+        local graph = game_graph()
+        local dest = graph:valid_vertex_id(edge) and graph:vertex(edge)
+        if type(TeleportSquad) ~= 'function' or not dest or sim:level_name(dest:level_id()) ~= garbage
+            or not vertex(dest:level_vertex_id(), 4294967295) or sample.map ~= level_name then
+            publish('travel-unavailable', actor_level)
+            return false
+        end
+        -- Mark the request before mutation. An interrupted move must never be retried.
+        if not write_receipt(receipt) then return false end
+        TeleportSquad(squad, dest:level_point(), dest:level_vertex_id(), edge)
+        return false
+    end
+    if sample.map ~= garbage then return false end
+    for _, m in ipairs(sample.members) do
+        local gvid = sim:object(m.id).m_game_vertex_id
+        local graph = game_graph()
+        if not vertex(gvid, 65535) or not graph:valid_vertex_id(gvid) or
+            sim:level_name(graph:vertex(gvid):level_id()) ~= garbage then return false end
+        local obj = level.object_by_id(m.id)
+        if actor_level == garbage then
+            if not m.online or not obj or obj:id() ~= m.id or not obj:alive() then return false end
+        elseif m.online or obj then return false end
+    end
+    return true
+end
+
 local function travel(sim, actor_level)
     if not control.travel then return end
     local route = travel_legs[actor_level]
@@ -211,6 +247,9 @@ local function observe()
         local sample = squad_sample(sim, squad)
         if not sample then publish('roster-unavailable', actor_level); return end
         if not tag_matches(sample) then publish('tag-missing', actor_level); return end
+        if control.relocate and not relocated(sim, actor_level, squad, sample) then
+            return
+        end
         publish(control.mode, actor_level, sample)
         travel(sim, actor_level)
         return
