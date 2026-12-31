@@ -15,7 +15,6 @@ tlsKey=
 # Set up TLS before enabling profile logins. Public advertising also enables profiles.
 public=false
 allowProfiles=false
-# Uses the hosted ZoneM directory if this default override file is absent.
 directory=ZoneM-directory.json
 description=
 tags=

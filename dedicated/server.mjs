@@ -5,8 +5,6 @@ import { fileURLToPath } from 'node:url';
 import { PLAYTEST } from '../src/world.mjs';
 import { startServer } from '../src/server.mjs';
 
-const defaultDescriptor = 'ZoneM-directory.json';
-
 export function loadConfig(directory) {
   const defaults = {
     name: 'ZoneM server',
@@ -21,7 +19,7 @@ export function loadConfig(directory) {
     tlsKey: '',
     public: 'false',
     allowProfiles: 'false',
-    directory: defaultDescriptor,
+    directory: 'ZoneM-directory.json',
     description: '',
     tags: '',
     region: '',
@@ -129,13 +127,9 @@ export async function run(directory) {
   let api, master;
   if (config.public) {
     api = await import('../master/directory.mjs');
-    if (existsSync(config.directory)) {
-      master = api.directory(JSON.parse(readFileSync(config.directory, 'utf8').replace(/^\uFEFF/, '')));
-    } else if (config.directory === resolve(directory, defaultDescriptor)) {
-      master = api.defaultDirectory;
-    } else {
+    if (!existsSync(config.directory))
       throw Error('Missing ZoneM directory descriptor. Set directory in server.cfg.');
-    }
+    master = api.directory(JSON.parse(readFileSync(config.directory, 'utf8')));
   }
   mkdirSync(dirname(config.database), { recursive: true });
   mkdirSync(dirname(config.log), { recursive: true });

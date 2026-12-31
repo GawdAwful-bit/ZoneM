@@ -13,7 +13,7 @@ import tls from 'node:tls';
 import { isIP } from 'node:net';
 import { identityId, validName } from '../src/identity.mjs';
 import { PLAYTEST } from '../src/world.mjs';
-import { defaultDirectory, directory, listServers, validPort } from '../master/directory.mjs';
+import { directory, listServers, validPort } from '../master/directory.mjs';
 
 const read = (path) => JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''));
 function save(file, data) {
@@ -136,7 +136,7 @@ export function browser(root, query, profileDir) {
       : [file, ...data.favorites];
     commit();
   }
-  async function describe(file, person, { strict = false, listing } = {}) {
+  async function describe(file, person, strict = false) {
     const entry = lookup(file);
     const row = {
       file,
@@ -154,16 +154,11 @@ export function browser(root, query, profileDir) {
       if (strict) throw e;
       return {
         ...row,
-        name: listing?.name ?? 'Offline',
+        name: 'Offline',
         online: false,
-        players: listing ? listing.online + ' / ' + listing.maxPlayers : '—',
+        players: '—',
         latency: '—',
-        map: listing?.map ?? '—',
-        description: listing?.description,
-        region: listing?.region,
-        tags: listing?.tags,
-        mods: listing?.mods,
-        password: listing?.password,
+        map: '—',
         joinable: false,
         reason: 'Unavailable or certificate changed.',
       };
@@ -172,7 +167,7 @@ export function browser(root, query, profileDir) {
   async function direct(input) {
     const entry = await inspect(address(input));
     const file = remember(entry);
-    const info = await describe(file, getPlayer(), { strict: true });
+    const info = await describe(file, getPlayer(), true);
     data.pending =
       data.favorites.includes(file) ||
       data.history.includes(file) ||
@@ -202,12 +197,16 @@ export function browser(root, query, profileDir) {
       (await privateServers()).map((row) => ({ ...row, favorite: data.favorites.includes(row.file) }));
     if (tab === 'private') return { identity, message: '', servers: await privateRows() };
     let message = '';
-    const listings = new Map();
     if (tab === 'internet') {
+      if (!existsSync(descriptor))
+        return {
+          identity,
+          message: 'No directory configured. Drop a ZoneM directory file here or use Direct Connect.',
+          servers: [],
+        };
       try {
-        const entries = await listServers(existsSync(descriptor) ? directory(read(descriptor)) : defaultDirectory);
-        for (const entry of entries) listings.set(remember(entry), entry);
-        data.internet = [...listings.keys()];
+        const entries = await listServers(directory(read(descriptor)));
+        data.internet = [...new Set(entries.map(remember))];
         if (data.internet.includes(data.pending)) data.pending = null;
         commit();
         if (!entries.length) message = 'Directory online. No servers are advertising right now.';
@@ -229,7 +228,7 @@ export function browser(root, query, profileDir) {
           const i = index++;
           servers[i] = keys[i].endsWith('.json')
             ? profiles.find((r) => r.file === keys[i])
-            : await describe(keys[i], identity, { listing: listings.get(keys[i]) });
+            : await describe(keys[i], identity);
         }
       }),
     );
