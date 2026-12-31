@@ -104,6 +104,12 @@ test('native hits carry the target revision from capture, even when a newer snap
           assert(CAI_Stalker__BeforeHitCallback(proxy,event,0) == false)
       end
       publish(40)
+      local scheduling, enabled = {}, false
+      level.zonem_schedule_peer = function(slot, x, y, z)
+          if not enabled then return false end
+          scheduling[#scheduling+1]={slot,x,y,z}
+          return true
+      end
       capture()
       publish(41, true)
       local legacy = assert(files['zonem/attacks.txt']:match('^([^\n]+)\nEND\n$'))
@@ -111,11 +117,26 @@ test('native hits carry the target revision from capture, even when a newer snap
       for _ in legacy:gmatch('%S+') do fields = fields + 1 end
       assert(fields == 8)
       capture()
+      enabled = true
       publish(42, true)
       assert(files['zonem/attacks.txt']:match('\n2 .- 41\nEND\n$'))
       capture()
+      assert(#scheduling==2 and scheduling[1][1]==1 and scheduling[1][2]==0)
+      assert(scheduling[2][1]==0 and scheduling[2][2]==1)
+      publish(42, true)
+      assert(#scheduling==2, 'a replay cannot keep a schedule alive')
       publish(43, true)
       assert(files['zonem/attacks.txt']:match(' 41\n3 .- 42\nEND\n$'))
+      assert(#scheduling==4)
+      files['zonem/targets.txt']='44\nEND\n'
+      now=now+100
+      callbacks.actor_on_update()
+      assert(#scheduling==5 and scheduling[5][1]==0 and scheduling[5][2]==0)
+        publish(45, true)
+        assert(#scheduling==7)
+        now=now+1700
+        callbacks.actor_on_update()
+        assert(#scheduling==8 and scheduling[8][1]==0 and scheduling[8][2]==0)
     `);
   } finally {
     lua.global.close();

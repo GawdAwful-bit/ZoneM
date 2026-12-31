@@ -99,6 +99,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Replay two distant stock firefights in a [native worker](docs/active-objects.md) from a verified checkpoint using simulated player targets.
 - [x] Compare [multiplayer active-object updates](docs/active-objects.md#multiplayer-workload-comparison) against the original list in the same native build. Neither setting reliably fixed return fire.
 - [x] Pass [92 paired checks](docs/active-objects.md#two-client-patrol-result) with two real games in separate bandit and military firefights about 394 metres apart on the experimental worker.
+- [x] Compare [native PvP and xrRazom targeting](docs/ai-reference.md) and [actor proxies](docs/peer-actors.md). Feed accepted, expiring player positions to an opt-in [worker scheduler](docs/references.md#scheduling-distant-fights) with a separate engine log check in the [duel harness](harness/native-duel.mjs). Live validation pending.
 - [ ] Resolve inconsistent return fire across distant engagements and verify it repeatedly with real clients.
 - [ ] Expand individual player targeting to the full host population. Verify independent targeting, return fire, mutant attacks and damage received by the correct player. Preserve Anomaly's loot menu, tool requirements and item metadata.
 - [x] Preserve a native stalker corpse and its identity through a clean, full process restart using automatic [server world snapshots](docs/worker-saves.md). Reproduce with the [restart harness](harness/native-save.mjs).

@@ -12,6 +12,12 @@ import { planEncounters } from './encounters.mjs';
 
 const level = 'l01_escape';
 const marker = 'ZoneM worker: multiplayer active-object updates enabled';
+const peerMarker = 'ZoneM worker: peer schedule published';
+export function checkSchedule(log, {active=false,peers=false}={}) {
+  if (active && peers) throw Error('Select either --active or --peers');
+  const engineConfirmed=log.includes(marker), peerConfirmed=log.includes(peerMarker);
+  return {engineConfirmed, peerConfirmed, matched:engineConfirmed===active && peerConfirmed===peers};
+}
 const hash = value => createHash('sha256').update(value).digest('hex');
 
 export function copyFixture(source, worker) {
@@ -56,11 +62,13 @@ function capture(dir) {
   if (feed.ingest(text, performance.now())) return actors.map(row=>({...row, engaged:row.target !== '-'}));
 }
 
-async function run({source,checkpoint,root,geometry,active=false}) {
+async function run({source,checkpoint,root,geometry,active=false,peers=false}) {
+  checkSchedule("",{active,peers});
   const graph = loadGeometry(geometry);
   const worker = provisionWorker(source, root);
-  const report = { fixture:copyFixture(checkpoint,worker), active, passed:false, probes:[] };
+  const report = { fixture:copyFixture(checkpoint,worker), active, peers, passed:false, probes:[] };
   process.env.ZONEM_WORKER_ACTIVE_OBJECTS = active ? '1' : '0';
+  process.env.ZONEM_WORKER_PEER_SCHEDULE = peers ? '1' : '0';
   const host = await startWorker(worker, {level, persist:true});
   const link = connectSimulation(host.dir,level,{npcCombat:true});
   try {
@@ -117,9 +125,10 @@ async function run({source,checkpoint,root,geometry,active=false}) {
     try {
       await host.stop();
       const logs=join(worker,'appdata','logs');
-      report.engineConfirmed = readdirSync(logs).some(file=>file.endsWith('.log') &&
-        readFileSync(join(logs,file),'latin1').includes(marker));
-      report.passed = !!report.routed && report.engineConfirmed===active;
+      const log = readdirSync(logs).filter(file=>file.endsWith('.log'))
+        .map(file=>readFileSync(join(logs,file),'latin1')).join('\n');
+      Object.assign(report,checkSchedule(log,{active,peers}));
+      report.passed = !!report.routed && report.matched;
     } finally {
       writeFileSync(join(worker,'duel.json'),JSON.stringify(report,null,2)+'\n',{flag:'wx'});
     }
@@ -130,9 +139,9 @@ async function run({source,checkpoint,root,geometry,active=false}) {
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   const {values} = parseArgs({options:{
     source:{type:'string'}, checkpoint:{type:'string'}, root:{type:'string'}, geometry:{type:'string'},
-    active:{type:'boolean'},live:{type:'boolean'}
+    active:{type:'boolean'},peers:{type:'boolean'},live:{type:'boolean'}
   }});
   if (!values.live || !values.source || !values.checkpoint || !values.root || !values.geometry)
-    throw Error('Use --live --source GAME --checkpoint STOPPED_WORKER --root NEW_WORKER --geometry CORDON [--active]');
+    throw Error('Use --live --source GAME --checkpoint STOPPED_WORKER --root NEW_WORKER --geometry CORDON [--active | --peers]');
   await run(values);
 }

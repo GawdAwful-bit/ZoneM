@@ -81,12 +81,30 @@ local function parse_target_snapshot(raw)
     return seq, peers, timed and string.format('%.0f',seq) or nil
 end
 
+-- Keep peer positions on the host. Only the patched, explicitly enabled worker
+-- accepts these slots. A separate commit publishes a complete snapshot.
+local scheduled_peers = false
+local function schedule_peers(peers)
+    local write = level and level.zonem_schedule_peer
+    if type(write) ~= 'function' then return false end
+    for slot, peer in ipairs(peers) do
+        if not write(slot, peer.x, peer.y, peer.z) then
+            write(0, 0, 0, 0)
+            return false
+        end
+    end
+    return write(0, #peers, 0, 0) and #peers > 0
+end
+
 local function target_step(now)
     local seq,rows,revision=parse_target_snapshot(read_file('targets.txt',4096))
     if seq then
         target_seq,target_time,target_rows,target_revision=seq,now,rows,revision
     end
     local peers=target_rows and now>=target_time and now-target_time<=1600 and target_rows or {}
+    if seq or (scheduled_peers and #peers == 0) then
+        scheduled_peers = schedule_peers(peers)
+    end
     if not targets and #peers==0 then return end
     if not targets then targets=assert(zonem_targets.start(worker_in_zone)) end
     -- Older connectors omit the optional capability line and receive the
@@ -123,7 +141,7 @@ end
 -- A single engine camera cannot follow multiple distant fights at once.
 local focus_until
 local function focus_combat(npc,now)
-    if combat_paused or not targets or not npc or not targets.owns(npc:id()) or (focus_until and now<focus_until) then return end
+    if scheduled_peers or combat_paused or not targets or not npc or not targets.owns(npc:id()) or (focus_until and now<focus_until) then return end
     local p=npc:position()
     if db.actor:position():distance_to(p)<45 then return end
     for n=0,11 do
@@ -923,6 +941,7 @@ local function save_stem(request)
 end
 
 local function clear_save_targets(now)
+    if scheduled_peers then scheduled_peers = schedule_peers({}) end
     if targets then
         if not targets.clear(now) or not targets.safe_to_save() then return false end
         targets, focus_until = nil, nil

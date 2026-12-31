@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { copyFixture } from '../harness/native-duel.mjs';
+import { checkSchedule, copyFixture } from '../harness/native-duel.mjs';
 import { planEncounters } from '../harness/encounters.mjs';
 
 test('two distant armed patrols must be distinct and have separate lines of sight',()=>{
@@ -46,4 +46,17 @@ test('duel copies only a verified checkpoint pair into a fresh worker', t=>{
   assert.equal(existsSync(join(other,folder,name)),false);
   writeFileSync(join(source,'.zonem-host.lock'),'busy');
   assert.throws(()=>copyFixture(source,other),/stopped/);
+});
+
+test('duel requires the requested native mode in the worker log',()=>{
+  const peer='* ZoneM worker: peer schedule published';
+  const active='* ZoneM worker: multiplayer active-object updates enabled';
+  assert.throws(()=>checkSchedule('',{active:true,peers:true}),/either/);
+  assert.equal(checkSchedule('',{peers:true}).matched,false);
+  assert.equal(checkSchedule(active,{peers:true}).matched,false);
+  assert.equal(checkSchedule(peer,{peers:true}).matched,true);
+  assert.equal(checkSchedule(active+peer,{peers:true}).matched,false);
+  assert.equal(checkSchedule(active,{active:true}).matched,true);
+  assert.equal(checkSchedule(peer).matched,false);
+  assert.equal(checkSchedule('').matched,true);
 });
