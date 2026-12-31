@@ -1,5 +1,16 @@
 # ZoneM Windows playtests
 
+## [0.6.5 Private playtest](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.6.5-playtest.1)
+
+Close Anomaly and use **Refresh → Update** in the launcher. Both players and the server need 0.6.5 for all changes. Keep your existing game folder and invite.
+
+- **F8 → Give item** includes **Headlamp** (torch slot, L) and **Flashlight** (detector slot, O with a free hand). Keys are the stock defaults.
+- The HUD keeps the targeted revive prompt and hides other players’ numerical health. God mode prevents ongoing damage. Healthy unmasked players with sufficient stamina should no longer pant just from accumulated travel.
+- Search a nearby body with the stock use key. Human and mutant bodies share the same loot panel. The client stabilizes the position of a settled corpse.
+- The launcher supplies the stock deferred terrain shader for a missing distant pass. Black patches and transparent ground on the affected RTX 4070 still need a repeat visit. [Terrain diagnostic](terrain.md)
+
+The [roadmap](../ROADMAP.md) includes experiments and tests added after this release. They are separate from these downloads.
+
 ## [0.6.3 Native owner menu](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.6.3-playtest.1)
 
 Close Anomaly and use **Refresh → Update**. This includes 0.6.2 movement and playtest controls. [Configure the local helper](owner-ui.md) for in-game F8. The desktop tray remains available for server management.
