@@ -62,14 +62,32 @@ function capture(dir) {
   if (feed.ingest(text, performance.now())) return actors.map(row=>({...row, engaged:row.target !== '-'}));
 }
 
-async function run({source,checkpoint,root,geometry,active=false,peers=false}) {
+export function parseDuelSample(raw, plan) {
+  const [first,a,b,end,rest,...extra] = raw.split('\n');
+  if (extra.length || rest!=='' || end!=='END') return;
+  const header = first.split(' ').map(Number);
+  if (header.length!==5 || !header.every(Number.isFinite)) return;
+  const [seq,peers,...actor]=header;
+  const encounters = [];
+  for (const [i,line] of [a,b].entries()) {
+    const fields=line.split(' '), gun=fields.pop();
+    const nums=fields.map(Number);
+    if (nums.length!==8 || !nums.every(Number.isFinite)) return;
+    const [x,y,z,lvid,gvid,online,selected,sight]=nums, pos=plan[i].entry;
+    if (Math.hypot(x-pos.x,y-pos.y,z-pos.z)>0.66) return;
+    encounters.push({lvid,gvid,online,selected,sight,gun});
+  }
+  return {seq,peers,actor,encounters};
+}
+
+async function run({source,checkpoint,root,geometry,spawn,active=false,peers=false}) {
   checkSchedule("",{active,peers});
   const graph = loadGeometry(geometry);
   const worker = provisionWorker(source, root);
-  const report = { fixture:copyFixture(checkpoint,worker), active, peers, passed:false, probes:[] };
+  const report = { fixture:copyFixture(checkpoint,worker), active, peers, crossTable:!!spawn, passed:false, probes:[] };
   process.env.ZONEM_WORKER_ACTIVE_OBJECTS = active ? '1' : '0';
   process.env.ZONEM_WORKER_PEER_SCHEDULE = peers ? '1' : '0';
-  const host = await startWorker(worker, {level, persist:true});
+  const host = await startWorker(worker, {level, persist:true, spawnPath:spawn});
   const link = connectSimulation(host.dir,level,{npcCombat:true});
   try {
     const until = performance.now() + 95000;
@@ -86,6 +104,8 @@ async function run({source,checkpoint,root,geometry,active=false,peers=false}) {
     if (!plan) throw Error('No qualifying separated gunmen');
     const start = performance.now();
     report.plan = plan;
+    writeFileSync(join(host.dir,'duel-watch.txt'),plan.map(p=>p.actor.id).join(' ')+'\n',{flag:'wx'});
+    report.samples=[];
     const probes = report.probes = plan.map(({entry},i) => ({
       pose:{...entry,level,id:i?'bravo':'alpha'}, hits:[], shots:[], minHealth:1, attackEvents:0
     }));
@@ -95,6 +115,12 @@ async function run({source,checkpoint,root,geometry,active=false,peers=false}) {
       const now = performance.now();
       const ms = Math.round(now-start);
       if (host.child.exitCode !== null) throw Error('Worker exited');
+      try {
+        const sample=parseDuelSample(readFileSync(join(host.dir,'duel-sample.txt'),'utf8'),plan);
+        if (sample && sample.seq>(report.samples.at(-1)?.seq??0)) report.samples.push({ms,...sample});
+      } catch(error) {
+        if (!['ENOENT','EBUSY','EACCES','EPERM'].includes(error.code)) throw error;
+      }
       for (const [i, probe] of probes.entries()) {
         const {pose,hits,shots} = probe;
         const row = link.view(pose,now).find(r=>r.id===plan[i].actor.id);
@@ -138,10 +164,10 @@ async function run({source,checkpoint,root,geometry,active=false,peers=false}) {
 
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   const {values} = parseArgs({options:{
-    source:{type:'string'}, checkpoint:{type:'string'}, root:{type:'string'}, geometry:{type:'string'},
+    source:{type:'string'}, spawn:{type:'string'}, checkpoint:{type:'string'}, root:{type:'string'}, geometry:{type:'string'},
     active:{type:'boolean'},peers:{type:'boolean'},live:{type:'boolean'}
   }});
   if (!values.live || !values.source || !values.checkpoint || !values.root || !values.geometry)
-    throw Error('Use --live --source GAME --checkpoint STOPPED_WORKER --root NEW_WORKER --geometry CORDON [--active | --peers]');
+    throw Error('Use --live --source GAME --checkpoint STOPPED_WORKER --root NEW_WORKER --geometry CORDON [--active | --peers] [--spawn ALL_SPAWN]');
   await run(values);
 }

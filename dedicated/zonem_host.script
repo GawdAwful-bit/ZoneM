@@ -418,6 +418,42 @@ local function worker_publish(lines)
     return f:close() and ok
 end
 
+-- Disposable worker diagnostics only. Keep target handles and AI observations
+-- in the private worker directory, outside the population stream.
+local function observe_duel(seq, rows)
+    if not targets or not target_rows or #target_rows ~= 2 then return end
+    local watch=read_file('duel-watch.txt',128)
+    local a,b
+    if watch then a,b=watch:match('^(e%d+_%d+) (e%d+_%d+)\n$') end
+    if not a or not b then return end
+    local p=db.actor:position()
+    local lines={string.format('%.0f %d %.3f %.3f %.3f',seq,scheduled_peers and 1 or 0,p.x,p.y,p.z)}
+    for i,key in ipairs({a,b}) do
+        local peer=target_rows[i]
+        local s=targets.status(peer.id)
+        local proxy=s and s.engineId and level.object_by_id(s.engineId)
+        if not proxy or not s.ready then return end
+        local sight,selected,online,gun=0,0,0,'-'
+        for _,row in ipairs(rows) do
+            if row.key==key then
+                local npc=level.object_by_id(tonumber(key:match('^e(%d+)_')))
+                if npc and npc:alive() then
+                    online=1
+                    gun=row.held or '-'
+                    selected=row.target==s.engineId and 1 or 0
+                    sight=npc:see(proxy) and 1 or 0
+                end
+                break
+            end
+        end
+        local q=proxy:position()
+        lines[#lines+1]=string.format('%.3f %.3f %.3f %d %d %d %d %d %s',
+            q.x,q.y,q.z,proxy:level_vertex_id(),proxy:game_vertex_id(),online,selected,sight,gun)
+    end
+    local f=io.open(path('duel-sample.txt'),'wb')
+    if f then f:write(table.concat(lines,'\n'),'\nEND\n');f:close() end
+end
+
 local function worker_step(now)
     if not worker_in_zone() or not worker_number(now, 9007199254740991) then return false end
     if worker_last_write and now >= worker_last_write and now - worker_last_write < 200 then return false end
@@ -479,6 +515,7 @@ local function worker_step(now)
     end
     if not worker_publish(lines) then return false end
     worker_seq = next_seq
+    pcall(observe_duel,next_seq,rows)
     return true
 end
 

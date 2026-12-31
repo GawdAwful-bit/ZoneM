@@ -408,7 +408,8 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
       async start(level) {
         const path = workers[level];
         if (!path) throw Error('No worker installed for ' + level);
-        const worker = await startWorker(path, { level,persist:config.persistSimulation });
+        const worker = await startWorker(path, { level,persist:config.persistSimulation,
+          ...(config.portalDir && {spawnPath:resolve(config.portalDir,'spawns/all.spawn')}) });
         let instance;
         try {
           instance=connectSimulation(worker.dir,level,{npcCombat:config.npcCombat,registry:storyWorld.registry});

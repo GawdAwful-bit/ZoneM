@@ -376,3 +376,19 @@ export function loadPortals({ spawnPath, sectionsPath, levels }) {
   const sections = readPinned(sectionsPath, MAX_SECTIONS, STOCK_SECTIONS, 'sr_teleport_sections.ltx');
   return parsePortals(spawn, sections.toString('latin1'), { levels });
 }
+
+// Equivalent to ai().cross_table().vertex(lvid).game_vertex_id() on the
+// stock map. Derive locally from the same pinned data as portal validation.
+export function loadLevelCrossTable(spawnPath, level) {
+  const spawn = readPinned(spawnPath, MAX_SPAWN, STOCK_SPAWN, 'all.spawn');
+  const graph = gameGraph(chunk(chunks(spawn,'all.spawn'), 4, 'all.spawn'));
+  const map = graph.byName.get(level);
+  if (!map) throw Error('Unknown worker level');
+  const cells = Buffer.alloc(map.cells.length / 3);
+  for (let offset=0; offset<cells.length; offset+=2) {
+    const id = map.cells.readUInt16LE(offset*3);
+    if (graph.locate(id,offset/2)!==level) throw Error('Invalid worker cross table');
+    cells.writeUInt16LE(id,offset);
+  }
+  return cells;
+}

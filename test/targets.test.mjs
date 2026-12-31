@@ -82,10 +82,10 @@ const fixture = `
         end,
     }
     function alife() return sim end
-    function alife_create(section, pos)
+    function alife_create(section, pos, lvid, gvid)
         engine = engine + 1
         local record = entity(engine, 'spawned_' .. engine, section)
-        record.position = pos
+        record.position,record.lvid,record.gvid = pos,lvid,gvid
         return record
     end
     function alife_record(_, add) counts = counts + (add and 1 or -1) end
@@ -486,4 +486,27 @@ test('recursive native equipment release still waits for a nested item binder', 
     assert(not controller.clear(700))
     assert(controller.clear(800) and controller.safe_to_save())
   `);
+});
+
+test('target spawns use the private stock cross table and skip truncated cells', async t => {
+  await scenario(t, `
+    function getFS() return {update_path=function(_,_,name) return name end} end
+    level.vertex_id=function(pos) return pos.x end
+    local closed=0
+    io.open=function(name,mode)
+        assert(name=='zonem/level-graph.bin' and mode=='rb')
+        local at
+        return {seek=function(_,whence,n) assert(whence=='set'); at=n; return n end,
+            read=function(_,n)
+                assert(n==2)
+                if at==4 then return string.char(188,1) end
+                if at==1300 then return string.char(195,1) end
+                return string.char(0)
+            end,close=function() closed=closed+1 end}
+    end
+    controller.update({{id='a',x=2,y=0,z=0},{id='b',x=650,y=0,z=0},{id='c',x=700,y=0,z=0}},0)
+    assert(servers[101].lvid==2 and servers[101].gvid==444)
+    assert(servers[102].lvid==650 and servers[102].gvid==451)
+    assert(servers[103]==nil and closed==3)
+  `)
 });

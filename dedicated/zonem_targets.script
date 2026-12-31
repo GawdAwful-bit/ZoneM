@@ -13,6 +13,20 @@ local function target_number(value, limit)
     return type(value) == "number" and math.abs(value) <= limit
 end
 
+-- Exact map cell when the server has the pinned spawn data. Use the
+-- unregistered spawn path so the proxy is tracked before the binder runs.
+local function spawn_game_vertex(lvid, actor)
+    if not getFS then return actor:game_vertex_id() end
+    local f=io.open(getFS():update_path('$app_data_root$', 'zonem/level-graph.bin'),'rb')
+    if not f then return actor:game_vertex_id() end
+    local bytes=f:seek('set',lvid*2) and f:read(2)
+    f:close()
+    if bytes and #bytes==2 then
+        local lo,hi=bytes:byte(1,2)
+        return lo+hi*256
+    end
+end
+
 local function target_distance(a, b)
     return (a.x - b.x)^2 + (a.y - b.y)^2 + (a.z - b.z)^2
 end
@@ -414,7 +428,8 @@ function start(host_active)
                 -- Let retiring identities drain before asking ALife for IDs
                 -- that it could already have reclaimed from those records.
                 if not record.engine and not retiring and occupied < target_limit then
-                    spawn(record, pos, vertex, actor:game_vertex_id(), now)
+                    local game_vertex=spawn_game_vertex(vertex,actor)
+                    if game_vertex and game_vertex<65535 then spawn(record,pos,vertex,game_vertex,now) end
                     if record.engine then occupied = occupied + 1 end
                 end
                 local npc = active_client(record)

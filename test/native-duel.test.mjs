@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkSchedule, copyFixture } from '../harness/native-duel.mjs';
+import { checkSchedule, copyFixture, parseDuelSample } from '../harness/native-duel.mjs';
 import { planEncounters } from '../harness/encounters.mjs';
 
 test('two distant armed patrols must be distinct and have separate lines of sight',()=>{
@@ -59,4 +59,14 @@ test('duel requires the requested native mode in the worker log',()=>{
   assert.equal(checkSchedule(active,{active:true}).matched,true);
   assert.equal(checkSchedule(peer).matched,false);
   assert.equal(checkSchedule('').matched,true);
+});
+
+test('duel samples match both accepted target positions and require a complete frame',()=>{
+  const plan=[{entry:{x:2,y:0,z:0}},{entry:{x:512,y:0,z:0}}];
+  const frame='27 1 20 0 0\n2 0 0 377 5 1 1 1 wpn_pm\n512 0 0 501 22 1 0 1 -\nEND\n';
+  const sample=parseDuelSample(frame,plan);
+  assert.equal(sample.encounters[0].selected,1);
+  assert.equal(sample.encounters[1].gvid,22);
+  assert.equal(parseDuelSample(frame.slice(0,-1),plan),undefined);
+  assert.equal(parseDuelSample(frame,plan.reverse()),undefined);
 });

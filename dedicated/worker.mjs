@@ -20,7 +20,7 @@ const zoneFile = 'worker-level.txt';
 const savedFile = 'worker-saved.txt';
 const snapshotFile = 'snapshot.txt';
 const snapshotReceipt = 'worker-snapshot-saved.txt';
-const mailboxes = ['target-status.txt','targets.txt','attacks.txt','population-out.txt', 'commands.txt', 'quit.txt', 'inventory.txt', 'results.txt', 'worker-error.txt', zoneFile, epochFile, savedFile, snapshotFile, snapshotReceipt];
+const mailboxes = ['duel-watch.txt','duel-sample.txt','level-graph.bin','target-status.txt','targets.txt','attacks.txt','population-out.txt', 'commands.txt', 'quit.txt', 'inventory.txt', 'results.txt', 'worker-error.txt', zoneFile, epochFile, savedFile, snapshotFile, snapshotReceipt];
 const executable = join('bin', 'AnomalyDX11.exe');
 const startLocations = new Map(surfaceLevels.map(level=>[level,surfaceMaps[level].label]));
 const maxSaveBytes = 512 * 1024 * 1024;
@@ -377,7 +377,7 @@ async function fingerprintGeneration(saves, level, stem, mode, current) {
   return next;
 }
 
-export async function startWorker(root, { level = 'l01_escape', persist = false } = {}) {
+export async function startWorker(root, { level = 'l01_escape', persist = false, spawnPath } = {}) {
   const location = startLocations.get(level);
   if (!location) throw Error('Unsupported worker level');
   if (typeof persist !== 'boolean') throw Error('Worker persist must be a boolean.');
@@ -426,6 +426,10 @@ export async function startWorker(root, { level = 'l01_escape', persist = false 
     }
     for (const file of [hostScript, 'zonem_targets.script']) installScript(directory(join(gamedata, 'scripts')),file);
     for (const name of mailboxes) rmSync(join(dir, name), { force: true });
+    if (spawnPath) {
+      const {loadLevelCrossTable} = await import('../src/portals.mjs');
+      writeFileSync(join(dir,'level-graph.bin'),loadLevelCrossTable(spawnPath,level),{flag:'wx'});
+    }
     rmSync(join(game, 'zonem-fs.ltx'), { force: true });
     boot = prepareGame(game);
     if (resume || level !== 'l01_escape') {

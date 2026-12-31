@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { loadPortals, parsePortals } from '../src/portals.mjs';
+import { loadLevelCrossTable, loadPortals, parsePortals } from '../src/portals.mjs';
 
 const joinBytes = (...parts) => Buffer.concat(parts);
 const byte = (value) => Buffer.from([value]);
@@ -180,5 +180,6 @@ test('rejects malformed input and production loader rejects modified stock bytes
   const sectionsPath = join(folder, 'sr_teleport_sections.ltx');
   writeFileSync(spawnPath, fixture());
   writeFileSync(sectionsPath, config);
+  assert.throws(() => loadLevelCrossTable(spawnPath,'map_a'), /pinned stock Anomaly/);
   assert.throws(() => loadPortals({ spawnPath, sectionsPath, ...options }), /pinned stock Anomaly/);
 });
