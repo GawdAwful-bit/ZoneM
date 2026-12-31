@@ -18,6 +18,12 @@ CoP and pinned Monolith check GodMode in `Actor.cpp`. xrRazom uses the engine's 
 
 `harness/mixed-soak.mjs` adds synthetic traffic to the two-controller packaged playtest. The requested 8–32 players include the two human clients. Synthetic peers use account invites created by the same dedicated provisioner and connect through the same private TLS relay. Use the normal paired harness arguments with `--native --lag --mixed 8 --mixed-seconds 60`. Optional `--compact --pacing` verify scene revisions after a relay outage and record incoming NPC positions alongside actual attachment transforms. The harness keeps both games running through the rest of the paired assertions. Increase the count as far as 32 or the duration up to eight hours. The mixed phase is restricted to the disposable loopback Cordon fixture.
 
+### Protected native follow-up
+
+A separate short run passed all 27 checks on Windows. Two disposable games used the development scripts and server with 30 synthetic peers, 60 ms per direction and 128 KiB/s per shaped connection. The command selected `--mixed 32 --mixed-seconds 120 --mixed-protect --mixed-restart --native --lag --compact --background` and separate Cordon and Garbage workers. The mixed phase took 145.9 seconds including recovery and the cold zone visit. It completed four individual reconnects, one network drop and one server restart. Both games confirmed the existing owner protection on initial join and both reconnects. Each reported full health and a 17 ms p95 game update interval at the final sample.
+
+After the crowd left, both real games saw only each other. They moved into Garbage separately, met there, split across maps and returned to the already running Cordon simulation on the same sessions. Both games exited cleanly. Rechecked CoP `M_CHANGE_LEVEL` handling, xrRazom's host transition in `xrr_net_level_change.cpp` and the pinned Monolith level changer. The [paired route comparison](paired-route.md) still applies. This verifies short-session travel and reconnection. It does not reproduce multi-hour play or explain the unprotected health loss above.
+
 ## Wire into the disposable playtest
 
 Create the plan before provisioning. Keep the existing human invite import and controllers. Use the plan's comma-separated account list and set the shared relay cap to the total player count. The existing dedicated `maxPlayers` must also accommodate the total. Keep all listeners on `127.0.0.1` and use a fresh private server root and two disposable game directories.
