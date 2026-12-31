@@ -1724,6 +1724,15 @@ end
 -- starting weapon after actor updates have already begun. Restore once
 -- that native pass finishes. Never retry an uncertain write during play.
 local stock_sync = { }
+local function stock_notice()
+    if not stock_sync.start then return end
+    if not stock_sync.done then return 'Restoring equipment...' end
+    if not stock_sync.limited then return end
+    if stock_sync.reason=='limited-pistol-pm-missing' then return 'PM pistol missing. Rejoin to retry.' end
+    if stock_sync.reason:find('^limited%-pistol%-') then return 'Pistol restore failed. Rejoin to retry.' end
+    if stock_sync.reason:find('^limited%-medical%-') then return 'Medkit restore failed. Rejoin to retry.' end
+    return 'Gear restore failed. Rejoin to retry.'
+end
 local function sync_stock(data,now)
     if stock_sync.done then return true end
     local function status(reason)
@@ -1969,10 +1978,10 @@ local function show_nearest(pos, now)
         local static = ui:GetCustomStatic('cs_debug')
         if static then
             local text = nearest and string.format('ZoneM: %s (%.0f m)', nearest.label or nearest.id, distance) or ('ZoneM: '..message)
-            if status=='online' and stock_sync.limited then
-                text='ZoneM: Inventory sync incomplete. Rejoin before using saved gear.'
-            elseif status=='online' and stock_sync.start and not stock_sync.done then
-                text='ZoneM: Restoring equipment...'
+            local notice = status=='online' and stock_notice()
+            if notice then
+                text='ZoneM: '..notice
+                nearest=nil
             end
             if nearest and nearest.flags>=4 then text=text..' [armed]' end
             if nearest and ally_hp[nearest.id] then
