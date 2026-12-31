@@ -527,7 +527,13 @@ export async function startServer({
           }
           if(training && player.characterId) {
             player.training??=training.snapshot(world.worldId,player.characterId);
-            if(player.training)frame.training=player.training;
+            if(player.training) {
+              frame.training=player.training;
+              if(player.pose.level==='l01_escape') {
+                const objective=training.objective?.(world.worldId,player.characterId);
+                if(objective)frame.objective=objective;
+              }
+            }
           }
           send(scenePacket(player,frame));
           if (stashScene) {

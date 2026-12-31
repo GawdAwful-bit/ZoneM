@@ -2,13 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { startServer } from '../src/server.mjs';
 import { connect } from '../client/session.mjs';
 import { openWorld } from '../src/persistence.mjs';
+import { trainingProjection, trainingReceiver } from '../harness/training-view.mjs';
 import { openTraining } from '../src/training.mjs';
 import { PLAYTEST, cordonSpawn } from '../src/world.mjs';
 
@@ -114,4 +115,62 @@ test('training harness binds the exclusive action before either native process s
   assert.equal(result.ownerOnly,true);
   assert.equal(launches,2);
   await assert.rejects(runTrainingLive({root,source,live:true},{recover,start}),/EEXIST/);
+});
+
+test('TCP training objective goes only to the owner and cannot outlive its session',async t=>{
+  const {dbPath,training,scope}=setup(t);
+  const accounts={alpha:account(),bravo:account()};
+  const action=training.reserve(scope);
+  assert.equal(training.confirm(action,evidence),true);
+  let row={active:true,seq:7,task:snapshot.id,level:'l01_escape',stage:0,
+    title:'task_fanat_training_1_1',target:'esc_2_14_boars_kmb_restr',nativeId:21};
+  const config=trainingProjection({disposable:true,ledger:training,observer:{read:()=>row}});
+  const server=await startServer({host:'127.0.0.1',port:0,dbPath,playtest:true,accounts,training:config});
+  const mailbox=mkdtempSync(join(tmpdir(),'zonem-task-receive-'));
+  const write=(name,value)=>writeFileSync(join(mailbox,name),value);
+  write('test.flag','');write('replica.txt','client');write('link.txt','online');
+  write('scene.txt','aa74f6ab-1059-487d-8d2e-f07991ed1420 0 0 0 0\nEND\n');
+  const receiver=trainingReceiver(mailbox,{disposable:true});
+  const clients=[];
+  try {
+    for(const [i,id] of ['alpha','bravo'].entries()){
+      const frames=[];
+      clients.push({frames,session:connect({id,port:server.port,token:accounts[id],build:PLAYTEST},cordonSpawn(i),
+        m=>frames.push(m),e=>frames.push({error:e}))});
+    }
+    async function until(ready){
+      for(let i=0;i<150;i++){if(ready())return;await sleep(10);}
+      assert.fail('Expected a live task scene');
+    }
+    await until(()=>clients.every(c=>c.frames.some(m=>m.type==='welcome')));
+    async function sample(seq){
+      for(const c of clients){
+        c.frames.length=0;
+        c.session.send({type:'scene',seq,actions:[],restored:true,
+          inventory:{hp:1,weapon:'none',loaded:0,reserve:0},objective:row,training:snapshot});
+      }
+      await until(()=>clients.every(c=>c.frames.some(m=>m.type==='scene')));
+      const [a,b]=clients.map(c=>c.frames.find(m=>m.type==='scene'));
+      assert.equal(b.objective,undefined);
+      assert.equal(b.training,undefined);
+      return a;
+    }
+    const view=await sample(1);
+    assert.equal(view.objective.seq,7);
+    assert.equal(view.objective.nativeId,undefined);
+    assert.equal(receiver.receive(view),true);
+    assert.equal(receiver.receive(await sample(2)),false);
+    row={...row,seq:8,target:'other'};
+    assert.equal((await sample(3)).objective,undefined);
+    row={seq:9,active:false};
+    assert.equal(receiver.receive(await sample(4)),true);
+    write('link.txt','offline');
+    row={seq:10,active:false};
+    assert.equal(receiver.receive(await sample(5)),false);
+  }finally{
+    receiver.close();
+    for(const c of clients)c.session.close();
+    await server.close();
+    rmSync(mailbox,{recursive:true,force:true});
+  }
 });
