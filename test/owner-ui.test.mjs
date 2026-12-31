@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import {
-  copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync,
+  copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,7 +23,9 @@ async function until(probe, timeout = 5500) {
 }
 
 function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'zonem-owner-ui-'));
+  // Windows runners can expose TEMP via an 8.3 alias. Configure the fixture
+  // with its real directory just like the owner's long-form game path.
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'zonem-owner-ui-')));
   const server = join(root, 'server');
   const game = join(root, 'Test Game');
   const files = join(game, 'appdata', 'zonem');
