@@ -4,6 +4,10 @@ The release goal is a persistent, server-authoritative multiplayer world that ca
 
 Update this file in the same change as each milestone. Link the test or report that demonstrates progress, and keep unresolved limitations visible. A single machine's bot count is a benchmark, never a published player capacity.
 
+## Check existing multiplayer behavior first
+
+For every task and follow-up, trace the [original PvP and xrRazom paths](docs/references.md), check them against pinned Monolith, and record what can be reused before implementing anything new. The [project instructions](AGENTS.md) apply to all contributors and delegated tasks.
+
 ## Release scope
 
 - **Private playtest available.** The signed [0.6.1 packages](docs/releases.md) cover the current two-player test. Use disposable characters. The forwarded connection still needs verification from an outside network.

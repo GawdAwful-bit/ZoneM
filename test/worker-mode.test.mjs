@@ -95,6 +95,14 @@ test('pinned Monolith patch preflights and applies in a disposable checkout', {
   assert.match(level, /if \(!IsZoneMWorkerMode\(\)\)\s+return false;/);
   assert.match(level, /GetEnvironmentVariableW\(L"ZONEM_WORKER_ACTIVE_OBJECTS", value, 2\) == 1/);
   assert.match(level, /GameID\(\) != eGameIDSingle \|\| zoneMUpdateActiveObjects\)\s+psDeviceFlags.set\(rsDisableObjectsAsCrows, true\);/);
+  assert.match(level, /ZONEM_WORKER_PEER_SCHEDULE/);
+  assert.match(level, /GetTickCount64\(\) - zoneMSchedule.published > 1600/);
+  assert.match(level, /slot < 1 \|\| slot > 8/);
+  const patched = file => readFileSync(join(root, 'src/xrGame',file),'latin1');
+  assert.match(patched('level_script.cpp'), /def\("zonem_schedule_peer", &ZoneMSchedulePeer\)/);
+  assert.match(patched('Weapon.cpp'), /ZoneMPeerDistanceSquared\(H_Parent\(\) \? H_Parent\(\)->Position\(\)/);
+  assert.match(patched('CustomMonster.cpp'), /peerScale < stock \? peerScale : stock/);
+  assert.match(patched('ai/stalker/ai_stalker.cpp'), /interactive_motion\(\) \|\| inherited::AlwaysTheCrow\(\)/);
   if (!process.env.ZONEM_MONOLITH_TEST_CHECKOUT)
     assert.throws(() => workerMode(reference, { apply: true }), /local reference is read-only/);
 });

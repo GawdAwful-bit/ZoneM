@@ -121,7 +121,146 @@ ENGINE_API CRenderDevice Device;`],
     ['\t\tu32 prev_mode = g_screenmode;\n\t\tCCC_Token::Execute(args);',
       '\t\tif (IsZoneMWorkerMode())\n\t\t\treturn;\n\t\tu32 prev_mode = g_screenmode;\n\t\tCCC_Token::Execute(args);'],
   ],
+  ['src/xrGame/level_script.cpp']: [
+    ["void CLevel::script_register(lua_State* L)", `extern bool ZoneMSchedulePeer(int, float, float, float);
+
+void CLevel::script_register(lua_State* L)`],
+    ["def(\"get_start_time\", &get_start_time),", `def("zonem_schedule_peer", &ZoneMSchedulePeer),
+			def("get_start_time", &get_start_time),`],
+  ],
+  ['src/xrGame/CustomMonster.h']: [
+    ["virtual void shedule_Update(u32 DT);", `virtual void shedule_Update(u32 DT);
+	virtual BOOL AlwaysTheCrow() override;
+	virtual float shedule_Scale() override;`],
+  ],
+  ['src/xrGame/CustomMonster.cpp']: [
+    ["void CCustomMonster::shedule_Update(u32 DT)", `extern float ZoneMPeerDistanceSquared(const Fvector& point);
+
+BOOL CCustomMonster::AlwaysTheCrow()
+{
+    const float nearest = ZoneMPeerDistanceSquared(Position());
+    return (nearest >= 0.f && nearest <= 10000.f) || inherited::AlwaysTheCrow();
+}
+
+float CCustomMonster::shedule_Scale()
+{
+    const float stock = inherited::shedule_Scale();
+    const float nearest = ZoneMPeerDistanceSquared(Position());
+    if (nearest < 0.f) return stock;
+    const float peerScale = _sqrt(nearest) / 200.f;
+    return peerScale < stock ? peerScale : stock;
+}
+
+void CCustomMonster::shedule_Update(u32 DT)`],
+  ],
+  ['src/xrGame/Weapon.h']: [
+    ["virtual void shedule_Update(u32 dt);", `virtual void shedule_Update(u32 dt);
+	virtual BOOL AlwaysTheCrow() override;
+	virtual float shedule_Scale() override;`],
+  ],
+  ['src/xrGame/Weapon.cpp']: [
+    ["void CWeapon::OnH_B_Independent(bool just_before_destroy)", `extern float ZoneMPeerDistanceSquared(const Fvector& point);
+
+BOOL CWeapon::AlwaysTheCrow()
+{
+    const float nearest = ZoneMPeerDistanceSquared(H_Parent() ? H_Parent()->Position() : Position());
+    return (nearest >= 0.f && nearest <= 10000.f) || inherited::AlwaysTheCrow();
+}
+
+float CWeapon::shedule_Scale()
+{
+    const float stock = inherited::shedule_Scale();
+    const float nearest = ZoneMPeerDistanceSquared(H_Parent() ? H_Parent()->Position() : Position());
+    if (nearest < 0.f) return stock;
+    const float peerScale = _sqrt(nearest) / 200.f;
+    return peerScale < stock ? peerScale : stock;
+}
+
+void CWeapon::OnH_B_Independent(bool just_before_destroy)`],
+  ],
+  ['src/xrGame/ai/stalker/ai_stalker.cpp']: [
+    ["return (character_physics_support()->interactive_motion());", `return character_physics_support()->interactive_motion() || inherited::AlwaysTheCrow();`],
+  ],
   ['src/xrGame/Level.cpp']: [
+    ['void CLevel::OnFrame()', `#include <mutex>
+namespace {
+bool ZoneMPeerScheduleEnabled()
+{
+    static const bool enabled = [] {
+        if (!IsZoneMWorkerMode())
+            return false;
+        wchar_t value[2] = {};
+        return GetEnvironmentVariableW(L"ZONEM_WORKER_PEER_SCHEDULE", value, 2) == 1 && value[0] == L'1';
+    }();
+    return enabled;
+}
+
+struct ZoneMScheduleFrame
+{
+    Fvector positions[8];
+    unsigned count = 0;
+    ULONGLONG published = 0;
+};
+std::mutex zoneMScheduleLock;
+ZoneMScheduleFrame zoneMSchedule;
+}
+
+// The host Lua callback is the sole writer. A zero slot publishes the entire batch.
+bool ZoneMSchedulePeer(int slot, float x, float y, float z)
+{
+    if (!ZoneMPeerScheduleEnabled())
+        return false;
+    static ZoneMScheduleFrame pending;
+    if (slot == 1)
+        pending.count = 0;
+    if (slot == 0)
+    {
+        if (x != static_cast<float>(pending.count))
+        {
+            pending.count = 0;
+            return false;
+        }
+        pending.published = GetTickCount64();
+        {
+            std::lock_guard<std::mutex> guard(zoneMScheduleLock);
+            zoneMSchedule = pending;
+        }
+        static bool announced = false;
+        if (!announced && pending.count)
+        {
+            Log("* ZoneM worker: peer schedule published");
+            announced = true;
+        }
+        pending.count = 0;
+        return true;
+    }
+    if (slot < 1 || slot > 8 || static_cast<unsigned>(slot) != pending.count + 1 ||
+        !(x >= -100000.f && x <= 100000.f && y >= -100000.f && y <= 100000.f && z >= -100000.f && z <= 100000.f))
+    {
+        pending.count = 0;
+        return false;
+    }
+    pending.positions[pending.count++].set(x,y,z);
+    return true;
+}
+
+float ZoneMPeerDistanceSquared(const Fvector& point)
+{
+    if (!ZoneMPeerScheduleEnabled())
+        return -1.f;
+    std::lock_guard<std::mutex> guard(zoneMScheduleLock);
+    if (!zoneMSchedule.count || GetTickCount64() - zoneMSchedule.published > 1600)
+        return -1.f;
+    float best = point.distance_to_sqr(zoneMSchedule.positions[0]);
+    for (unsigned i = 1; i < zoneMSchedule.count; ++i)
+    {
+        const float d = point.distance_to_sqr(zoneMSchedule.positions[i]);
+        if (d < best) best = d;
+    }
+    return best;
+}
+
+void CLevel::OnFrame()`],
     ['\tif (GameID() != eGameIDSingle)\n\t\tpsDeviceFlags.set(rsDisableObjectsAsCrows, true);', `	// Test the multiplayer active-object workload without changing ALife game type.
 	static const bool zoneMUpdateActiveObjects = [] {
 		if (!IsZoneMWorkerMode())
