@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -67,7 +67,7 @@ test('swaps launcher and installed scripts, retains original files, and preserve
   await put(stage, { ...verified, ...extra });
 
   const { backup, updated, preserved } = await swap(root, stage, Object.keys(verified));
-  assert.equal(path.dirname(backup), path.join(root, 'Backups'));
+  assert.equal(path.dirname(backup), await realpath(path.join(root, 'Backups')));
   assert.deepEqual(preserved, ['ZoneM-directory.json', 'update-source.json']);
   assert.deepEqual(updated, [
     'ZoneM.exe', 'node.exe', 'controller.mjs', 'tools/7z.exe', 'licenses/third party.txt',
