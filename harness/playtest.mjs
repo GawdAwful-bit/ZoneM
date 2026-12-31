@@ -23,7 +23,12 @@ import { parseArgs } from 'node:util';
 import { createHash } from 'node:crypto';
 
 const { values } = parseArgs({
-  options: { alpha: { type: 'string' }, bravo: { type: 'string' }, server: { type: 'string' } },
+  options: {
+    alpha: { type: 'string' },
+    bravo: { type: 'string' },
+    server: { type: 'string' },
+    internet: { type: 'boolean', default: false },
+  },
 });
 if (!values.alpha || !values.bravo || !values.server)
   throw Error('Provide --alpha, --bravo and --server package directories.');
@@ -55,7 +60,15 @@ for (const c of clients) {
   };
 }
 mkdirSync(root, { recursive: true });
-for (const path of ['server.mjs', 'server.cfg.example', 'src', 'modules', 'provision.mjs', 'certificate.mjs'])
+for (const path of [
+  'server.mjs',
+  'server.cfg.example',
+  'src',
+  'modules',
+  'master',
+  'provision.mjs',
+  'certificate.mjs',
+])
   cpSync(join(values.server, path), join(root, path), { recursive: true });
 copyFileSync(join(root, 'server.cfg.example'), join(root, 'server.cfg'));
 const { run } = await load(join(root, 'server.mjs'));
@@ -71,6 +84,18 @@ const { local } = provision(root, {
   port: String(port),
   bind: '127.0.0.1',
 });
+let master, descriptor;
+if (values.internet) {
+  const { startMaster } = await import('../master/master.mjs');
+  const { createCertificate } = await load(join(root, 'certificate.mjs'));
+  const host = '127.0.0.1';
+  const { cert, key } = createCertificate(host);
+  master = await startMaster({ host, publicHost: host, port: 0, cert, key });
+  descriptor = { type: 'zonem-directory', v: 1, host, port: master.port, caPem: cert };
+  writeFileSync(join(root, 'ZoneM-directory.json'), JSON.stringify(descriptor));
+  const cfg = join(root, 'server.cfg');
+  writeFileSync(cfg, readFileSync(cfg, 'utf8').replace('public=false', 'public=true'));
+}
 const control = new AbortController();
 const { signal } = control;
 const cancel = () => control.abort(Error('Test interrupted'));
@@ -116,22 +141,48 @@ async function stop() {
 try {
   host = await run(root);
   for (const c of clients) {
-    const invite = join(local, 'player-' + c.id + '.json');
-    const file =
-      createHash('sha256')
-        .update(JSON.stringify(['127.0.0.1', port, c.id]))
-        .digest('hex')
-        .slice(0, 24) + '.json';
-    if (existsSync(join(c.path, 'Servers', file))) throw Error('Unexpected existing test invite');
-    c.cli('import', invite);
-    c.file = file;
-    // query right here. A synchronous CLI list would block this in-process server.
-    const info = await c.controller.query(c.controller.profile(readFileSync(invite, 'utf8')));
-    if (!info.online) throw Error('Server offline');
+    let file;
+    if (values.internet) {
+      const { browser, player } = await load(join(c.path, 'payload/launcher/browser.mjs'));
+      c.catalogRoot = join(report, 'browser-' + c.id);
+      c.profileDir = join(c.catalogRoot, 'Profile');
+      const catalog = browser(c.catalogRoot, c.controller.query, c.profileDir);
+      catalog.configure(descriptor);
+      const person = player(c.catalogRoot, c.id, c.profileDir);
+      c.label = c.id;
+      c.id = person.id;
+      let listing;
+      for (let attempt = 0; attempt < 20 && !listing; attempt++) {
+        listing = (await catalog.list('internet')).servers.find((s) => s.joinable);
+        if (!listing) await sleep(100);
+      }
+      if (!listing) throw Error('Packaged server not discovered.');
+      file = listing.file;
+      c.catalog = catalog;
+      await check(
+        c.label + ' discovers server with persistent player ID',
+        () => player(c.catalogRoot, undefined, c.profileDir).id === c.id,
+      );
+    } else {
+      const invite = join(local, 'player-' + c.id + '.json');
+      file =
+        createHash('sha256')
+          .update(JSON.stringify(['127.0.0.1', port, c.id]))
+          .digest('hex')
+          .slice(0, 24) + '.json';
+      if (existsSync(join(c.path, 'Servers', file))) throw Error('Unexpected existing test invite');
+      c.cli('import', invite);
+      c.file = file;
+      // query right here. A synchronous CLI list would block this in-process server.
+      const info = await c.controller.query(c.controller.profile(readFileSync(invite, 'utf8')));
+      if (!info.online) throw Error('Server offline');
+    }
     mkdirSync(c.dir, { recursive: true });
     c.owned = true;
     c.task = c.controller
       .play(file, {
+        profileDir: c.profileDir,
+        catalogRoot: c.catalogRoot,
         signal,
         onStart({ bridge, child, dir }) {
           c.pid = child.pid;
@@ -222,6 +273,12 @@ try {
         () => a.actor.peers === 0 && a.render.objects.length === 0,
       );
   }
+  if (values.internet) {
+    await stop();
+    const { listServers } = await import('../master/directory.mjs');
+    const remaining = await listServers(descriptor);
+    await check('graceful game shutdown unlists the server', () => remaining.length === 0);
+  }
   result.ok = true;
 } catch (e) {
   result.error = e.message;
@@ -233,9 +290,10 @@ try {
   control.abort();
   await Promise.allSettled(clients.map((c) => c.task));
   await stop();
+  await master?.close();
   for (const c of clients) {
     if (c.file) c.cli('remove', c.file);
-    if (c.shot) copyFileSync(join(c.shots, c.shot), join(report, c.id + '.jpg'));
+    if (c.shot) copyFileSync(join(c.shots, c.shot), join(report, (c.label ?? c.id) + '.jpg'));
     if (c.owned) {
       for (const name of [
         'actor.txt',

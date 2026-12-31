@@ -1,13 +1,13 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$NodeLicense)
+param([Parameter(Mandatory)][string]$NodeLicense,[string]$DirectoryDescriptor)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$out = Join-Path $root 'artifacts/launcher'
+$out = Join-Path $root ('artifacts/launcher-build-'+[guid]::NewGuid())
 $ui = Join-Path $root '.local/launcher-ui'
 dotnet publish (Join-Path $PSScriptRoot 'ui/ZoneM.csproj') -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o $ui --nologo
 if ($LASTEXITCODE) { throw 'Launcher compilation failed' }
-node (Join-Path $PSScriptRoot 'package.mjs') $NodeLicense
+node (Join-Path $PSScriptRoot 'package.mjs') $NodeLicense $out
 if ($LASTEXITCODE) { throw 'Launcher payload build failed' }
 Copy-Item -LiteralPath (Join-Path $ui 'ZoneM.exe') -Destination $out
 $packages = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $HOME '.nuget/packages' }
@@ -22,4 +22,9 @@ foreach ($pack in $assets.project.frameworks['net8.0-windows7.0'].downloadDepend
 }
 # Allowlist the package to exclude any local Game, Servers, backups or test files.
 $include = 'ZoneM.exe','PLAYTEST.txt','node.exe','controller.mjs','installer.mjs','tools','payload','licenses'
+if ($DirectoryDescriptor) {
+    node (Join-Path $root 'master/bundle-endpoint.mjs') $DirectoryDescriptor $out
+    if ($LASTEXITCODE) { throw 'Invalid directory descriptor' }
+    $include += 'ZoneM-directory.json'
+}
 Compress-Archive -LiteralPath ($include | ForEach-Object { Join-Path $out $_ }) -DestinationPath (Join-Path $root 'artifacts/ZoneM-launcher-win-x64.zip') -Force

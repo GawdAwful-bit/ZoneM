@@ -11,3 +11,14 @@ log=logs/server.log
 # Both TLS paths must be set for non-loopback hosts.
 tlsCert=
 tlsKey=
+
+# Set up TLS before enabling profile logins. Public advertising also enables profiles.
+public=false
+allowProfiles=false
+# Uses the hosted ZoneM directory if this default override file is absent.
+directory=ZoneM-directory.json
+description=
+tags=
+region=
+# Optional private text file containing the server password for profile logins.
+passwordFile=

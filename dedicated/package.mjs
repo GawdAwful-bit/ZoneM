@@ -13,10 +13,9 @@ if (!license || !existsSync(license))
 mkdirSync(resolve(out, 'src'), { recursive: true });
 writeFileSync(
   resolve(out, 'server.mjs'),
-  readFileSync(resolve(root, 'dedicated/server.mjs'), 'utf8').replace(
-    "'../src/server.mjs'",
-    "'./src/server.mjs'",
-  ),
+  readFileSync(resolve(root, 'dedicated/server.mjs'), 'utf8')
+    .replaceAll("'../src/", "'./src/")
+    .replaceAll("'../master/", "'./master/"),
 );
 for (const file of [
   'start.bat',
@@ -30,8 +29,10 @@ for (const file of [
   cpSync(resolve(root, 'dedicated', file), resolve(out, file));
 if (!existsSync(resolve(out, 'server.cfg')))
   cpSync(resolve(root, 'dedicated/server.cfg.example'), resolve(out, 'server.cfg'));
-for (const file of ['server.mjs', 'world.mjs', 'replication.mjs', 'store.mjs'])
+for (const file of ['server.mjs', 'world.mjs', 'replication.mjs', 'store.mjs', 'identity.mjs'])
   cpSync(resolve(root, 'src', file), resolve(out, 'src', file));
+mkdirSync(resolve(out, 'master'), { recursive: true });
+cpSync(resolve(root, 'master/directory.mjs'), resolve(out, 'master/directory.mjs'));
 mkdirSync(resolve(out, 'modules'), { recursive: true });
 for (const name of ['index', 'housing', 'businesses', 'missions'])
   cpSync(resolve(root, 'modules', name + '.mjs'), resolve(out, 'modules', name + '.mjs'));

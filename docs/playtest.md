@@ -1,20 +1,26 @@
-# Private Cordon playtest · Windows x64
+# ZoneM 0.3 Cordon playtest · Windows x64
 
-This build tests two players joining the same headless server, seeing each other and moving around Rookie Village. Each game still simulates its own world. NPCs, damage, equipment, inventory, quests and saves are local. Avoid combat and stay in Cordon. Use one invite per player. Keep the server private.
+This build tests two players joining the same headless server, seeing each other and moving around Rookie Village. Each game simulates its own world. NPCs, damage, equipment, inventory, quests and saves are local. Avoid combat and stay in Cordon.
 
-## Joining a friend
+## Joining with a private invite
 
-1. Download **ZoneM-launcher-win-x64.zip** from the [playtest release](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.2.0-playtest.1). Extract the whole ZIP into a new writable folder. Allow 35 GiB free. These development builds are unsigned.
-2. Run **ZoneM.exe**. Select **Install**. If the automatic download fails, use [ModDB's official full Anomaly 1.5.3 archive](https://www.moddb.com/mods/stalker-anomaly/downloads/stalker-anomaly-153). Drag the unopened `.7z` onto the launcher. It verifies the archive and downloads Monolith MT separately. Extraction can take several minutes.
-3. Drag your personal `player-*.json` invite onto the launcher. Only use files received privately from the host. The invite contains a login token and the server certificate.
-4. Select the online profile and choose **Join server**. Wait through the loading screens. A fresh character starts in Rookie Village. Check the ZoneM line at the top for a nearby player or connection status.
+1. Download **ZoneM-launcher-win-x64.zip** and extract the whole ZIP into a writable folder. Most 0.2 builds need this manual upgrade. [ZoneM releases](https://github.com/GawdAwful-bit/ZoneM/releases)
+2. Run **ZoneM.exe**. Drag the full official Anomaly 1.5.3 `.7z` onto the launcher while it is still compressed. To import an existing Anomaly 1.5.3 installation, drag its `AnomalyLauncher.exe` or `bin/AnomalyDX11.exe` instead. Allow at least 25 GiB free. ZoneM verifies the source and downloads Monolith MT separately. [Installation details](launcher.md#installation)
+3. Drag your own `player-*.json` invite onto the launcher or use **Import file**. The launcher opens **Private**. Use one invite per player and keep it private. It contains a login token and the server certificate.
+4. Select your profile in **Private** and choose **Join server**. Wait through the loading screens. A fresh character starts in Rookie Village. Check the ZoneM line at the top for nearby players or connection status.
 5. Exit Anomaly before joining another session. The launcher stays open to run the connection. Every join starts a new character and uses separate playtest autosaves.
+
+## Joining through the browser
+
+For an advertised server, select it in **Internet**. Only custom directories need a separate descriptor. Use the **Player** field and **Save** to set your display name. Your player ID stays the same when you rename it. **Favorites** and **History** let you return to servers. If the host gives you an address, use **Direct Connect** and check the first-use certificate fingerprint with the host. [Browser and identity details](launcher.md#server-browser)
+
+After installation, **Update** becomes available when the launcher finds a newer signed full launcher ZIP from a GitHub prerelease. Select **Update** and confirm. The launcher verifies and stages the download, closes so the updater can replace `ZoneM.exe` and the bundled files, then reopens. [Update details](launcher.md#updates)
 
 ## Hosting
 
-Extract **ZoneM-server-win-x64.zip** to a different folder. Follow [private setup](dedicated.md) to create the accounts and TLS invites. Use only TCP 25370 if keeping the default port. The router must forward that port to the server PC. Windows Firewall must allow the server executable on that port. The optional `allow-port.bat` helper lets you review and approve a scoped rule or undo it.
+Extract **ZoneM-server-win-x64.zip** to a different folder. For a private test, create accounts and TLS invites using the private setup. If you use router forwarding, configure the game server’s TCP port, which defaults to 25370. The optional `allow-port.bat` helper lets you review and approve a scoped Windows Firewall rule or undo it. [Private server setup](dedicated.md)
 
-Start `start.bat` and leave the console open. On the same PC, use your own invite from the `invites/local/` subfolder. Give each friend only their corresponding file from `invites/`. Never share the server folder. Stop with Ctrl+C. Remove the forwarding and firewall rule when finished if you do not plan to keep hosting.
+Run `start.bat` and leave the console open. On the server PC, use your own invite from the `invites/local/` subfolder. Send each friend their own file from `invites/`. Keep the server folder private. Stop with Ctrl+C. Remove the forwarding and firewall rule when finished if you do not plan to keep hosting.
 
 ## First two-player check
 
@@ -26,12 +32,16 @@ Start `start.bat` and leave the console open. On the same PC, use your own invit
 
 ## Unattended developer check
 
-Use two disposable installations and a separate extracted server package. The command runs the launcher backend directly, creates isolated credentials on loopback, checks movement, removes the server mid-session, restarts it, checks recovery and closes both games.
+Use Node.js 24, two disposable 0.3 launcher installations with Anomaly already installed, and a separate extracted 0.3 server package. Run from the repository root. The default mode uses private TLS invites over loopback. The harness checks both clients’ movement and recovery after a server restart, then closes both games.
 
 ```powershell
-npm run playtest -- --alpha E:/Test/A --bravo E:/Test/B --server E:/Test/Server
+npm run playtest -- --alpha C:/Test/A --bravo C:/Test/B --server C:/Test/Server
 ```
 
-The v0.2.0 Windows package check passed all 29 steps on one PC. Two real DX11 clients joined with distinct TLS profiles, spawned facing each other, requested walk, run and idle cycles, and reconnected after the server restarted. The two server instances accepted 218 moves combined with zero rejections. Each client produced a screenshot and exited cleanly. The harness reads animation selections and transforms, so it cannot independently judge whether a movement looks natural.
+Add `--internet` to test the **Internet** discovery and player identity path. The harness starts a temporary HTTPS directory on loopback, advertises the game server, verifies that each client discovers it and retains its own player ID, and checks that the listing disappears after shutdown.
 
-Reports under `artifacts/playtest-*/` are private. The test creates a temporary server and credentials there. The interactive desktop, real internet path and human assessment of animation quality remain separate checks.
+```powershell
+npm run playtest -- --alpha C:/Test/A --bravo C:/Test/B --server C:/Test/Server --internet
+```
+
+Both modes run the launcher backend directly. Test the WPF controls, an actual remote connection and how animations look separately. Keep reports under `artifacts/playtest-*/` private because the harness stores temporary credentials there.

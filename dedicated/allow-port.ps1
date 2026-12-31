@@ -17,7 +17,7 @@ function Get-ConfiguredPort {
         throw 'server.cfg is missing. Run setup.bat first.'
     }
 
-    $allowed = @('name', 'host', 'port', 'maxPlayers', 'enabledModules', 'accounts', 'database', 'log', 'tlsCert', 'tlsKey')
+    $allowed = @('name', 'host', 'port', 'maxPlayers', 'enabledModules', 'accounts', 'database', 'log', 'tlsCert', 'tlsKey', 'public', 'allowProfiles', 'directory', 'description', 'tags', 'region', 'passwordFile')
     $settings = [System.Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
     $utf8 = [System.Text.UTF8Encoding]::new($false, $true)
     try {

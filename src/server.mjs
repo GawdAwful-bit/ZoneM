@@ -4,6 +4,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { indexWorld, validPosition, validYaw, move, PLAYTEST, cordonSpawn } from './world.mjs';
 import { openStore } from './store.mjs';
+import { verifyProfile, matchesPassword } from './identity.mjs';
 import { snapshot } from './replication.mjs';
 
 const validId = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(id);
@@ -20,6 +21,9 @@ export async function startServer({
   dbPath = ':memory:',
   transport,
   playtest = false,
+  profiles = false,
+  password = '',
+  metadata = {},
 } = {}) {
   if (typeof name !== 'string' || !name.trim() || name.length > 80 || /[\x00-\x1f]/.test(name))
     throw Error('Invalid server name');
@@ -34,6 +38,17 @@ export async function startServer({
   )
     throw Error('Invalid accounts');
   if (!transport && !['127.0.0.1', '::1'].includes(host)) throw Error('Non-loopback hosting requires TLS');
+  if (profiles && !transport) throw Error('Profile login requires TLS');
+  const details = profiles
+    ? {
+        profiles: true,
+        password: !!password,
+        description: metadata.description ?? '',
+        region: metadata.region ?? '',
+        tags: metadata.tags ?? '',
+        mods: metadata.mods ?? '',
+      }
+    : {};
   const store = openStore(dbPath, enabled);
   const players = new Map(),
     connections = new Set();
@@ -80,14 +95,28 @@ export async function startServer({
         if (m.type === 'status' && m.v === 1) {
           ended = true;
           socket.end(
-            encode({ type: 'status', v: 1, name, online: players.size, maxPlayers, enabled, ...content }),
+            encode({
+              type: 'status',
+              v: 1,
+              name,
+              online: players.size,
+              maxPlayers,
+              enabled,
+              ...content,
+              ...details,
+            }),
           );
           socket.setTimeout(1000, () => socket.destroy());
           return;
         }
         if (!['join', 'check'].includes(m.type) || m.v !== 1) return reject('PROTOCOL', true);
         if (playtest && m.build !== PLAYTEST) return reject('INCOMPATIBLE', true);
-        if (
+        const usingProfile = m.publicKey !== undefined;
+        if (usingProfile) {
+          if (!profiles || !validId(m.id) || Object.hasOwn(accounts, m.id) || !verifyProfile(socket, m))
+            return reject('AUTH', true);
+          if (!matchesPassword(password, m.password)) return reject('PASSWORD', true);
+        } else if (
           !validId(m.id) ||
           !Object.hasOwn(accounts, m.id) ||
           !validToken(m.token) ||
@@ -129,6 +158,7 @@ export async function startServer({
           credit: 2,
           delta: m.delta === true,
         };
+        if (usingProfile) player.pose.name = m.name;
         players.set(id, player);
         metrics.peakPlayers = Math.max(metrics.peakPlayers, players.size);
         send({ type: 'welcome', v: 1, id, hz: 20, enabled, delta: player.delta, ...content, spawn });
@@ -155,12 +185,14 @@ export async function startServer({
     socket.on('close', () => {
       clearInterval(watchdog);
       if (player) {
-        if (playtest && player.run)
+        if (playtest && player.run) {
+          if (resumes.size >= maxPlayers * 2) resumes.delete(resumes.keys().next().value);
           resumes.set(player.pose.id, {
             run: player.run,
             pose: player.pose,
             until: performance.now() + 120000,
           });
+        }
         players.delete(player.pose.id);
       }
     });

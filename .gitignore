@@ -28,6 +28,13 @@ dedicated/server.cfg
 dedicated/invites/
 dedicated/data/
 dedicated/logs/
+dedicated/password.txt
+master/master-data/
+.wrangler/
+ZoneM-directory.json
+ZoneM-local.json
+launcher/Profile/
+launcher/Browser/
 dedicated/playtest-*/
 dedicated/.playtest-setup.lock
 dedicated/.playtest-*/

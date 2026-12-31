@@ -1,17 +1,21 @@
-ZoneM 0.2 private Cordon playtest for Windows x64
+ZoneM 0.3 server browser for Windows x64
 
-1. Extract the whole ZIP to a new writable folder with 35 GiB free.
-2. Start ZoneM.exe. Use Install. If ModDB blocks the request, click Open official
-   ModDB download. Drop the complete Anomaly 1.5.3 .7z onto ZoneM. Leave it
-   compressed. Installation may take several minutes. Monolith downloads separately.
-3. Drop your private player JSON from the host onto ZoneM. Never post it publicly.
-4. Select the online server and choose Join server. You start a fresh character
-   in Rookie Village. This is a movement and connection test. Stay in Cordon.
-   Nearby players appear as stalkers. NPCs, combat and items are still local.
-5. Exit Anomaly before starting another session.
+1. Extract the whole ZIP to a new writable folder with 25 GiB free.
+2. Run ZoneM.exe. If Anomaly is missing, drop one of these onto the launcher.
+   - The full official Anomaly 1.5.3 .7z archive, still compressed
+   - AnomalyLauncher.exe or bin/AnomalyDX11.exe from an existing 1.5.3 install
+   Existing installations are copied into an isolated Game folder. Keep the
+   launcher outside the source folder. Monolith downloads separately.
+3. Save your display name. Your identity stays in %LOCALAPPDATA%\ZoneM.
+   Keep player.key private. Back it up before moving to another PC.
+4. Choose Internet for advertised games, or drop a private invite and use
+   Private. The directory can be empty while private servers are running.
+   Server passwords should be unique and used only for that game server.
+5. Select Join server. The playtest starts fresh in Rookie Village. AI, combat,
+   items and quests remain local. Exit Anomaly before starting another session.
 
-Help and test checklist
-https://github.com/GawdAwful-bit/ZoneM/blob/main/docs/playtest.md
+Refresh checks for signed ZoneM playtests on GitHub. Choose Update to install.
+Keep private invitations to yourself. They contain credentials and a game address.
 
 Anomaly and Monolith are obtained separately from their publishers.
 This package includes unmodified 7-Zip command line components under the GNU

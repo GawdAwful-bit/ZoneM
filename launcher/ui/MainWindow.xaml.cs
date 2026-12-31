@@ -1,281 +1,660 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 
 namespace ZoneM;
+
 public record Server(string file, string name, string address, string player, string players,
-    string latency, bool online, string? map, string? reason, bool joinable)
+    string latency, bool online, string? map, string? reason, bool joinable, bool favorite,
+    string? description, string? tags, string? region, string? mods, bool password,
+    string? fingerprint, bool? trusted)
 {
+    public string FavoriteMark => favorite ? "★" : "";
     public string DisplayMap => string.IsNullOrWhiteSpace(map) ? "—" : map;
+    public string Subtitle => string.Join(" · ", new[] { region, string.IsNullOrWhiteSpace(player) ? address : player }
+        .Where(value => !string.IsNullOrWhiteSpace(value)));
     public string DisplayReason => !string.IsNullOrWhiteSpace(reason) ? reason
-        : joinable ? ""
-        : online ? "This profile can’t join right now." : "Server is offline or unreachable.";
+        : joinable ? "" : online ? "Unavailable to join." : "Offline or unreachable.";
+    public string Metadata => string.Join("\n", new[] {
+        string.IsNullOrWhiteSpace(player) ? null : $"Profile  {player}",
+        string.IsNullOrWhiteSpace(region) ? null : $"Region  {region}",
+        string.IsNullOrWhiteSpace(tags) ? null : $"Tags  {tags}",
+        string.IsNullOrWhiteSpace(mods) ? null : $"Mods  {mods}",
+        password ? "Password required" : null
+    }.Where(value => value is not null));
 }
 
-public partial class MainWindow : Window {
+public partial class MainWindow : Window
+{
     static readonly string Root = AppContext.BaseDirectory;
+    const string OfficialDownload = "https://www.moddb.com/mods/stalker-anomaly/downloads/stalker-anomaly-153";
+    static readonly UTF8Encoding Utf8 = new(false);
+    static readonly Regex NamePattern = new(@"\A[A-Za-z0-9_-]{2,24}\z");
+    static readonly Regex AddressPattern = new(@"\A(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9.-]+):([0-9]{1,5})\z");
+    static readonly Regex InviteSecret = new("[a-fA-F0-9]{64}");
+
     readonly string? preview;
-    bool busy, installed, manualFallback, currentList;
+    Server[] entries = [];
+    string tab = "internet";
+    string savedName = "";
     string update = "";
+    bool busy;
+    bool installed;
+    bool currentList;
+    bool loaded;
+
+    sealed record Identity(string id, string name);
+    sealed record BrowserList(Server[] servers, Identity identity, string? message);
+    sealed class CommandFailed(string message) : Exception(message);
 
     [STAThread]
-    public static void Main(string[] args) {
-        var preview = args.Length == 2 && args[0] == "--preview" ? args[1] : null;
+    public static void Main(string[] args)
+    {
+        var previewPath = args is ["--preview", var output] ? output : null;
         var folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Root)).ToUpperInvariant();
         var folderId = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(folder)));
         using var instance = new Mutex(true, @"Local\ZoneM-" + folderId, out var firstInstance);
-        if (!firstInstance) {
-            if (preview is null)
+        if (!firstInstance)
+        {
+            if (previewPath is null)
                 MessageBox.Show("A ZoneM window is already open for this launcher folder.", "ZoneM",
                     MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        try {
-            var app = new Application();
-            app.Run(new MainWindow(preview));
-        } finally {
-            instance.ReleaseMutex();
-        }
+        try { new Application().Run(new MainWindow(previewPath)); }
+        finally { instance.ReleaseMutex(); }
     }
 
-    MainWindow(string? preview) {
+    MainWindow(string? previewPath)
+    {
+        preview = previewPath;
         InitializeComponent();
-        this.preview = preview;
-        if (preview is not null) { ShowActivated = false; IsHitTestVisible = false; Focusable = false; }
-        Loaded += async (_,_) => {
-            if (preview is null || (File.Exists(Path.Combine(Root, "node.exe")) &&
-                File.Exists(Path.Combine(Root, "controller.mjs")) && Directory.Exists(Path.Combine(Root, "Servers"))))
-                await Guard(() => Refresh());
-            else {
-                Detect();
-                SetStatus("Private servers require a player invite from the host.");
+        if (preview is not null)
+        {
+            ShowActivated = false;
+            IsHitTestVisible = false;
+            Focusable = false;
+            PreviewKeyDown += (_, e) => e.Handled = true;
+        }
+
+        Loaded += async (_, _) =>
+        {
+            loaded = true;
+            DetectGame();
+            ApplyFilter();
+            Controls();
+            if (preview is null)
+            {
+                await Guard(() => Task.WhenAll(Refresh(), CheckUpdate()));
+                return;
             }
-            if (preview is not null) {
-                await Task.Delay(250);
-                var surface = (Visual)Content;
-                var bitmap = new RenderTargetBitmap((int)((FrameworkElement)Content).ActualWidth, (int)((FrameworkElement)Content).ActualHeight,96,96,PixelFormats.Pbgra32);
-                bitmap.Render(surface);
-                var png = new PngBitmapEncoder();
-                png.Frames.Add(BitmapFrame.Create(bitmap));
-                using (var output = File.Create(preview)) png.Save(output);
-                Close();
-            }
+
+            if (HasScript("controller.mjs"))
+                await Refresh();
+
+            await Task.Delay(250);
+            var surface = (FrameworkElement)Content;
+            var bitmap = new RenderTargetBitmap((int)Math.Ceiling(surface.ActualWidth),
+                (int)Math.Ceiling(surface.ActualHeight), 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(surface);
+            var png = new PngBitmapEncoder();
+            png.Frames.Add(BitmapFrame.Create(bitmap));
+            using (var output = File.Create(preview))
+                png.Save(output);
+            Close();
         };
-        Closing += (_,e) => { if (busy && preview is null) { e.Cancel = true; SetStatus("Wait for this operation or close the running game first."); } };
+
+        Closing += (_, e) =>
+        {
+            if (!busy) return;
+            e.Cancel = true;
+            SetStatus("Wait for the current operation to finish or close the game first.");
+        };
     }
 
-    void Controls() {
+    void Controls()
+    {
+        if (!loaded) return;
         var ready = !busy;
-        JoinButton.IsEnabled = ready && installed && currentList && Servers.SelectedItem is Server { joinable: true };
-        RemoveButton.IsEnabled = ready && Servers.SelectedItem is Server;
+        var selection = Servers.SelectedItem as Server;
+        Tabs.IsEnabled = Search.IsEnabled = JoinableOnly.IsEnabled = ready;
         RefreshButton.IsEnabled = ImportButton.IsEnabled = Manual.IsEnabled = ready;
-        Servers.IsEnabled = true;
-        ActionButton.Content = installed ? "Update" : manualFallback ? "Retry install" : "Install";
-        ActionButton.IsEnabled = ready && (!installed || update.Length > 0);
+        PlayerName.IsEnabled = DirectAddress.IsEnabled = ready;
+        SaveName.IsEnabled = ready && PlayerName.Text != savedName;
+        DirectButton.IsEnabled = ready && !string.IsNullOrWhiteSpace(DirectAddress.Text);
+        JoinButton.IsEnabled = ready && currentList && installed && selection is { joinable: true };
+        FavoriteButton.IsEnabled = ready && currentList && selection is not null;
+        FavoriteButton.Content = selection?.favorite == true ? "Remove from favorites" : "Add to favorites";
+        RemoveButton.Visibility = tab == "private" ? Visibility.Visible : Visibility.Collapsed;
+        RemoveButton.IsEnabled = ready && selection is not null;
+        UpdateButton.Visibility = installed ? Visibility.Visible : Visibility.Collapsed;
+        UpdateButton.IsEnabled = ready && update.Length > 0;
+        Details.DataContext = selection;
+        Details.Visibility = ServerActions.Visibility = selection is null ? Visibility.Collapsed : Visibility.Visible;
+        NoSelection.Visibility = selection is null ? Visibility.Visible : Visibility.Collapsed;
     }
-    void Detect() {
-        installed = new[]{"bin/AnomalyDX11.exe","fsgame.ltx","db/mods/00_modded_exes_gamedata.db0","gamedata/scripts/zonem.script","gamedata/scripts/zonem_render.script"}
-            .All(file => File.Exists(Path.Combine(Root,"Game",file)));
-        var versionFile = Path.Combine(Root, "payload", "version.txt");
-        var version = "";
-        try {
-            if (File.Exists(versionFile)) version = File.ReadAllText(versionFile).Trim();
-        } catch (IOException) { }
+
+    void DetectGame()
+    {
+        installed = new[] { "bin/AnomalyDX11.exe", "fsgame.ltx", "db/mods/00_modded_exes_gamedata.db0",
+            "gamedata/scripts/zonem.script", "gamedata/scripts/zonem_render.script" }
+            .All(file => File.Exists(Path.Combine(Root, "Game", file)));
+
+        var versionPath = Path.Combine(Root, "payload", "version.txt");
+        var version = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.3.0";
+        try
+        {
+            if (File.Exists(versionPath))
+                version = File.ReadAllText(versionPath).Trim();
+        }
+        catch (IOException) { }
         catch (UnauthorizedAccessException) { }
-        VersionText.Text = version.Length == 0 ? "DEVELOPMENT" : "PRIVATE PLAYTEST   /   " + version;
+
+        VersionText.Text = version;
         Manual.Visibility = installed ? Visibility.Collapsed : Visibility.Visible;
-        GameTitle.Text = installed ? "Anomaly 1.5.3   /   Monolith MT" : "Install Anomaly and ZoneM";
-        GameHint.Text = installed
-            ? preview is null ? "Checking GitHub for updates…" : "Installed."
-            : manualFallback
-                ? "Automatic download failed. Open ModDB below, then drop the full Anomaly 1.5.3 .7z archive here."
-                : "Install automatically or drop the official Anomaly 1.5.3 full .7z archive here. Allow 35 GiB of free space.";
+        GameHint.Text = installed ? "Anomaly 1.5.3 is ready." :
+            "Drop the full official Anomaly 1.5.3 .7z archive, or drop AnomalyDX11.exe or AnomalyLauncher.exe to copy an existing installation.";
         Controls();
     }
 
-    void SetStatus(string message) {
-        var line = message.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim() ?? "";
-        // ZoneM invite credentials are 64 hexadecimal characters.
-        line = Regex.Replace(line, "[a-fA-F0-9]{64}", "[redacted]");
-        Status.Text = line.Length <= 164 ? line : line[..161] + "…";
-        Status.ToolTip = line.Length > 0 ? line : null;
-    }
-
-    sealed class CommandFailed(string message) : Exception(message);
-
-    async Task<string> Run(bool progress, params string[] args) {
-        var node = Path.Combine(Root, "node.exe");
-        if (!File.Exists(node) || !File.Exists(Path.Combine(Root, args[0])))
-            throw new IOException("Launcher files are missing. Extract the complete ZoneM launcher package.");
-
-        var start = new ProcessStartInfo(node) {
-            WorkingDirectory=Root, UseShellExecute=false, CreateNoWindow=true,
-            RedirectStandardOutput=true, RedirectStandardError=true, StandardOutputEncoding=Encoding.UTF8, StandardErrorEncoding=Encoding.UTF8
-        };
-        foreach (var arg in args) start.ArgumentList.Add(arg);
-        using var child=Process.Start(start) ?? throw new Exception("Could not start the launcher service.");
-        var errors = args is ["controller.mjs", "play", ..]
-            ? ReadPlayErrors(child.StandardError)
-            : child.StandardError.ReadToEndAsync();
-        var output=new StringBuilder();
-        while(await child.StandardOutput.ReadLineAsync() is string line) {
-            if (progress && !string.IsNullOrWhiteSpace(line)) SetStatus(line);
-            if (!progress) output.AppendLine(line);
+    async Task CheckUpdate()
+    {
+        update = "";
+        if (!installed) return;
+        GameHint.Text = "Checking for ZoneM updates…";
+        try
+        {
+            update = await Run("controller.mjs", ["check"]);
+            GameHint.Text = update.Length == 0 ? "Anomaly 1.5.3 is ready. No newer ZoneM build is available."
+                : $"ZoneM {update} is available.";
         }
-        await child.WaitForExitAsync();
-        var error=(await errors).Trim();
-        if (child.ExitCode != 0) throw new CommandFailed(error.Length == 0 ? "Operation failed. Try again." : error);
-        return output.ToString().Trim();
-    }
-    async Task<string> ReadPlayErrors(StreamReader reader) {
-        var lastError = "";
-        while (await reader.ReadLineAsync() is string line) {
-            if (string.IsNullOrWhiteSpace(line)) continue;
-            lastError = line;
-            SetStatus(line);
+        catch
+        {
+            GameHint.Text = "The ZoneM update service is unavailable. Select Refresh to try again.";
         }
-        return lastError;
+        Controls();
     }
-    async Task Guard(Func<Task> action) {
-        if (busy) return;
-        busy=true;
+
+    async Task Guard(Func<Task> action)
+    {
+        if (busy || preview is not null) return;
+        busy = true;
         Controls();
         try { await action(); }
-        catch(Exception e) {
-            SetStatus(e.Message);
-        } finally { busy=false; Controls(); }
+        catch (Exception e) { SetStatus(e.Message); }
+        finally
+        {
+            busy = false;
+            Controls();
+        }
     }
-    async Task Refresh(string? completed = null) {
-        update="";
-        currentList = false;
-        Detect();
-        var selected=(Servers.SelectedItem as Server)?.file;
-        SetStatus(completed ?? "Checking saved profiles…");
-        try {
-            var items = JsonSerializer.Deserialize<Server[]>(await Run(false,"controller.mjs","list")) ?? [];
-            Servers.ItemsSource = items;
-            Servers.SelectedItem = items.FirstOrDefault(s => s.file == selected)
-                ?? items.FirstOrDefault(s => s.joinable) ?? items.FirstOrDefault();
-            Empty.Visibility = items.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-            EmptyTitle.Text = "No saved profiles";
-            EmptyHint.Text = "Add a ZoneM player invite to see its server here.";
-            currentList = true;
-            SetStatus(completed ?? (items.Length == 0 ? "Private servers require a player invite from the host."
-                : $"{items.Length} saved profiles  /  {items.Count(s => s.joinable)} ready to join"));
-        } catch (Exception e) when (e is CommandFailed or JsonException or IOException or System.ComponentModel.Win32Exception) {
-            if (Servers.Items.Count == 0) {
-                Empty.Visibility = Visibility.Visible;
-                EmptyTitle.Text = "Couldn’t load saved profiles";
-                EmptyHint.Text = "Choose Refresh to try again.";
+
+    void SetStatus(string message)
+    {
+        var line = message.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim() ?? "";
+        line = InviteSecret.Replace(line, "[redacted]");
+        Status.Text = line;
+        Status.ToolTip = line.Length == 0 ? null : line;
+    }
+
+    static bool HasScript(string script) =>
+        File.Exists(Path.Combine(Root, "node.exe")) && File.Exists(Path.Combine(Root, script));
+
+    async Task<string> Run(string script, string[] arguments, bool progress = false, string? password = null)
+    {
+        if (!HasScript(script))
+            throw new IOException("Launcher files are missing. Extract the complete ZoneM launcher package.");
+
+        var start = new ProcessStartInfo(Path.Combine(Root, "node.exe"))
+        {
+            WorkingDirectory = Root,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            RedirectStandardInput = password is not null,
+            StandardOutputEncoding = Utf8,
+            StandardErrorEncoding = Utf8
+        };
+        if (password is not null)
+            start.StandardInputEncoding = Utf8;
+        start.ArgumentList.Add(script);
+        foreach (var argument in arguments)
+            start.ArgumentList.Add(argument);
+
+        using var child = Process.Start(start) ?? throw new IOException("Couldn’t start the launcher service.");
+        var output = progress ? StreamStatus(child.StandardOutput, password) : child.StandardOutput.ReadToEndAsync();
+        var errors = progress ? StreamStatus(child.StandardError, password) : child.StandardError.ReadToEndAsync();
+
+        var inputFailed = false;
+        if (password is not null)
+        {
+            try
+            {
+                using var input = child.StandardInput;
+                input.NewLine = "\n";
+                await input.WriteLineAsync(password);
             }
-            var problem = e is IOException ? e.Message : "Couldn’t refresh saved profiles. Choose Refresh to try again.";
-            SetStatus(completed is null ? problem : completed + " " + problem);
+            catch (IOException) { inputFailed = true; }
         }
-        if (installed) {
-            try {
-                update=await Run(false,"controller.mjs","check");
-                GameHint.Text=update.Length==0 ? "Installed. No newer compatible ZoneM release found." : "ZoneM "+update+" is available.";
-            } catch { GameHint.Text="Installed. GitHub could not be reached. Refresh to check again."; }
-        }
-    }
-    async Task Install(string? archive) {
-        if (installed) throw new Exception("Anomaly is already installed.");
-        SetStatus("Preparing installation…");
-        var args=new List<string>{"installer.mjs","--root",Root};
-        if(archive!=null) args.AddRange(["--archive",archive]);
-        try { await Run(true,args.ToArray()); }
-        catch (CommandFailed e) when (archive is null && e.Message.Contains("Automatic Anomaly download failed", StringComparison.OrdinalIgnoreCase)) {
-            manualFallback = true;
-            Detect();
-            SetStatus("Automatic download failed. Use the official ModDB link and archive controls below.");
-            return;
-        }
-        manualFallback = false;
-        await Refresh("Installation complete.");
-    }
-    async Task Import(string file) {
-        if (Path.GetExtension(file).Equals(".7z",StringComparison.OrdinalIgnoreCase)) { await Install(file); return; }
-        if (!Path.GetExtension(file).Equals(".json", StringComparison.OrdinalIgnoreCase)) {
-            SetStatus("Drop one ZoneM player invite (.json) from your host or the official Anomaly archive (.7z).");
-            return;
-        }
-        SetStatus("Adding player invite…");
-        try {
-            await Run(false, "controller.mjs", "import", file);
-        } catch (CommandFailed e) {
-            SetStatus(e.Message switch {
-                var message when message.Contains("Invite is too large", StringComparison.Ordinal) =>
-                    "This invite is too large. Ask your host for a fresh ZoneM player invite.",
-                var message when message.Contains("Remote servers must use TLS", StringComparison.Ordinal) =>
-                    "This invite needs a TLS-enabled server. Ask your host for an updated invite.",
-                var message when message.Contains("Invalid player invite JSON", StringComparison.Ordinal)
-                    || message.Contains("Select a ZoneM player invite", StringComparison.Ordinal) =>
-                    "This file isn’t a valid ZoneM player invite. Ask your host for the original .json file.",
-                _ => "Couldn’t add the invite. Check that the file is readable and the launcher folder is writable."
-            });
-            return;
-        }
-        await Refresh("Player invite saved.");
+
+        await child.WaitForExitAsync();
+        var result = await output;
+        var error = (await errors).Trim();
+        if (child.ExitCode != 0)
+            throw new CommandFailed(error.Length == 0 ? "Operation failed. Try again." : error);
+        if (inputFailed)
+            throw new CommandFailed("Couldn’t send the server password to the launcher service.");
+        return result.Trim();
     }
 
-    async void InstallOrUpdate(object s,RoutedEventArgs e) => await Guard(async ()=>{
-        if (!installed) await Install(null);
-        else if(update.Length>0) { await Run(true,"controller.mjs","update"); await Refresh("Update complete."); }
-    });
-    async void RefreshList(object s,RoutedEventArgs e) => await Guard(() => Refresh());
-    async void Connect(object s,RoutedEventArgs e) => await Guard(async ()=>{
-        if (!installed || !currentList || Servers.SelectedItem is not Server { joinable: true } server) return;
-        SetStatus($"Joining {server.name} as {server.player}…");
-        try {
-            await Run(true, "controller.mjs", "play", server.file);
-            await Refresh("Playtest session ended.");
-        } catch (CommandFailed failure) {
-            await Refresh(failure.Message);
+    async Task<string> StreamStatus(StreamReader stream, string? password)
+    {
+        var last = "";
+        while (await stream.ReadLineAsync() is string line)
+        {
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            last = password is null ? line : line.Replace(password, "[redacted]", StringComparison.Ordinal);
+            SetStatus(last);
         }
-    });
-    async void RemoveProfile(object sender, RoutedEventArgs e) {
-        if (busy || Servers.SelectedItem is not Server server) return;
-        var profile = string.IsNullOrWhiteSpace(server.player)
-            ? "this saved invite"
-            : $"the saved profile for {server.player} on {server.address}";
-        var result = MessageBox.Show(this,
-            $"Remove {profile}? You’ll need the player invite to add it again.",
-            "Remove profile", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
-        if (result != MessageBoxResult.Yes) return;
+        return last;
+    }
 
-        await Guard(async () => {
-            SetStatus("Removing saved profile…");
-            await Run(false, "controller.mjs", "remove", server.file);
-            Servers.ItemsSource = Servers.Items.OfType<Server>().Where(item => item.file != server.file).ToArray();
-            await Refresh("Profile removed.");
+    async Task Refresh(string? completed = null)
+    {
+        currentList = false;
+        SetStatus(completed ?? "Refreshing servers…");
+        try
+        {
+            var result = JsonSerializer.Deserialize<BrowserList>(await Run("controller.mjs", ["list", tab]))
+                ?? throw new JsonException();
+            if (result.identity?.name is { } name)
+                ApplyIdentity(name);
+
+            entries = result.servers ?? [];
+            currentList = true;
+            ApplyFilter();
+            SetStatus(completed ?? (string.IsNullOrWhiteSpace(result.message) ? "" : result.message));
+        }
+        catch (Exception e) when (e is IOException or CommandFailed or JsonException or System.ComponentModel.Win32Exception)
+        {
+            ApplyFilter();
+            var failure = e is JsonException ? "The launcher service returned an invalid server list." : e.Message;
+            SetStatus(completed is null ? failure : $"{completed} {failure}");
+        }
+    }
+
+    void ApplyFilter()
+    {
+        var selected = (Servers.SelectedItem as Server)?.file;
+        var words = Search.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        var joinableOnly = JoinableOnly.IsChecked == true;
+        var filtered = entries.Where(server =>
+        {
+            if (joinableOnly && !server.joinable) return false;
+            var text = string.Join(" ", server.name, server.address, server.player, server.map,
+                server.region, server.tags, server.description, server.mods);
+            return words.All(word => text.Contains(word, StringComparison.OrdinalIgnoreCase));
+        }).ToArray();
+        Servers.ItemsSource = filtered;
+        Servers.SelectedItem = filtered.FirstOrDefault(server => server.file == selected)
+            ?? filtered.FirstOrDefault(server => server.joinable) ?? filtered.FirstOrDefault();
+        Empty.Visibility = filtered.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        (EmptyTitle.Text, EmptyHint.Text) = entries.Length != 0
+            ? ("No matching servers", joinableOnly ? "Clear Joinable only or try another search." : "Try another search.")
+            : tab switch
+            {
+                "favorites" => ("No favorites yet", "Add a server to favorites from its details."),
+                "history" => ("No session history", "Servers you join will appear here."),
+                "private" => ("No private profiles", "Drop a player invite from your host or select Import file."),
+                _ => ("No Internet servers", "Refresh the list or enter a server address in Direct Connect.")
+            };
+        Controls();
+    }
+
+    async void ChangeTab(object sender, RoutedEventArgs e)
+    {
+        if (!loaded || sender is not RadioButton { Tag: string selected } || selected == tab) return;
+        await Guard(() => OpenTab(selected));
+    }
+
+    async Task OpenTab(string selected, string? completed = null, bool clearFilters = false)
+    {
+        if (selected != tab)
+        {
+            tab = selected;
+            entries = [];
+            currentList = false;
+            Tabs.Children.OfType<RadioButton>().First(button => Equals(button.Tag, selected)).IsChecked = true;
+        }
+        if (clearFilters)
+        {
+            Search.Clear();
+            JoinableOnly.IsChecked = false;
+        }
+        ApplyFilter();
+        if (entries.Length == 0)
+        {
+            EmptyTitle.Text = "Refreshing servers…";
+            EmptyHint.Text = "";
+        }
+        await Refresh(completed);
+    }
+
+    void SearchChanged(object sender, TextChangedEventArgs e)
+    {
+        if (loaded) ApplyFilter();
+    }
+
+    void JoinabilityChanged(object sender, RoutedEventArgs e)
+    {
+        if (loaded) ApplyFilter();
+    }
+
+    void Selection(object sender, SelectionChangedEventArgs e) => Controls();
+    void PlayerNameChanged(object sender, TextChangedEventArgs e) => Controls();
+    void DirectAddressChanged(object sender, TextChangedEventArgs e) => Controls();
+
+    async void RefreshList(object sender, RoutedEventArgs e) => await Guard(() => Task.WhenAll(Refresh(), CheckUpdate()));
+
+    async void SavePlayerName(object sender, RoutedEventArgs e) => await Guard(SaveIdentity);
+
+    async void PlayerNameKey(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter || !SaveName.IsEnabled) return;
+        e.Handled = true;
+        await Guard(SaveIdentity);
+    }
+
+    async Task SaveIdentity()
+    {
+        var name = PlayerName.Text;
+        if (!NamePattern.IsMatch(name))
+        {
+            SetStatus("Use 2–24 letters, numbers, underscores or hyphens for your player name.");
+            return;
+        }
+        await Run("controller.mjs", ["name", name]);
+        ApplyIdentity(name, replaceDraft: true);
+        await Refresh($"Player name saved as {name}.");
+    }
+
+    void ApplyIdentity(string name, bool replaceDraft = false)
+    {
+        var keepDraft = !replaceDraft && PlayerName.Text != savedName;
+        savedName = name;
+        if (!keepDraft)
+            PlayerName.Text = name;
+        PlayerName.ToolTip = savedName.Length == 0 ? "2–24 letters, numbers, underscores or hyphens"
+            : $"Current player name: {savedName}. Use 2–24 letters, numbers, underscores or hyphens.";
+        Controls();
+    }
+
+    async void ToggleFavorite(object sender, RoutedEventArgs e) => await Guard(async () =>
+    {
+        if (!currentList || Servers.SelectedItem is not Server server) return;
+        await Run("controller.mjs", ["favorite", server.file]);
+        entries = tab == "favorites" && server.favorite
+            ? entries.Where(item => item.file != server.file).ToArray()
+            : entries.Select(item => item.file == server.file ? item with { favorite = !item.favorite } : item).ToArray();
+        ApplyFilter();
+        await Refresh(server.favorite ? "Removed from favorites." : "Added to favorites.");
+    });
+
+    async void RemoveProfile(object sender, RoutedEventArgs e) => await Guard(async () =>
+    {
+        if (tab != "private" || Servers.SelectedItem is not Server server) return;
+        if (MessageBox.Show(this, $"Remove the saved invite for {server.name}? You’ll need it to add this profile again.",
+            "Remove invite", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+            return;
+        await Run("controller.mjs", ["remove", server.file]);
+        entries = entries.Where(item => item.file != server.file).ToArray();
+        ApplyFilter();
+        await Refresh("Private invite removed.");
+    });
+
+    async void DirectConnect(object sender, RoutedEventArgs e) => await Guard(ProbeAndJoin);
+
+    async void DirectAddressKey(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter || !DirectButton.IsEnabled) return;
+        e.Handled = true;
+        await Guard(ProbeAndJoin);
+    }
+
+    async Task ProbeAndJoin()
+    {
+        var address = DirectAddress.Text.Trim();
+        var match = AddressPattern.Match(address);
+        if (!match.Success || Uri.CheckHostName(match.Groups[1].Value.Trim('[', ']')) == UriHostNameType.Unknown
+            || !ushort.TryParse(match.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var port) || port == 0)
+        {
+            SetStatus("Enter a server address as host:port or [IPv6]:port.");
+            return;
+        }
+
+        SetStatus($"Contacting {address}…");
+        var server = JsonSerializer.Deserialize<Server>(await Run("controller.mjs", ["direct", address]))
+            ?? throw new CommandFailed("The server returned no information.");
+        if (string.IsNullOrWhiteSpace(server.file))
+            throw new CommandFailed("The launcher service returned an invalid server reference.");
+
+        if (server.trusted != true)
+        {
+            var fingerprint = server.fingerprint;
+            if (string.IsNullOrWhiteSpace(fingerprint) || fingerprint.Length > 256 || fingerprint.Any(c => c < ' ' || c > '~'))
+                throw new CommandFailed("The server did not provide a valid certificate fingerprint.");
+
+            var choice = MessageBox.Show(this,
+                $"Address: {address}\nServer: {server.name}\nFingerprint: {fingerprint}\n\nCompare the fingerprint with one from the host before trusting this server.",
+                "Trust server certificate?", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+            if (choice != MessageBoxResult.Yes)
+            {
+                SetStatus("Direct connection canceled.");
+                return;
+            }
+            await Run("controller.mjs", ["trust", server.file]);
+        }
+
+        if (!server.joinable)
+            SetStatus(server.DisplayReason);
+        else if (!installed)
+            SetStatus("Anomaly is required to join. Drop the official archive or an existing installation executable.");
+        else
+            await Play(server);
+    }
+
+    async void Connect(object sender, RoutedEventArgs e) => await Guard(async () =>
+    {
+        if (currentList && installed && Servers.SelectedItem is Server { joinable: true } server)
+            await Play(server);
+    });
+
+    async Task Play(Server server)
+    {
+        string? password = null;
+        if (server.password)
+        {
+            password = AskPassword(server.name);
+            if (password is null)
+            {
+                SetStatus("Join canceled.");
+                return;
+            }
+        }
+
+        SetStatus($"Joining {server.name}…");
+        try
+        {
+            await Run("controller.mjs", ["play", server.file], progress: true, password: password);
+            await Refresh("Session ended.");
+        }
+        catch (CommandFailed e)
+        {
+            await Refresh(e.Message);
+        }
+    }
+
+    string? AskPassword(string server)
+    {
+        var panel = new StackPanel { Margin = new Thickness(18) };
+        panel.Children.Add(new TextBlock
+        {
+            Text = server, TextWrapping = TextWrapping.Wrap, MaxHeight = 50,
+            Margin = new Thickness(0, 0, 0, 10), FontWeight = FontWeights.SemiBold
         });
+        var box = new PasswordBox
+        {
+            Padding = new Thickness(8), Background = Background, Foreground = Foreground,
+            BorderBrush = (Brush)FindResource("Line"), CaretBrush = (Brush)FindResource("Gold")
+        };
+        System.Windows.Automation.AutomationProperties.SetName(box, "Server password");
+        panel.Children.Add(box);
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 13, 0, 0)
+        };
+        panel.Children.Add(buttons);
+        var cancel = new Button
+        {
+            Content = "Cancel", IsCancel = true, Margin = new Thickness(0, 0, 8, 0),
+            Style = (Style)FindResource(typeof(Button))
+        };
+        var confirm = new Button { Content = "Join", IsDefault = true, IsEnabled = false, Style = (Style)FindResource("Primary") };
+        buttons.Children.Add(cancel);
+        buttons.Children.Add(confirm);
+
+        var dialog = new Window
+        {
+            Owner = this, Title = "Server password", Content = panel, Width = 390,
+            SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, WindowStyle = WindowStyle.ToolWindow,
+            Background = (Brush)FindResource("Panel"), Foreground = Foreground, FontFamily = FontFamily, FontSize = FontSize
+        };
+        box.PasswordChanged += (_, _) =>
+        {
+            using var secret = box.SecurePassword;
+            confirm.IsEnabled = secret.Length > 0;
+        };
+        string? password = null;
+        confirm.Click += (_, _) =>
+        {
+            var value = box.Password;
+            if (value.IndexOfAny(['\r', '\n']) >= 0)
+            {
+                box.Clear();
+                box.Focus();
+                return;
+            }
+            password = value;
+            dialog.DialogResult = true;
+        };
+        dialog.Loaded += (_, _) => box.Focus();
+        var accepted = dialog.ShowDialog() == true;
+        box.Clear();
+        return accepted ? password : null;
     }
-    void Selection(object s,RoutedEventArgs e) { if(IsLoaded) Controls(); }
-    async void OfficialPage(object s,RoutedEventArgs e) => await Guard(() => {
-        using var browser = Process.Start(new ProcessStartInfo("https://www.moddb.com/mods/stalker-anomaly/downloads/stalker-anomaly-153") { UseShellExecute = true });
-        return Task.CompletedTask;
-    });
-    async void ChooseInvite(object s,RoutedEventArgs e) => await Choose("Player invite|*.json");
-    async void ChooseArchive(object s,RoutedEventArgs e) => await Choose("Anomaly 1.5.3 full archive|*.7z");
-    async Task Choose(string filter) {
-        var dialog=new OpenFileDialog{Filter=filter};
-        if(dialog.ShowDialog(this)==true) await Guard(()=>Import(dialog.FileName));
+
+    async void UpdateGame(object sender, RoutedEventArgs e)
+    {
+        var restart = false;
+        await Guard(async () =>
+        {
+            if (!installed || update.Length == 0) return;
+            var choice = MessageBox.Show(this,
+                $"Download ZoneM {update}? The launcher will close and reopen when the update is ready.",
+                "Update ZoneM", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+            if (choice != MessageBoxResult.Yes) return;
+
+            SetStatus($"Downloading ZoneM {update}…");
+            await Run("controller.mjs", ["update"], progress: true);
+            update = "";
+            SetStatus("Update ready. Restarting ZoneM…");
+            restart = true;
+        });
+
+        if (restart)
+            _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Send, new Action(Close));
     }
-    void DragFiles(object s,DragEventArgs e) { e.Effects=!busy && preview is null && e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None; e.Handled=true; }
-    async void FileDropped(object s,DragEventArgs e) {
+
+    async void ChooseImport(object sender, RoutedEventArgs e)
+    {
+        if (busy || preview is not null) return;
+        var dialog = new OpenFileDialog { Filter = "JSON files (*.json)|*.json|All files (*.*)|*.*" };
+        if (dialog.ShowDialog(this) == true)
+            await Guard(() => Import(dialog.FileName));
+    }
+
+    async Task Import(string path)
+    {
+        if (!File.Exists(path))
+            throw new IOException("Choose a player invite or a server directory file.");
+        SetStatus("Importing file…");
+        var result = await Run("controller.mjs", ["import", path]);
+        if (result.StartsWith("Added ", StringComparison.Ordinal) || result == "Added")
+            await OpenTab("private", "Private invite added.", clearFilters: true);
+        else if (result == "Directory saved")
+            await OpenTab("internet", "Server directory saved.", clearFilters: true);
+        else
+            await Refresh("File imported.");
+    }
+
+    async Task HandleDrop(string path)
+    {
+        var filename = Path.GetFileName(path);
+        var extension = Path.GetExtension(filename);
+        var archive = extension.Equals(".7z", StringComparison.OrdinalIgnoreCase);
+        var existing = filename.Equals("AnomalyDX11.exe", StringComparison.OrdinalIgnoreCase)
+            || filename.Equals("AnomalyLauncher.exe", StringComparison.OrdinalIgnoreCase);
+        if (archive || existing)
+        {
+            if (installed)
+                throw new IOException("Anomaly is already installed in this launcher folder.");
+            SetStatus(existing ? "Copying the existing installation…" : "Preparing the Anomaly archive…");
+            await Run("installer.mjs", ["--root", Root, archive ? "--archive" : "--existing", path], progress: true);
+            DetectGame();
+            await Task.WhenAll(Refresh("Anomaly setup complete."), CheckUpdate());
+        }
+        else if (extension.Equals(".exe", StringComparison.OrdinalIgnoreCase))
+            SetStatus("Drop AnomalyDX11.exe or AnomalyLauncher.exe to copy an existing installation.");
+        else
+            await Import(path);
+    }
+
+    void DragFiles(object sender, DragEventArgs e)
+    {
+        e.Effects = !busy && preview is null && e.Data.GetDataPresent(DataFormats.FileDrop)
+            ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    async void FileDropped(object sender, DragEventArgs e)
+    {
+        if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
         e.Handled = true;
         if (busy || preview is not null) return;
-        if (e.Data.GetData(DataFormats.FileDrop) is not string[] { Length: 1 } files) {
-            SetStatus("Drop one file at a time. Use a player invite (.json) or the official Anomaly archive (.7z).");
+        if (e.Data.GetData(DataFormats.FileDrop) is not string[] { Length: 1 } files)
+        {
+            SetStatus("Drop one file at a time.");
             return;
         }
-        await Guard(() => Import(files[0]));
+        await Guard(() => HandleDrop(files[0]));
     }
+
+    async void OfficialPage(object sender, RoutedEventArgs e) => await Guard(() =>
+    {
+        using var browser = Process.Start(new ProcessStartInfo(OfficialDownload) { UseShellExecute = true });
+        return Task.CompletedTask;
+    });
 }

@@ -6,7 +6,6 @@ import {
   existsSync,
   unlinkSync,
   renameSync,
-  copyFileSync,
 } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { createHash, randomUUID, X509Certificate } from 'node:crypto';
@@ -21,10 +20,14 @@ const game = join(home, 'Game');
 const invites = join(home, 'Servers');
 const payload = join(home, 'payload');
 const executable = join(game, 'bin', 'AnomalyDX11.exe');
-const api = 'https://api.github.com/repos/GawdAwful-bit/ZoneM/releases/latest';
 const scripts = ['client/gamedata/scripts/zonem.script', 'client/gamedata/scripts/zonem_render.script'];
 export const payloadFiles = [
   'client/bridge.mjs',
+  'src/identity.mjs',
+  'master/directory.mjs',
+  'launcher/browser.mjs',
+  'launcher/updater.mjs',
+  'launcher/swap.mjs',
   'client/session.mjs',
   'src/replication.mjs',
   'src/world.mjs',
@@ -68,7 +71,20 @@ export function profile(text) {
   return { host, port, id, token, secure, ...(caPem ? { caPem } : {}) };
 }
 
-export async function query({ host, port, secure, caPem, id, token }, build, verify = false) {
+const loadBrowser = () =>
+  existsSync(join(payload, 'launcher/browser.mjs'))
+    ? import('./payload/launcher/browser.mjs')
+    : import('./browser.mjs');
+const loadIdentity = () =>
+  existsSync(join(payload, 'src/identity.mjs'))
+    ? import('./payload/src/identity.mjs')
+    : import('../src/identity.mjs');
+export async function query(
+  { host, port, secure, caPem, id, token, identity, password },
+  build,
+  verify = false,
+) {
+  const auth = verify && identity ? await loadIdentity() : null;
   const start = performance.now();
   const socket = secure
     ? tls.connect({ host, port, ca: caPem, servername: net.isIP(host) ? undefined : host })
@@ -77,9 +93,8 @@ export async function query({ host, port, secure, caPem, id, token }, build, ver
   try {
     await once(socket, secure ? 'secureConnect' : 'connect');
     socket.setEncoding('utf8');
-    socket.write(
-      JSON.stringify(verify ? { type: 'check', v: 1, id, token, build } : { type: 'status', v: 1 }) + '\n',
-    );
+    const frame = verify ? { type: 'check', v: 1, id, token, build } : { type: 'status', v: 1 };
+    socket.write(JSON.stringify(auth ? auth.authenticate(socket, frame, identity, password) : frame) + '\n');
     let line = '';
     for await (const chunk of socket) {
       line += chunk;
@@ -93,6 +108,7 @@ export async function query({ host, port, secure, caPem, id, token }, build, ver
             AUTH: 'Invite rejected. Ask the host for a new player invite.',
             ALREADY_ONLINE: 'This player is already connected. Use a different invite or wait 20 seconds.',
             FULL: 'Server full.',
+            PASSWORD: 'The server password is incorrect.',
           }[msg.code] ?? 'Client and server are incompatible.',
         );
       }
@@ -113,6 +129,16 @@ export async function query({ host, port, secure, caPem, id, token }, build, ver
             : '';
       return {
         ...(build ? { map: msg.map === 'Cordon' ? 'Cordon' : 'Unknown', reason, joinable: !reason } : {}),
+        ...(msg.profiles === true
+          ? {
+              profiles: true,
+              password: msg.password === true,
+              description: typeof msg.description === 'string' ? msg.description.slice(0, 160) : '',
+              region: typeof msg.region === 'string' ? msg.region.slice(0, 24) : '',
+              tags: typeof msg.tags === 'string' ? msg.tags.slice(0, 80) : '',
+              mods: typeof msg.mods === 'string' ? msg.mods.slice(0, 120) : '',
+            }
+          : {}),
         name: msg.name,
         players: msg.online + ' / ' + msg.maxPlayers,
         latency: Math.round(performance.now() - start) + ' ms',
@@ -159,7 +185,7 @@ async function browse() {
       }
       const item = { file, address: p.host + ':' + p.port, player: p.id };
       try {
-        return { ...item, ...(await query(p, PLAYTEST)) };
+        return { ...item, ...(await query(p, PLAYTEST)), password: false };
       } catch {
         return {
           ...item,
@@ -176,84 +202,10 @@ async function browse() {
   );
 }
 
-export function newer(tag, local) {
-  const parts = (s) => /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(s)?.slice(1).map(Number);
-  const a = parts(tag),
-    b = parts(local);
-  if (!a || !b) return false;
-  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i];
-  return false;
-}
-
-async function available() {
-  const res = await fetch(api, { signal: AbortSignal.timeout(7000) });
-  if (res.status === 404) return null;
-  if (!res.ok) throw Error('GitHub update check failed.');
-  const release = await res.json();
-  const version = readFileSync(join(payload, 'version.txt'), 'utf8').trim();
-  if (!newer(release.tag_name, version) || release.prerelease || release.draft) return null;
-  const asset = release.assets.find((a) => a.name === 'ZoneM-payload.json');
-  if (
-    !asset ||
-    !/^sha256:[a-f0-9]{64}$/.test(asset.digest) ||
-    asset.size > 4000000 ||
-    asset.browser_download_url !==
-      'https://github.com/GawdAwful-bit/ZoneM/releases/download/' + release.tag_name + '/ZoneM-payload.json'
-  )
-    return null;
-  return { asset, version: release.tag_name };
-}
-
-export function applyPayload(root, bundle, version) {
-  if (bundle.version !== version || bundle.schema !== 1) throw Error('Incompatible update format.');
-  const files = [];
-  for (const name of payloadFiles) {
-    const data = bundle.files?.[name];
-    if (typeof data !== 'string' || !data.length) throw Error('Update missing ' + name);
-    files.push([join(root, 'payload', name), data]);
-    if (scripts.includes(name)) files.push([join(root, 'Game', name.slice(7)), data]);
-  }
-  files.push([join(root, 'payload', 'version.txt'), version]);
-  const backup = join(root, 'Backups', randomUUID());
-  mkdirSync(backup, { recursive: true });
-  const changed = [];
-  try {
-    for (const [target, data] of files) {
-      const previous = join(backup, String(changed.length));
-      copyFileSync(target, previous);
-      const temp = target + '.' + randomUUID();
-      try {
-        writeFileSync(temp, data, { flag: 'wx' });
-        renameSync(temp, target);
-      } finally {
-        if (existsSync(temp)) unlinkSync(temp);
-      }
-      changed.push([previous, target]);
-    }
-  } catch (error) {
-    for (const [previous, target] of changed.reverse()) copyFileSync(previous, target);
-    throw error;
-  }
-}
-
-async function update() {
-  const release = await available();
-  if (!release) throw Error('No compatible update available.');
-  const { asset, version } = release;
-  const res = await fetch(asset.browser_download_url, { signal: AbortSignal.timeout(30000) });
-  if (!res.ok) throw Error('Update download failed.');
-  const bytes = Buffer.from(await res.arrayBuffer());
-  if (
-    bytes.length !== asset.size ||
-    'sha256:' + createHash('sha256').update(bytes).digest('hex') !== asset.digest
-  )
-    throw Error('Update integrity check failed.');
-  applyPayload(home, JSON.parse(bytes), version);
-  console.log('Installed ' + version);
-}
-
-// The playtest has its own engine settings and save directory. Never overwrite
-// the default fsgame file or a single-player autosave.
+const updater = () =>
+  existsSync(join(payload, 'launcher/updater.mjs'))
+    ? import('./payload/launcher/updater.mjs')
+    : import('./updater.mjs');
 export function prepareGame(root) {
   const app = join(root, 'appdata');
   mkdirSync(join(app, 'zonem_saves'), { recursive: true });
@@ -322,12 +274,26 @@ export function prepareGame(root) {
   };
 }
 
-export async function play(file, { onStart, onEvent, signal } = {}) {
+export async function play(
+  file,
+  { onStart, onEvent, signal, password, getPassword, profileDir, catalogRoot } = {},
+) {
   const { PLAYTEST } = await import('./payload/src/world.mjs');
   const { startBridge } = await import('./payload/client/bridge.mjs');
-  const config = { ...readInvite(file), build: PLAYTEST, run: randomUUID() };
+  const personal = (await loadBrowser()).browser(catalogRoot ?? home, query, profileDir);
+  const catalog = file.startsWith('net-') ? personal : null;
+  const config = {
+    ...(catalog ? catalog.config(file) : readInvite(file)),
+    build: PLAYTEST,
+    run: randomUUID(),
+  };
   const status = await query(config, PLAYTEST);
   if (!status.joinable) throw Error(status.reason);
+  if (catalog && !status.profiles) throw Error('This server requires a private invite.');
+  if (catalog && status.password) {
+    config.password = password ?? (await getPassword?.());
+    if (!config.password) throw Error('A server password is required.');
+  }
   await query(config, PLAYTEST, true);
   for (const script of scripts) {
     if (!readFileSync(join(payload, script)).equals(readFileSync(join(game, script.slice(7)))))
@@ -349,7 +315,14 @@ export async function play(file, { onStart, onEvent, signal } = {}) {
   try {
     bridge = startBridge(dir, config, {
       onEvent(msg) {
-        if (msg.type === 'welcome') console.log('Connected as ' + msg.id + ' in Cordon.');
+        if (msg.type === 'welcome') {
+          console.log('Connected as ' + (config.identity?.name ?? msg.id) + ' in Cordon.');
+          try {
+            personal.record(file);
+          } catch {
+            console.log('Unable to save server history.');
+          }
+        }
         if (msg.type === 'outside') console.log('This test is limited to Cordon. Return there to reconnect.');
         if (msg.type === 'retry')
           console.log('Connection lost. Reconnecting in ' + Math.ceil(msg.delay / 1000) + ' s…');
@@ -383,7 +356,17 @@ if (import.meta.main) {
   const [cmd, arg] = process.argv.slice(2);
   try {
     if (cmd === 'import') {
-      const invite = profile(readFileSync(resolve(arg), 'utf8'));
+      const text = readFileSync(resolve(arg), 'utf8');
+      let descriptor;
+      try {
+        descriptor = JSON.parse(text.replace(/^\uFEFF/, ''));
+      } catch {}
+      if (descriptor?.type === 'zonem-directory') {
+        (await loadBrowser()).browser(home, query).configure(descriptor);
+        console.log('Directory saved');
+        process.exit(0);
+      }
+      const invite = profile(text);
       mkdirSync(invites, { recursive: true });
       const key = createHash('sha256')
         .update(JSON.stringify([invite.host, invite.port, invite.id]))
@@ -394,10 +377,33 @@ if (import.meta.main) {
     } else if (cmd === 'remove') {
       if (!listInvites().includes(arg)) throw Error('Unknown invite');
       unlinkSync(join(invites, arg));
-    } else if (cmd === 'list') console.log(JSON.stringify(await browse()));
-    else if (cmd === 'check') console.log((await available())?.version ?? '');
-    else if (cmd === 'update') await update();
-    else if (cmd === 'play') await play(arg);
+      (await loadBrowser()).browser(home, query).forget(arg);
+    } else if (cmd === 'name') {
+      if (!arg) throw Error('Enter a player name.');
+      const { name, id } = (await loadBrowser()).player(home, arg);
+      console.log(JSON.stringify({ name, id }));
+    } else if (['list', 'direct', 'trust', 'favorite'].includes(cmd)) {
+      const catalog = (await loadBrowser()).browser(home, query);
+      if (cmd === 'list') console.log(JSON.stringify(arg ? await catalog.list(arg, browse) : await browse()));
+      else if (cmd === 'direct') console.log(JSON.stringify(await catalog.direct(arg)));
+      else if (cmd === 'trust') catalog.trust(arg);
+      else catalog.favorite(arg);
+    } else if (cmd === 'check') console.log((await (await updater()).available(home))?.version ?? '');
+    else if (cmd === 'update') await (await updater()).stageUpdate(home);
+    else if (cmd === 'play')
+      await play(arg, {
+        getPassword: async () => {
+          const { createInterface } = await import('node:readline');
+          const lines = createInterface({ input: process.stdin, terminal: false });
+          const timer = setTimeout(() => lines.close(), 3000);
+          try {
+            for await (const line of lines) return line;
+          } finally {
+            clearTimeout(timer);
+            lines.close();
+          }
+        },
+      });
     else throw Error('Unknown launcher action');
   } catch (error) {
     console.error(error.message);

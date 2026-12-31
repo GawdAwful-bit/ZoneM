@@ -4,13 +4,33 @@ The server accepts newline-delimited JSON over TCP, with TLS required outside lo
 
 ## Server browser
 
-Send `{"type":"status","v":1}` as the first line on a separate connection. The server replies once with `type`, `v`, display `name`, `online`, `maxPlayers` and `enabled` module names, then closes. This operation does not join a session or send an invite token. Use a public display name and keep private data out of it.
+Send `{"type":"status","v":1}` as the first line on a separate connection. The server replies once with `type`, `v`, display `name`, `online`, `maxPlayers` and `enabled` module names, then closes. This query uses no credentials and does not join a session. The dedicated server adds `build` and `map`. With profile logins enabled it also returns `profiles: true`, the boolean `password` flag, and the display strings `description`, `region`, `tags` and `mods`.
+
+Public discovery uses the directory's HTTPS `GET /v1/servers`. Opted-in game servers advertise their TCP endpoint, TLS certificate, compatibility, population and display fields. The directory reports the password requirement as a boolean. An unlisted server can still answer a direct `status` query. Game authentication takes place on a separate connection to the game server. [Directory protocol](master.md)
 
 ## Dedicated Cordon playtest
 
-The portable server advertises `build` and `map` in status. The launcher sends a separate authenticated `check` using the join credentials and matching build. A `ready` reply allows startup without holding a slot. The real join checks capacity and credentials again, requires `l01_escape`, and includes a per-launch random `run` value. The server assigns one of two tested floor positions in its `welcome.spawn` field, regardless of the supplied coordinates. Additional players would reuse those positions.
+The launcher sends a separate authenticated `check` with the matching `build` before starting the game. A `ready` reply allows startup without holding a slot. The real `join` checks capacity and credentials again and requires `l01_escape`. The launcher includes a per-launch random `run` value with `join`. The server assigns one of two tested floor positions in its `welcome.spawn` field, regardless of the supplied coordinates. Additional players would reuse those positions.
 
-If the same authenticated account reconnects with the same run value within two minutes, the server restores its last accepted pose from memory. After restart it assigns a fresh spawn. Over-budget movement produces a `correction` with the last accepted pose. The bridge waits for Lua to acknowledge placement before sending further movement. The client still owns local collision, AI, inventory and combat. The build identifier checks compatibility and is not proof of the client's integrity.
+If the same authenticated player ID reconnects with the same run value within two minutes, the server restores its last accepted pose from memory. After restart it assigns a fresh spawn. Over-budget movement produces a `correction` with the last accepted pose. The bridge waits for Lua to acknowledge placement before sending further movement. The client still owns local collision, AI, inventory and combat. The build identifier checks compatibility and is not proof of the client's integrity.
+
+## Authentication
+
+Both `check` and `join` carry `type`, `v: 1` and `id`. With an invite, send its configured player ID and 64-character lowercase hex `token`. With a launcher profile, connect over TLS and send these fields alongside the normal check or join fields.
+
+| Field | Profile value |
+| --- | --- |
+| `id` | `zm_` followed by the first 32 lowercase hex digits of SHA-256 over the DER public key |
+| `name` | Display name of 2–24 ASCII letters, digits, underscores or hyphens |
+| `publicKey` | Base64 Ed25519 public key in SPKI DER format |
+| `signature` | Base64 Ed25519 signature for this TLS connection and request |
+| `password` | Shared server password when required for profile login |
+
+Construct the signature input by concatenating 32 bytes from the TLS exporter (label `EXPORTER-ZoneM-profile-v1`, no context argument) and the UTF-8 encoding of `JSON.stringify([type, v, build, id, name, run])`. An omitted `run`, as in the launcher's `check`, occupies a JSON `null` slot. Sign each connection separately. The private key stays in the player profile.
+
+The server chooses profile authentication when `publicKey` is present. It rejects disabled profiles, signatures or IDs that fail validation, and collisions with invite account IDs with `AUTH`. Missing or incorrect passwords on a password-protected profile server return `PASSWORD`. Invite authentication uses its token independently of the profile password. A successful authentication can still return `ALREADY_ONLINE` or `FULL`.
+
+The public key identifies the player across renames and servers. A player who changes keys receives a new ID. Each server keeps its own gameplay database, and a Cordon reconnect pose lasts only for the current in-memory session window.
 
 ## Development server joining and movement
 
@@ -20,11 +40,11 @@ If the same authenticated account reconnects with the same run value within two 
 {"type":"ping"}
 ```
 
-Wait for `welcome` before sending movement. The server allows one active session per configured ID. The starting pose is client-supplied. Reconnect to switch levels. Coordinates are finite, within ±100,000. Join and move may include `yaw`, a finite angle in radians within ±π (with a 0.000001 rounding tolerance). An omitted move yaw preserves the previous yaw; an omitted join yaw leaves it unspecified. Invalid yaw returns `INVALID_YAW`. The movement budget starts at 2 metres, refills at 8 m/s, and caps at 16 metres. A move must have a positive, strictly increasing safe integer sequence. Rejections return `error` with a code and leave the last accepted pose unchanged. A ping returns `pong`.
+Wait for `welcome` before sending movement. The server allows one active session per authenticated ID. The development server accepts the client-supplied starting pose. Reconnect to switch levels. Coordinates are finite, within ±100,000. Join and move may include `yaw`, a finite angle in radians within ±π (with a 0.000001 rounding tolerance). An omitted move yaw preserves the previous yaw. An omitted join yaw leaves it unspecified. Invalid yaw returns `INVALID_YAW`. The movement budget starts at 2 metres, refills at 8 m/s, and caps at 16 metres. A move must have a positive, strictly increasing safe integer sequence. Rejections return `error` with a code and leave the last accepted pose unchanged. A ping returns `pong`.
 
 At a target 20 Hz, a `state` includes `tick`, last accepted `ack`, and `players` with id, level and xyz. Each viewer gets self and up to 47 closest peers within 150 metres on the same level. The server tests 3D distance after a 2D spatial lookup.
 
-Full state poses include `yaw` when supplied. With `delta:true`, the first frame and a refresh every 40 ticks carry full state. Between refreshes a `delta` carries tick, ack, `changed` tuples of [id,x,y,z] or [id,x,y,z,yaw] and `removed` IDs. Apply removes and upserts to the last delivered view. Reset completely on full state. TCP ordering is required. Clients must use IDs, since order can change.
+Full state poses include `yaw` when available and `name` for profile players. With `delta:true`, the first frame and a refresh every 40 ticks carry full state. Between refreshes a `delta` carries `tick`, `ack`, `changed` tuples and `removed` IDs. Each changed tuple is `[id,x,y,z]`, `[id,x,y,z,yaw]` or `[id,x,y,z,yaw,name]`. A named player with no yaw uses zero in the tuple's yaw slot. Apply removes and upserts in TCP order and reset the view on full state. Use IDs as keys because names and ordering can change.
 
 ## Optional gameplay
 
@@ -36,4 +56,6 @@ The server returns a `result` with the same request and either `data` or `code`.
 
 ## Remote test deployment
 
-Use a server TLS certificate valid for the host testers will connect to. Set `host` to the bind address and `cert` and `key` to PEM file paths in the server JSON. Set `host` to the DNS name and `secure` to true in individual client files. For a private CA set `ca` to its local PEM path. Keep keys and tokens out of source control. Paths resolve from the current working directory. Development uses pre-provisioned accounts. There is no account recovery, moderation service or protection against a dishonest client rejoining with a new position. Keep the service on an isolated network during development.
+For the dedicated package, set the TLS paths and choose invite-only, unlisted or public operation in `server.cfg`. Use a certificate valid for the address players use to connect. [Dedicated configuration](dedicated.md)
+
+For the development CLI, set the bind address in `host` and configure PEM paths with `cert` and `key` in the server JSON. Set the client `host` to the game address and `secure` to true. For a private CA, set the client's `ca` to its local PEM path. Paths resolve from the current working directory. The development CLI uses pre-provisioned invite accounts.

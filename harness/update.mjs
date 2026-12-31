@@ -1,0 +1,55 @@
+// Run the signed full-ZIP handoff against a disposable copy of an older Windows launcher.
+import { spawnSync, execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import assert from 'node:assert/strict';
+import { available, stageUpdate } from '../launcher/updater.mjs';
+
+const [arg, folder] = process.argv.slice(2);
+if (arg === 'parent') {
+  execFileSync(process.execPath, [fileURLToPath(import.meta.url), 'child', folder], {
+    windowsHide: true,
+    stdio: 'inherit',
+  });
+} else if (arg === 'child') {
+  await stageUpdate(folder, resolve('artifacts'), join(folder, 'updated.png'));
+} else {
+  if (!arg || process.platform !== 'win32') throw Error('Pass a previous Windows launcher ZIP.');
+  const root = mkdtempSync(resolve('.local/upgrade-'));
+  execFileSync(join(process.env.ProgramFiles, '7-Zip/7z.exe'), ['x', '-o' + root, resolve(arg)], {
+    windowsHide: true,
+  });
+  const doc = await available(root, resolve('artifacts'));
+  assert.ok(doc);
+  const sample = ['Game/appdata/savedgames/test.scop', 'Servers/example.json', 'Profile/keep.txt'];
+  for (const name of [
+    ...sample,
+    'Game/gamedata/scripts/zonem.script',
+    'Game/gamedata/scripts/zonem_render.script',
+  ]) {
+    mkdirSync(join(root, name, '..'), { recursive: true });
+    writeFileSync(join(root, name), 'keep');
+  }
+  const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), 'parent', root], {
+    env: { ...process.env, LOCALAPPDATA: join(root, 'Local') },
+    windowsHide: true,
+    stdio: 'inherit',
+  });
+  assert.equal(result.status, 0);
+  const preview = join(root, 'updated.png');
+  for (let i = 0; i < 120 && !existsSync(preview); i++) await delay(250);
+  console.log('Update test in ' + root);
+  console.log(readFileSync(join(root, 'ZoneM-update.log'), 'utf8'));
+  assert.ok(existsSync(preview), 'Updated WPF launcher failed to restart');
+  assert.equal(readFileSync(join(root, 'payload/version.txt'), 'utf8').trim(), doc.version);
+  for (const file of sample) assert.equal(readFileSync(join(root, file), 'utf8'), 'keep');
+  for (const name of ['zonem.script', 'zonem_render.script'])
+    assert.deepEqual(
+      readFileSync(join(root, 'Game/gamedata/scripts', name)),
+      readFileSync(join(root, 'payload/client/gamedata/scripts', name)),
+    );
+  assert.equal(await available(root, resolve('artifacts')), null);
+  console.log('Full upgrade passed. Both scripts updated and saves, profile and invite preserved.');
+}

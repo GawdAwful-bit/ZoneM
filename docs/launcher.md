@@ -1,35 +1,50 @@
-# ZoneM launcher for Windows x64
+# ZoneM 0.3 launcher for Windows x64
 
-See the [private playtest](playtest.md) for downloads, setup and the two-player checklist.
+See the [Cordon playtest](playtest.md) for setup and the two-player checklist.
 
 ## Installation
 
-1. Extract the whole launcher ZIP into a writable folder and run `ZoneM.exe`. Keep its supporting folders beside it.
-2. **Install** tries the official Anomaly 1.5.3 download from ModDB. Allow 35 GiB of free space. Some requests receive HTTP 403. If that happens, use **Open official ModDB download** and drag the full `.7z` onto the launcher or use **Choose .7z archive**. Leave it compressed. An imported archive requires 25 GiB of additional space.
-3. The [installer](installer.md) checks the archive, downloads and verifies [Monolith MT 2026.12.26](https://github.com/themrdemonized/xray-monolith/releases/tag/2026.12.26), and installs both ZoneM scripts. The game lives in `Game/` beside the launcher. An existing game folder is never replaced. If a folder is incomplete, back it up and move it aside before retrying.
+1. Extract the whole `ZoneM-launcher-win-x64.zip` into a writable folder and run `ZoneM.exe`. Keep the bundled files beside it.
+2. Choose one installation source and drag it onto the launcher.
 
-## Joining a saved server
+   - **Official archive.** Drop the full, compressed Anomaly 1.5.3 `.7z`. The download link in the launcher opens the official ModDB page. [Official Anomaly 1.5.3 archive](https://www.moddb.com/mods/stalker-anomaly/downloads/stalker-anomaly-153)
+   - **Existing installation.** Drop `AnomalyLauncher.exe` or `bin/AnomalyDX11.exe` from an Anomaly 1.5.3 installation. Use a ZoneM folder outside the source installation. The selected executable identifies the source folder. The installer copies verified stock files and creates fresh game data.
 
-Drop a private player invite JSON onto the launcher or use **Add invite**. The [dedicated server](dedicated.md) creates a starter invite for local use. **Refresh** shows the server name, address, player profile, population and elapsed query time. Queries do not send credentials. The browser currently lists saved invites only.
+Allow at least 25 GiB free in the launcher folder. The installer verifies the source, downloads and verifies Monolith MT, and adds the ZoneM scripts. The result lives in `Game/` beside the launcher. If that folder already exists and is incomplete, back it up and move it aside before trying again. [Installer details](installer.md)
 
-**Join server** checks the invite and server build before opening Anomaly DX11. A fresh character starts automatically in Rookie Village. The bridge connects once it sees a live actor. The launcher uses `Game/appdata/zonem-user.ltx` and redirects saves to `Game/appdata/zonem_saves`. It temporarily stages quick-start settings in `gamedata/configs/axr_options.ltx` and restores the original on exit. If interrupted with an existing settings file, restore the adjacent `.zonem-backup` before retrying. Stay in Cordon. The worlds still run independently.
+## Server browser
 
-Invites are stored in `Servers/` and contain access tokens. Keep them private. The private setup embeds the server certificate in each invite. This trust applies to that server connection only. Use **Remove profile** to forget a saved profile.
+- **Internet** opens by default. The release includes the official directory. To switch directories, drop another operator’s descriptor onto the launcher or select **Import file**. [Server directory setup](master.md)
+- **Favorites** lists saved servers. Select a server to add or remove it from favorites. **History** lists servers you have joined.
+- **Private** lists saved player invites. Drop your own invite JSON onto the launcher or use **Import file**. The launcher opens **Private** after importing it. Use **Remove invite** to forget a saved profile. Invites in `Servers/` contain access tokens and the server certificate. Keep them private. [Private server setup](dedicated.md)
+- **Direct Connect** takes a `host:port` address. On first contact, compare the certificate fingerprint shown by the launcher with the fingerprint supplied by the host before accepting it.
+
+Use search or **Joinable only** to narrow the list. Select a server to see its description, region, tags, mods and any reason it is unavailable. The list shows population, map and ping. Use **Refresh** to query again.
+
+Edit **Player** and select **Save** to set the display name used on Internet and Direct Connect servers. Use 2–24 ASCII letters, digits, underscores or hyphens. Renaming keeps the same player ID. The launcher stores the identity and its private key in `%LOCALAPPDATA%/ZoneM` by default. Keep the key private. Private sessions use the profile supplied in the invite.
+
+## Joining a session
+
+Select **Join server**. Enter the server password in the masked prompt if asked. ZoneM opens Anomaly DX11 and starts a fresh character in Rookie Village. Stay in Cordon. Each client runs its own world and keeps its saves locally.
+
+The launcher uses `Game/appdata/zonem-user.ltx` and redirects saves to `Game/appdata/zonem_saves`. It temporarily stages quick-start settings in `gamedata/configs/axr_options.ltx` and restores the original on exit. If interrupted with an existing settings file, restore the adjacent `.zonem-backup` before retrying.
 
 ## Updates
 
-After installation **Update** stays disabled unless the [latest stable GitHub release](https://github.com/GawdAwful-bit/ZoneM/releases) has a newer three-part version and a compatible `ZoneM-payload.json` asset with a SHA-256 digest. **Refresh** repeats the check. Commits on main do not trigger updates.
+After installation, the launcher checks for a newer build at startup and when you select **Refresh**. **Update** is enabled when a newer GitHub release or prerelease offers the full launcher ZIP and a valid signed manifest. [ZoneM releases](https://github.com/GawdAwful-bit/ZoneM/releases)
 
-The updater verifies the asset length, digest, schema and version. It backs up the six bridge and script files and the installed scripts before replacing them, and restores prior files on a write failure. It leaves saves and game settings alone. Recovery after power loss and live release upgrades still need verification. The launcher runtime and engine currently require separate upgrades.
+Select **Update** and confirm the download and restart. The updater verifies the signature on `ZoneM-manifest.json` and checks the full ZIP against the size and SHA-256 digest in that manifest before staging the update. When staging succeeds, ZoneM closes so the updater can replace `ZoneM.exe` and the bundled launcher files, then reopen ZoneM.
+
+Most 0.2 builds need a manual upgrade. Download the new full ZIP from the release and extract it into a new writable folder.
 
 ## Build and inspect
 
 Build with Windows x64, .NET 8 SDK, PowerShell 7, Node.js 24 with its matching distribution LICENSE, and 7-Zip in the standard Program Files location.
 
 ```powershell
-./launcher/build.ps1 -NodeLicense C:/build/node/LICENSE
+./launcher/build.ps1 -NodeLicense C:/build/node/LICENSE -DirectoryDescriptor master/official.json
 ```
 
-The build creates `artifacts/ZoneM-launcher-win-x64.zip` and a versioned payload in `artifacts/ZoneM-payload.json`. The ZIP excludes the game, invites and backups. Use a clean build directory for distribution. The bundled [7-Zip](https://www.7-zip.org/) components are covered by the included license. [7-Zip source code](https://www.7-zip.org/download.html) is available from the project.
+The build creates `artifacts/ZoneM-launcher-win-x64.zip` with the versioned payload inside. The ZIP excludes the game, invites and backups. Use a clean build directory for distribution. The 7-Zip components come with their license. [7-Zip source code](https://www.7-zip.org/download.html)
 
 For unattended inspection, `ZoneM.exe --preview C:/temp/launcher.png` renders the current browser after refresh and exits. See [paired game tests](pair-setup.md) for real-client checks.

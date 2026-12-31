@@ -51,9 +51,11 @@ local function parse_world(data)
     if not id or id % 1 ~= 0 or not (verbs[verb] or target) then return nil end
     local result, seen = {}, {}
     for i = 2, #lines - 1 do
-        local peer, xs, ys, zs, heading
+        local peer, xs, ys, zs, heading, label
         if frame then
-            peer, xs, ys, zs, heading = lines[i]:match('^([%w_%-%.]+) (%S+) (%S+) (%S+) (%S+)$')
+            peer, xs, ys, zs, heading, label = lines[i]:match('^([%w_%-%.]+) (%S+) (%S+) (%S+) (%S+) ([%w_%-]+)$')
+            if label and #label>24 then return nil end
+            if not peer then peer, xs, ys, zs, heading = lines[i]:match('^([%w_%-%.]+) (%S+) (%S+) (%S+) (%S+)$') end
         else
             peer, xs, ys, zs = lines[i]:match('^([%w_%-%.]+) (%S+) (%S+) (%S+)$')
         end
@@ -62,7 +64,7 @@ local function parse_world(data)
         local x, y, z = number(xs), number(ys), number(zs)
         if not peer or #peer > 64 or seen[peer] or not x or not y or not z or #result >= 256 then return nil end
         seen[peer] = true
-        result[#result + 1] = { id = peer, x = x, y = y, z = z, yaw = yaw }
+        result[#result + 1] = { id = peer, label = label, x = x, y = y, z = z, yaw = yaw }
     end
     return { id = id, verb = verb, peers = result, frame = frame, target=target }
 end
@@ -108,7 +110,7 @@ local function show_nearest(pos, now)
         ui:AddCustomStatic('cs_debug', true)
         local static = ui:GetCustomStatic('cs_debug')
         if static then
-            local text = nearest and string.format('ZoneM: %s (%.0f m)', nearest.id, distance) or ('ZoneM: '..message)
+            local text = nearest and string.format('ZoneM: %s (%.0f m)', nearest.label or nearest.id, distance) or ('ZoneM: '..message)
             static:wnd():TextControl():SetText(text)
             hud_active = true
         end

@@ -2,7 +2,10 @@ import { readFileSync, mkdirSync, appendFileSync, existsSync, writeFileSync } fr
 import { randomBytes } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PLAYTEST } from '../src/world.mjs';
 import { startServer } from '../src/server.mjs';
+
+const defaultDescriptor = 'ZoneM-directory.json';
 
 export function loadConfig(directory) {
   const defaults = {
@@ -16,6 +19,13 @@ export function loadConfig(directory) {
     log: 'logs/server.log',
     tlsCert: '',
     tlsKey: '',
+    public: 'false',
+    allowProfiles: 'false',
+    directory: defaultDescriptor,
+    description: '',
+    tags: '',
+    region: '',
+    passwordFile: '',
   };
   const config = { ...defaults };
   const seen = new Set();
@@ -47,6 +57,20 @@ export function loadConfig(directory) {
   if (!!config.tlsCert !== !!config.tlsKey) throw Error('Set both tlsCert and tlsKey, or leave both empty');
   if (!config.tlsCert && !['127.0.0.1', '::1'].includes(config.host))
     throw Error('A non-loopback host requires tlsCert and tlsKey');
+  for (const key of ['public', 'allowProfiles']) {
+    if (!['true', 'false'].includes(config[key])) throw Error(key + ' must be true or false');
+    config[key] = config[key] === 'true';
+  }
+  if (config.public) config.allowProfiles = true;
+  if (config.allowProfiles && !config.tlsCert)
+    throw Error('Use setup.bat to configure TLS before enabling public profiles.');
+  if (config.passwordFile && !config.allowProfiles) throw Error('A server password requires profile login.');
+  for (const [key, max] of [
+    ['description', 160],
+    ['tags', 80],
+    ['region', 24],
+  ])
+    if (config[key].length > max || /[\x00-\x1F\x7f]/.test(config[key])) throw Error('Invalid ' + key);
   const path = (value) => resolve(directory, value);
   return {
     ...config,
@@ -54,6 +78,8 @@ export function loadConfig(directory) {
     accounts: path(config.accounts),
     database: path(config.database),
     log: path(config.log),
+    directory: path(config.directory),
+    passwordFile: config.passwordFile && path(config.passwordFile),
     tlsCert: config.tlsCert && path(config.tlsCert),
     tlsKey: config.tlsKey && path(config.tlsKey),
   };
@@ -91,6 +117,26 @@ export async function run(directory) {
   const transport = config.tlsCert
     ? { cert: readFileSync(config.tlsCert), key: readFileSync(config.tlsKey) }
     : undefined;
+  const password = config.passwordFile ? readFileSync(config.passwordFile, 'utf8').trim() : '';
+  if (config.passwordFile && (!password || password.length > 128 || /[\r\n]/.test(password)))
+    throw Error('Use one password of 1 to 128 characters.');
+  const metadata = {
+    description: config.description,
+    tags: config.tags,
+    region: config.region,
+    mods: config.enabled.join(', '),
+  };
+  let api, master;
+  if (config.public) {
+    api = await import('../master/directory.mjs');
+    if (existsSync(config.directory)) {
+      master = api.directory(JSON.parse(readFileSync(config.directory, 'utf8').replace(/^\uFEFF/, '')));
+    } else if (config.directory === resolve(directory, defaultDescriptor)) {
+      master = api.defaultDirectory;
+    } else {
+      throw Error('Missing ZoneM directory descriptor. Set directory in server.cfg.');
+    }
+  }
   mkdirSync(dirname(config.database), { recursive: true });
   mkdirSync(dirname(config.log), { recursive: true });
   const log = (message) => {
@@ -100,6 +146,9 @@ export async function run(directory) {
   };
   const server = await startServer({
     playtest: true,
+    profiles: config.allowProfiles,
+    metadata,
+    password,
     name: config.name,
     host: config.host,
     port: config.port,
@@ -110,11 +159,59 @@ export async function run(directory) {
     transport,
   });
   log(`${config.name} listening on ${config.host}:${server.port}`);
-  let stopping = false;
+  let stopping = false,
+    timer,
+    heartbeat,
+    listing,
+    failed = null;
+  if (master) {
+    listing = {
+      ...metadata,
+      name: config.name,
+      port: server.port,
+      caPem: transport.cert.toString(),
+      build: PLAYTEST,
+      map: 'Cordon',
+      maxPlayers: config.maxPlayers,
+      password: !!password,
+    };
+    const update = () => {
+      if (stopping || heartbeat) return;
+      heartbeat = api
+        .advertise(master, { ...listing, online: server.stats().online }, transport.key.toString())
+        .then(() => {
+          if (failed !== false) log('Directory listing active');
+          failed = false;
+        })
+        .catch(() => {
+          if (failed !== true)
+            log(
+              'Directory registration failed. Check endpoint, advertised address and certificate. Retrying.',
+            );
+          failed = true;
+        })
+        .finally(() => {
+          heartbeat = undefined;
+        });
+    };
+    update();
+    timer = setInterval(update, 20000);
+  }
   async function stop() {
     if (stopping) return;
     stopping = true;
+    clearInterval(timer);
     await server.close();
+    if (master) {
+      await heartbeat;
+      try {
+        await api.unlist(master, { ...listing, online: 0 }, transport.key.toString());
+      } catch {
+        log('Directory unavailable. Listing will expire.');
+      }
+    }
+    process.off('SIGINT', stop);
+    process.off('SIGTERM', stop);
     log('Server stopped');
   }
   process.once('SIGINT', stop);

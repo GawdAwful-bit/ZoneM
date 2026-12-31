@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { payloadFiles } from './controller.mjs';
 
 const project = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const output = resolve(project, 'artifacts', 'launcher');
+const output = process.argv[3] ? resolve(process.argv[3]) : resolve(project, 'artifacts', 'launcher-browser');
 const license = process.argv[2];
 if (!license || !existsSync(license)) throw Error('Pass the matching Node.js distribution LICENSE path');
 if (process.platform !== 'win32' || !process.version.startsWith('v24.'))
@@ -21,13 +21,5 @@ for (const name of ['7z.exe', '7z.dll', 'License.txt'])
   put(join(process.env.ProgramFiles, '7-Zip', name), 'tools/' + name);
 for (const name of ['controller.mjs', 'installer.mjs', 'PLAYTEST.txt'])
   put(join(project, 'launcher', name), name);
-const files = {};
-for (const name of payloadFiles) {
-  put(join(project, name), 'payload/' + name);
-  files[name] = readFileSync(join(project, name), 'utf8');
-}
+for (const name of payloadFiles) put(join(project, name), 'payload/' + name);
 writeFileSync(join(output, 'payload/version.txt'), version);
-writeFileSync(
-  join(project, 'artifacts', 'ZoneM-payload.json'),
-  JSON.stringify({ schema: 1, version, files }),
-);

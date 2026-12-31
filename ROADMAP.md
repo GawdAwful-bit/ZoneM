@@ -19,20 +19,30 @@ Update this file in the same change as each milestone. Link the test or report t
 - [x] Add movement-driven walk, run and idle cycles with [renderer tests](test/renderer.test.mjs). Confirm visual quality during player testing.
 - [ ] Bind individual models, stance, equipment and weapon state. Confirm remote representations cannot independently fight, talk, loot, alter saves or block simulation. Test large crowds and define visual budgets.
 
-## 1B. Installation and server browser · private playtest
+## 1B. Installation and server browser · playtest
 
-The [two-player Cordon playtest](docs/playtest.md) is limited to movement, visibility and connectivity. Its Windows package passed all 29 local checks, including walk, run and idle transitions and recovery from a server restart. The next check requires an external player. Public discovery and full gameplay remain later milestones.
+The [two-player Cordon playtest](docs/playtest.md) is limited to movement, visibility and connectivity. Its Windows package passed all 29 local checks, including walk, run and idle transitions and recovery from a server restart. The next check requires an external player. Public discovery is covered in milestone 1C.
 
 - [x] Build a [Windows dedicated server ZIP](docs/dedicated.md) with a bundled runtime, start script, validated `server.cfg`, account and TLS settings, module list, persistent database, logs and a generated private loopback invite. [Startup tests](test/dedicated.test.mjs)
-- [x] Build the [Windows launcher](docs/launcher.md) with install detection, a bottom **Install** button and official archive import by file selection or drag and drop. Stage Anomaly 1.5.3, verified Monolith MT and ZoneM inside its directory. The direct ModDB request returned HTTP 403 during verification. Use the official full archive fallback. [Installer tests](test/installer.test.mjs)
-- [x] List saved servers by invite with population and ping. Check GitHub for a newer stable payload, disable **Update** when none is available, verify digests and restore files after a write failure. [Browser and update tests](test/launcher.test.mjs)
+- [x] Build a [Windows launcher](docs/launcher.md) with drag and drop for a verified Anomaly 1.5.3 installation or the official full archive. Stage the game, Monolith MT and ZoneM inside its directory. [Installer tests](test/installer.test.mjs)
+- [x] List saved private invitations with ping and population and keep game files out of the launcher ZIP.
 - [x] Generate TLS certificates and private invites for local and forwarded addresses, with a separate optional Windows Firewall helper. [Provisioning tests](test/provision.test.mjs)
 - [ ] Add tick, visibility and access policy settings, map and backup management.
 - [x] Show compatibility and map, preflight credentials and automatically start fresh Cordon sessions from **Join server**. Check loopback TLS, two independent launcher installations and server restart recovery. [Playtest harness](harness/playtest.mjs)
-- [ ] Add opt-in public listings, direct addresses and per-server content manifests.
+- [ ] Add per-server content manifests.
 - [ ] Validate a published update and interrupted install recovery, including version mismatches. Keep game archives, credentials, settings and saves out of distribution.
 - [x] Run two independent archive imports with the packaged bridges and server core on one PC. Both fresh DX11 clients passed all 19 [paired checks](docs/pair-setup.md#verified-package-run).
 - [ ] Verify two clean PCs joining a separately installed server through the launcher without editing files or using developer tools.
+
+## 1C. Official browser and persistent identities · v0.3 playtest
+
+- [x] Deploy the [official HTTPS directory](docs/master.md) on Cloudflare Workers with a SQLite Durable Object. Support a standalone master for other communities. Verify live list and challenge responses and test signed registration, invalid proofs, removal and 60-second expiry with the [local Worker harness](harness/directory.mjs).
+- [x] Add opt-in listings, unlisted direct connections, passwords, favorites, history and private invites. Keep server publishing off by default. [Browser tests](test/browser.test.mjs)
+- [x] Persist a player signing key across launcher moves and renames. Authenticate each profile against its TLS session. [Protocol](docs/protocol.md)
+- [x] Pass all 32 checks in the [two-client discovery run](docs/playtest.md) with packaged DX11 clients, isolated identities and a local directory. Verify bidirectional motion, departure, restart recovery and server removal.
+- [x] Verify a signed full-package upgrade from the v0.2 ZIP, including the WPF restart, both installed scripts and preservation of test saves, invites and profile data. [Update harness](harness/update.mjs) and [rollback tests](test/swap.test.mjs)
+- [ ] Test a consenting public game host from a separate internet connection. Verify reachability, login, removal, sustained directory usage and rate limits. Test the update flow on a second PC.
+- [ ] Add identity backup and recovery UI. Persisting identities alone does not save characters or world state.
 
 ## 2. Authoritative sessions and movement · active
 

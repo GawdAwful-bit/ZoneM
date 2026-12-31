@@ -70,6 +70,7 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
         const yaw = p.yaw ?? 0;
         if (!Number.isFinite(yaw) || Math.abs(yaw) > Math.PI + 1e-6) throw Error('Invalid remote yaw');
         row.push(yaw);
+        if (typeof p.name === 'string' && /^[A-Za-z0-9_-]{2,24}$/.test(p.name)) row.push(p.name);
       }
       lines.push(row.join(' '));
     }
@@ -155,9 +156,15 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
   function reconnect(error) {
     if (stopped) return;
     if (
-      ['AUTH', 'INCOMPATIBLE', 'FULL', 'CORDON_ONLY', 'PROTOCOL', 'Invalid server placement'].includes(
-        error.message,
-      )
+      [
+        'AUTH',
+        'PASSWORD',
+        'INCOMPATIBLE',
+        'FULL',
+        'CORDON_ONLY',
+        'PROTOCOL',
+        'Invalid server placement',
+      ].includes(error.message)
     )
       return fail(error);
     try {
