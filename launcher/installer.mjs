@@ -291,7 +291,7 @@ export async function install(options, overrides = {}) {
   const game = path.join(root, 'Game');
   if (await deps.exists(game))
     throw new Error(`Game already exists: ${game}. No installation files were changed.`);
-  for (const name of ['zonem.script', 'zonem_render.script', 'zonem_loot.script', 'zonem_admin.script'])
+  for (const name of ['zonem.script', 'zonem_render.script', 'zonem_loot.script', 'zonem_admin.script', 'zonem_ui.script', 'zonem_menu.script'])
     await access(path.join(root, 'payload', 'client', 'gamedata', 'scripts', name));
   const space = await deps.statfs(root);
   const needed = 25 * GB;
@@ -328,7 +328,7 @@ export async function install(options, overrides = {}) {
     await mkdir(scripts, { recursive: true });
     for (const directory of ['appdata/logs', 'appdata/savedgames', 'appdata/screenshots', 'db/addons', 'db/patches'])
       await mkdir(path.join(stage, directory), { recursive: true });
-    for (const name of ['zonem.script', 'zonem_render.script', 'zonem_loot.script', 'zonem_admin.script'])
+    for (const name of ['zonem.script', 'zonem_render.script', 'zonem_loot.script', 'zonem_admin.script', 'zonem_ui.script', 'zonem_menu.script'])
       await copyFile(
         path.join(root, 'payload', 'client', 'gamedata', 'scripts', name),
         path.join(scripts, name),

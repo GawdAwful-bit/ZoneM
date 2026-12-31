@@ -1,5 +1,9 @@
 # ZoneM Windows playtests
 
+## [0.6.3 Native owner menu](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.6.3-playtest.1)
+
+Close Anomaly and use **Refresh → Update**. This includes 0.6.2 movement and playtest controls. [Configure the local helper](owner-ui.md) for in-game F8. The desktop tray remains available for server management.
+
 ## [0.6.2 NPC movement and host controls](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.6.2-playtest.1)
 
 Close Anomaly on each PC, then use **Refresh → Update**. Movement works with 0.6.1 servers. The new owner controls need 0.6.2 on the host and target client. See the [movement measurements](npc-cadence.md) and [host dashboard](admin-overlay.md). The game, mods and invites stay under the launcher folder. The identity defaults to `%LOCALAPPDATA%\ZoneM`. The .NET launcher and update staging also use Windows temporary storage.

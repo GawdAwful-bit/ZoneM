@@ -72,6 +72,8 @@ Check(!LauncherReadiness.HasInstaller(root), "Installer without required loot sc
 Put("payload/client/gamedata/scripts/zonem_loot.script");
 Check(!LauncherReadiness.HasInstaller(root), "Installer without required owner controls");
 Put("payload/client/gamedata/scripts/zonem_admin.script");
+Put("payload/client/gamedata/scripts/zonem_ui.script");
+Put("payload/client/gamedata/scripts/zonem_menu.script");
 Put("payload/dedicated/admin-items.json");
 Check(LauncherReadiness.HasInstaller(root), "Complete installer CLI payload");
 foreach (var part in new[] { "controller.mjs", "tools/7z.exe", "payload/launcher/updater.mjs", "payload/launcher/swap.mjs" })

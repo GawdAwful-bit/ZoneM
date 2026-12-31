@@ -42,15 +42,36 @@ test('builds a GUI executable and checks WinForms-independent logic with the bun
       process.exitCode = 1;
     }
   `);
+  writeFileSync(join(root, 'owner-ui.mjs'), `
+    import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+    if (process.argv.length !== 2 || !readFileSync('AdminOverlay.cfg', 'utf8').includes('gameFolder=') || process.env.NODE_OPTIONS)
+      process.exit(2);
+    writeFileSync('owned-child.pid', String(process.pid));
+    process.stdin.on('end', () => { writeFileSync('child-exited', 'stdin EOF'); process.exit(0); });
+    process.stdin.resume();
+    process.stdout.write('x'.repeat(300) + 'active\\nactive\\r\\n');
+    const timer = setInterval(() => {
+      if (existsSync('accept-idle')) { console.log('idle'); clearInterval(timer); setInterval(() => {}, 500); }
+    }, 20);
+  `);
   const checks = join(root, 'Checks.cs');
   writeFileSync(checks, String.raw`
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading;
 
 internal static class Checks
 {
     private static void Check(bool result, string name) { if (!result) throw new Exception(name); }
+
+    private static void Until(Func<bool> completed, string name)
+    {
+        var timer = Stopwatch.StartNew();
+        while (!completed() && timer.ElapsedMilliseconds < 5000) Thread.Sleep(15);
+        Check(completed(), name);
+    }
 
     private static void Main()
     {
@@ -59,6 +80,11 @@ internal static class Checks
         Check(OwnerCli.Hotkey("# defaults\n") == 8 && OwnerCli.Hotkey(" HOTKEY = f24\r\n") == 24, "function keys");
         try { OwnerCli.Hotkey("hotkey=F25"); throw new Exception("bad key accepted"); } catch (FormatException) { }
         try { OwnerCli.Hotkey("hotkey=F8\nhotkey=F9"); throw new Exception("duplicate key accepted"); } catch (FormatException) { }
+        var config = OverlayConfig.Parse("# fixture\r\nHOTKEY=F11\r\ngameFolder=C:\\Sandbox Name\\Game\r\n");
+        Check(config.Hotkey == 11 && config.GameFolder == @"C:\Sandbox Name\Game" &&
+            OverlayConfig.Parse("hotkey=F8\ngameFolder=").GameFolder == null, "optional absolute Game path");
+        try { OverlayConfig.Parse("gameFolder=C:Game"); throw new Exception("relative path accepted"); } catch (FormatException) { }
+        try { OverlayConfig.Parse("gameFolder=\ngameFolder=C:\\Game"); throw new Exception("duplicate gameFolder accepted"); } catch (FormatException) { }
         Check(OwnerCli.ValidId("Ab_c-123") && !OwnerCli.ValidId("--directory C:\\x") && !OwnerCli.ValidId("id\n") &&
             !OwnerCli.ValidId(new string('x', 41)), "exact player ID grammar");
         try { OwnerCli.Command(root, "status", "test"); throw new Exception("extra CLI argument accepted"); } catch (ArgumentException) { }
@@ -81,6 +107,15 @@ internal static class Checks
             !input.Sample(game, false), "toggle once on release");
         Check(!input.Sample(game, true) && !input.Sample(own, false), "do not carry a press across foreground windows");
         Check(!input.Sample(own, true) && !input.Sample(IntPtr.Zero, false), "do not toggle after losing eligible focus");
+        var heartbeat = new NativeUiActivity();
+        long t = Stopwatch.Frequency * 10;
+        heartbeat.Observe("active now", t);
+        Check(!heartbeat.SuppressHotkey(false, t), "ignore non-protocol output");
+        heartbeat.Observe("active", t);
+        Check(heartbeat.SuppressHotkey(false, t + Stopwatch.Frequency) && !heartbeat.SuppressHotkey(true, t) &&
+            !heartbeat.SuppressHotkey(false, t + Stopwatch.Frequency * 2), "fresh activity blocks only hidden desktop activation");
+        heartbeat.Observe("idle", t + 1);
+        Check(!heartbeat.SuppressHotkey(false, t + 1), "idle releases desktop activation");
 
         Environment.SetEnvironmentVariable("NODE_OPTIONS", "--unrecognized-zonem-option");
         var ready = OwnerCli.Run(root, "status", null).GetAwaiter().GetResult();
@@ -115,6 +150,9 @@ internal static class Checks
         Check(chosen.Name == "Guest One" && chosen.Result == "Applied" && chosen.God && !chosen.Noclip && chosen.Supported, "sanitized roster data");
         Check(!roster.Find("other", now).Supported && roster.Find("Guest-1", now) == null &&
             roster.Find("guest-1", now.AddSeconds(4)) == null, "selection is exact and expires");
+        Check(OwnerCli.FilterPlayers(roster.Players, "ST o").Single().Id == "guest-1" &&
+            OwnerCli.FilterPlayers(roster.Players, " GUEST- ").Single().Id == "guest-1" &&
+            !OwnerCli.FilterPlayers(roster.Players, "missing").Any(), "case-insensitive partial player name or ID");
         Check(OwnerCli.ParseRoster(json, now.AddSeconds(4)) == null && OwnerCli.ParseRoster(json, now.AddSeconds(-2)) == null,
             "reject stale and future rosters");
         Check(OwnerCli.ParseRoster(head + guest + "," + guest + "]}", now) == null, "reject ambiguous roster IDs");
@@ -123,7 +161,23 @@ internal static class Checks
         var items = OwnerCli.ReadItems(root);
         Check(items.Length == 2 && OwnerCli.FilterItems(items, "medical").Single().Section == "medkit" &&
             OwnerCli.FilterItems(items, "FMJ").Single().Section == "ammo_9x18_fmj" &&
-            OwnerCli.FilterItems(items, "ammo_9").Single().Name == "9x18 FMJ", "search catalog by human name or section");
+            OwnerCli.FilterItems(items, "ammo_9").Single().Name == "9x18 FMJ" && !OwnerCli.FilterItems(items, "missing").Any(),
+            "search catalog by human name or section");
+
+        File.AppendAllText(Path.Combine(root, "AdminOverlay.cfg"), "gameFolder=C:\\Sandbox Name\\Game\n");
+        Process exactChild;
+        using (var child = NativeUiChild.Start(root))
+        {
+            Until(() => child.SuppressHotkey(false), "dummy helper activity reached parent");
+            Check(!child.SuppressHotkey(true), "visible desktop keeps its hotkey");
+            exactChild = Process.GetProcessById(Int32.Parse(File.ReadAllText("owned-child.pid")));
+            Check(exactChild.Handle != IntPtr.Zero, "retain the started process for verification");
+            File.WriteAllText("accept-idle", "");
+            Until(() => !child.SuppressHotkey(false), "dummy helper idle reached parent");
+            Check(!exactChild.HasExited, "idle helper still running");
+        }
+        using (exactChild) Check(exactChild.WaitForExit(3000), "owned helper stops during dispose");
+        Check(File.ReadAllText("child-exited") == "stdin EOF", "owned helper stops gracefully via its private stdin");
         Console.WriteLine("PASS headless overlay checks");
     }
 }

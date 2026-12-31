@@ -177,6 +177,8 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 
 ## 5. Persistence, operations and mod contracts · active
 
+- [x] Build [native UI helpers](docs/native-ui.md) and a searchable [in-game owner dialog](docs/owner-ui.md). Test native rendering, player and item filtering, changing a mode, receiving a weapon and closing the dialog. Keep administrative authority local.
+
 - [x] Package a configurable F8 [host dashboard](docs/admin-overlay.md) for the local Windows server owner. Use its online roster for [God mode, noclip and searchable stock items](docs/playtest-powers.md). Real game automation verified hit protection, flight and inventory readback.
 - [ ] Check overlay focus during internet play and exercise wall crossings with different collision shapes.
 

@@ -22,7 +22,7 @@ const game = join(home, 'Game');
 const invites = join(home, 'Servers');
 const payload = join(home, 'payload');
 const executable = join(game, 'bin', 'AnomalyDX11.exe');
-const scripts = ['client/gamedata/scripts/zonem.script', 'client/gamedata/scripts/zonem_render.script', 'client/gamedata/scripts/zonem_loot.script', 'client/gamedata/scripts/zonem_admin.script'];
+const scripts = ['client/gamedata/scripts/zonem.script', 'client/gamedata/scripts/zonem_render.script', 'client/gamedata/scripts/zonem_loot.script', 'client/gamedata/scripts/zonem_admin.script', 'client/gamedata/scripts/zonem_ui.script', 'client/gamedata/scripts/zonem_menu.script'];
 const levelNames = {
   k00_marsh: 'Great Swamps',
   l01_escape: 'Cordon',
@@ -362,7 +362,7 @@ export function verifyGameScripts() {
   for (const script of scripts) {
     // Pre-0.6 updaters replace only scripts already present in Game.
     const destination=join(game,script.slice(7));
-    if((script.endsWith('/zonem_loot.script') || script.endsWith('/zonem_admin.script')) && !existsSync(destination)) {
+    if(scripts.indexOf(script) >= 2 && !existsSync(destination)) {
       const directory=join(game,'gamedata/scripts');
       if(realpathSync(directory)!==join(realpathSync(game),'gamedata/scripts')) throw Error('Unexpected scripts directory.');
       writeFileSync(destination,readFileSync(join(payload,script)),{flag:'wx'});
@@ -415,6 +415,7 @@ export async function play(
     mkdirSync(dir, { recursive: true });
     for (const name of [
       'actor.txt',
+      'ui-ready.txt', 'ui-command.txt', 'ui-state.txt',
       'mod.txt', 'mod.txt.tmp', 'mod-ack.txt',
       'travel.txt',
       'world.txt',

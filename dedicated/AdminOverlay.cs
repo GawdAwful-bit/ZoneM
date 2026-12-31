@@ -99,6 +99,151 @@ internal sealed class OnlineRoster
     }
 }
 
+internal sealed class OverlayConfig
+{
+    internal int Hotkey = 8;
+    internal string GameFolder;
+
+    internal static OverlayConfig Parse(string text)
+    {
+        var config = new OverlayConfig();
+        bool hotkeySeen = false, gameFolderSeen = false;
+        foreach (string line in text.Split('\n'))
+        {
+            string value = line.Trim();
+            if (value.Length == 0 || value.StartsWith("#", StringComparison.Ordinal)) continue;
+            int split = value.IndexOf('=');
+            string key = split < 0 ? value : value.Substring(0, split).Trim();
+            if (split >= 0 && key.Equals("hotkey", StringComparison.OrdinalIgnoreCase) && !hotkeySeen)
+            {
+                config.Hotkey = OwnerCli.Hotkey(value);
+                hotkeySeen = true;
+            }
+            else if (split >= 0 && key.Equals("gameFolder", StringComparison.OrdinalIgnoreCase) && !gameFolderSeen)
+            {
+                string path = value.Substring(split + 1).Trim();
+                if (path.Length != 0)
+                {
+                    if (!Regex.IsMatch(path, "\\A[A-Za-z]:[/\\\\][^:*?\"<>|]+\\z") ||
+                        path.IndexOfAny(Path.GetInvalidPathChars()) >= 0 || path.Split('/', '\\').Contains(".."))
+                        throw new FormatException("gameFolder must be an absolute Windows Game directory path.");
+                    config.GameFolder = path;
+                }
+                gameFolderSeen = true;
+            }
+            else throw new FormatException("Invalid or duplicate overlay configuration setting.");
+        }
+        return config;
+    }
+}
+
+internal sealed class NativeUiActivity
+{
+    private long seen;
+
+    internal void Observe(string line, long now)
+    {
+        if (line == "active") Interlocked.Exchange(ref seen, now);
+        else if (line == "idle") Reset();
+    }
+
+    internal void Reset() { Interlocked.Exchange(ref seen, 0); }
+
+    internal bool SuppressHotkey(bool desktopVisible, long now)
+    {
+        long last = Interlocked.Read(ref seen);
+        return !desktopVisible && last != 0 && now >= last && now - last < Stopwatch.Frequency * 2;
+    }
+}
+
+internal sealed class NativeUiChild : IDisposable
+{
+    private readonly Process process;
+    private readonly NativeUiActivity activity = new NativeUiActivity();
+
+    private NativeUiChild(Process child)
+    {
+        // Keep the started process object and its handle. Exit never searches by name or PID.
+        process = child;
+        process.EnableRaisingEvents = true;
+        process.Exited += (sender, args) => activity.Reset();
+        Pump(process.StandardOutput, true);
+        Pump(process.StandardError, false);
+    }
+
+    internal static NativeUiChild Start(string root)
+    {
+        var info = OwnerCli.LocalNode(root, "owner-ui.mjs");
+        info.RedirectStandardInput = true;
+        if (!OwnerCli.PlainFile(info.FileName) || !OwnerCli.PlainFile(Path.Combine(root, "owner-ui.mjs")))
+            throw new IOException("Native UI helper is missing.");
+        Process child = Process.Start(info);
+        if (child == null) throw new IOException("Native UI helper did not start.");
+        try { return new NativeUiChild(child); }
+        catch { Stop(child); child.Dispose(); throw; }
+    }
+
+    internal bool SuppressHotkey(bool desktopVisible)
+    {
+        return activity.SuppressHotkey(desktopVisible, Stopwatch.GetTimestamp()) && !process.HasExited;
+    }
+
+    private async void Pump(StreamReader reader, bool heartbeat)
+    {
+        // Bound the current line and ignore all helper output except its two protocol words.
+        var block = new char[128];
+        var line = new StringBuilder(7);
+        bool overflow = false;
+        try
+        {
+            int count;
+            while ((count = await reader.ReadAsync(block, 0, block.Length).ConfigureAwait(false)) != 0)
+            {
+                if (!heartbeat) continue;
+                for (int i = 0; i < count; i++)
+                {
+                    char character = block[i];
+                    if (character == '\n')
+                    {
+                        if (!overflow) activity.Observe(line.ToString().TrimEnd('\r'), Stopwatch.GetTimestamp());
+                        line.Clear();
+                        overflow = false;
+                    }
+                    else if (line.Length < 7) line.Append(character);
+                    else overflow = true;
+                }
+            }
+        }
+        catch (IOException) { }
+        catch (ObjectDisposedException) { }
+        finally { if (heartbeat) activity.Reset(); }
+    }
+
+    private static void Stop(Process child)
+    {
+        try
+        {
+            if (child.HasExited) return;
+            // EOF on this private pipe is the helper's normal shutdown signal.
+            try { child.StandardInput.Close(); } catch (IOException) { }
+            if (!child.WaitForExit(750) && !child.HasExited)
+            {
+                child.Kill();
+                child.WaitForExit(1000);
+            }
+        }
+        catch (InvalidOperationException) { }
+        catch (System.ComponentModel.Win32Exception) { }
+    }
+
+    public void Dispose()
+    {
+        activity.Reset();
+        Stop(process);
+        process.Dispose();
+    }
+}
+
 internal static class OwnerCli
 {
     private const int OutputLimit = 8192;
@@ -140,6 +285,11 @@ internal static class OwnerCli
         if (!valid) throw new ArgumentException("Invalid admin command arguments.");
         string arguments = "admin.mjs " + action + (id == null ? "" : " " + id) + (value == null ? "" : " " + value) +
             (count.HasValue ? " " + count.Value.ToString(CultureInfo.InvariantCulture) : "");
+        return LocalNode(root, arguments);
+    }
+
+    internal static ProcessStartInfo LocalNode(string root, string arguments)
+    {
         var options = new ProcessStartInfo(Path.Combine(root, "node.exe"), arguments);
         options.WorkingDirectory = root;
         options.UseShellExecute = false;
@@ -198,7 +348,7 @@ internal static class OwnerCli
         });
     }
 
-    private static bool PlainFile(string path)
+    internal static bool PlainFile(string path)
     {
         return File.Exists(path) && (File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0;
     }
@@ -312,6 +462,13 @@ internal static class OwnerCli
             item.Name.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0);
     }
 
+    internal static IEnumerable<OnlinePlayer> FilterPlayers(IEnumerable<OnlinePlayer> players, string query)
+    {
+        string needle = query.Trim();
+        return players.Where(player => player.Id.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0 ||
+            player.Name.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0);
+    }
+
     private static bool Date(string text, out DateTimeOffset date)
     {
         return DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out date);
@@ -395,14 +552,15 @@ internal sealed class OwnerForm : Form
     private readonly string root;
     private readonly int hotkey;
     private readonly string configNotice;
-    private readonly Label state, summary, feedback, playerResult;
-    private readonly TextBox player, itemSearch;
+    private readonly Label state, summary, feedback, playerResult, onlineLabel, itemLabel;
+    private readonly TextBox player, playerSearch, itemSearch;
     private readonly ComboBox onlinePlayers, itemPicker;
     private readonly NumericUpDown quantity;
     private readonly Button refresh, ban, unban, stop, restart, god, noclip, give;
     private readonly NotifyIcon tray;
     private readonly ToolStripMenuItem exit;
     private readonly System.Windows.Forms.Timer keys, autoRefresh, rosterRefresh;
+    private readonly NativeUiChild nativeUi;
     private readonly KeyRelease release = new KeyRelease();
     private IntPtr priorGame, lastForeground;
     private uint foregroundPid;
@@ -416,17 +574,18 @@ internal sealed class OwnerForm : Form
     internal OwnerForm(string directory)
     {
         root = directory;
-        hotkey = 8;
-        string config = Path.Combine(root, "AdminOverlay.cfg");
-        if (File.Exists(config))
+        var settings = new OverlayConfig();
+        string configPath = Path.Combine(root, "AdminOverlay.cfg");
+        if (File.Exists(configPath))
         {
-            try { hotkey = OwnerCli.Hotkey(OwnerCli.ReadSmall(config, 2048)); }
+            try { settings = OverlayConfig.Parse(OwnerCli.ReadSmall(configPath, 4096)); }
             catch (Exception error)
             {
                 if (!(error is IOException || error is UnauthorizedAccessException || error is FormatException)) throw;
                 configNotice = "Invalid AdminOverlay.cfg. Using F8.";
             }
         }
+        hotkey = settings.Hotkey;
 
         Text = "ZoneM Server Administration";
         Icon = SystemIcons.Application;
@@ -435,7 +594,7 @@ internal sealed class OwnerForm : Form
         ForeColor = Cream;
         AutoScaleDimensions = new SizeF(96F, 96F);
         AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(700, 590);
+        ClientSize = new Size(700, 614);
         FormBorderStyle = FormBorderStyle.FixedSingle;
         StartPosition = FormStartPosition.CenterScreen;
         MaximizeBox = false;
@@ -445,7 +604,7 @@ internal sealed class OwnerForm : Form
         grid.Padding = new Padding(24, 18, 24, 14);
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        foreach (int height in new[] { 65, 73, 82, 231, 64 }) grid.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+        foreach (int height in new[] { 65, 73, 82, 255, 64 }) grid.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
         grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         Controls.Add(grid);
 
@@ -485,35 +644,38 @@ internal sealed class OwnerForm : Form
         moderation.Controls.Add(unban, 2, 1);
         Wide(grid, moderation, 2);
 
-        var playtest = Card(4, 6);
-        foreach (int height in new[] { 24, 35, 37, 24, 31 }) playtest.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+        var playtest = Card(4, 7);
+        foreach (int height in new[] { 24, 29, 35, 33, 24, 29 }) playtest.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
         playtest.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         playtest.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         playtest.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 58));
         playtest.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 123));
         playtest.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 112));
-        var onlineLabel = LabelText("Online player", 11, Cream, true);
+        onlineLabel = LabelText("Find an online player by name or ID", 10, Cream, true);
         playtest.Controls.Add(onlineLabel, 0, 0);
+        playtest.SetColumnSpan(onlineLabel, 4);
+        playerSearch = SearchBox("Search online player names and IDs");
+        playtest.Controls.Add(playerSearch, 0, 1);
+        playtest.SetColumnSpan(playerSearch, 4);
         onlinePlayers = Picker("Online player");
-        playtest.Controls.Add(onlinePlayers, 0, 1);
+        playtest.Controls.Add(onlinePlayers, 0, 2);
         playtest.SetColumnSpan(onlinePlayers, 2);
         god = Action("God mode", false);
         noclip = Action("Noclip", false);
-        playtest.Controls.Add(god, 2, 1);
-        playtest.Controls.Add(noclip, 3, 1);
+        playtest.Controls.Add(god, 2, 2);
+        playtest.Controls.Add(noclip, 3, 2);
         playerResult = LabelText("Waiting for the online roster.", 9, Muted, false);
-        playtest.Controls.Add(playerResult, 0, 2);
+        playtest.Controls.Add(playerResult, 0, 3);
         playtest.SetColumnSpan(playerResult, 4);
 
-        var searchLabel = LabelText("Find an item by name or section", 10, Cream, true);
-        playtest.Controls.Add(searchLabel, 0, 3);
-        playtest.SetColumnSpan(searchLabel, 4);
-        itemSearch = new TextBox { MaxLength = 100, Anchor = AnchorStyles.Left | AnchorStyles.Right, BorderStyle = BorderStyle.FixedSingle,
-            BackColor = Background, ForeColor = Cream, AccessibleName = "Search item names and sections", Margin = new Padding(0, 0, 8, 0) };
-        playtest.Controls.Add(itemSearch, 0, 4);
+        itemLabel = LabelText("Find an item by name or section", 10, Cream, true);
+        playtest.Controls.Add(itemLabel, 0, 4);
+        playtest.SetColumnSpan(itemLabel, 4);
+        itemSearch = SearchBox("Search item names and sections");
+        playtest.Controls.Add(itemSearch, 0, 5);
         playtest.SetColumnSpan(itemSearch, 4);
         itemPicker = Picker("Item name and section");
-        playtest.Controls.Add(itemPicker, 0, 5);
+        playtest.Controls.Add(itemPicker, 0, 6);
         playtest.SetColumnSpan(itemPicker, 2);
         quantity = new NumericUpDown { Minimum = 1, Maximum = 10, Value = 1, Width = 64,
             Anchor = AnchorStyles.Left, AccessibleName = "Quantity, 1 to 10", BackColor = Background, ForeColor = Cream };
@@ -522,9 +684,9 @@ internal sealed class OwnerForm : Form
         amount.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         amount.Controls.Add(LabelText("Qty", 10, Cream, false), 0, 0);
         amount.Controls.Add(quantity, 1, 0);
-        playtest.Controls.Add(amount, 2, 5);
+        playtest.Controls.Add(amount, 2, 6);
         give = Action("Give item", true);
-        playtest.Controls.Add(give, 3, 5);
+        playtest.Controls.Add(give, 3, 6);
         Wide(grid, playtest, 3);
 
         var lifecycle = Card(3, 1);
@@ -558,6 +720,7 @@ internal sealed class OwnerForm : Form
             if (selected != null) player.Text = selected.Id;
         };
         onlinePlayers.DropDownClosed += (sender, args) => BeginInvoke(new Action(UpdateRosterPicker));
+        playerSearch.TextChanged += (sender, args) => UpdateRosterPicker();
         itemSearch.TextChanged += (sender, args) => UpdateItemPicker();
         itemPicker.SelectedIndexChanged += (sender, args) => { if (!updatingPickers) UpdateButtons(); };
         itemPicker.DropDownClosed += (sender, args) => BeginInvoke(new Action(UpdateItemPicker));
@@ -584,6 +747,16 @@ internal sealed class OwnerForm : Form
         rosterRefresh = new System.Windows.Forms.Timer { Interval = 1000 };
         rosterRefresh.Tick += async (sender, args) => { if (Visible) await RefreshRoster(); };
         rosterRefresh.Start();
+        if (settings.GameFolder != null)
+        {
+            try { nativeUi = NativeUiChild.Start(root); }
+            catch (Exception error)
+            {
+                if (!(error is IOException || error is InvalidOperationException || error is UnauthorizedAccessException ||
+                    error is System.ComponentModel.Win32Exception)) throw;
+                SetFeedback("Native UI helper unavailable. The desktop hotkey remains enabled.");
+            }
+        }
         UpdateButtons();
     }
 
@@ -625,7 +798,7 @@ internal sealed class OwnerForm : Form
             using (var brush = new SolidBrush(highlight ? Color.FromArgb(72, 58, 39) : Background))
                 args.Graphics.FillRectangle(brush, args.Bounds);
             string title = valid ? picker.Items[args.Index].ToString() :
-                (picker.Items.Count == 0 ? (name == "Online player" ? "No players connected" : "No matching items") :
+                (picker.Items.Count == 0 ? (name == "Online player" ? "No matching players" : "No matching items") :
                 (name == "Online player" ? "Choose player" : "Choose an item"));
             var area = args.Bounds;
             area.Inflate(-5, 0);
@@ -633,6 +806,12 @@ internal sealed class OwnerForm : Form
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         };
         return picker;
+    }
+
+    private static TextBox SearchBox(string name)
+    {
+        return new TextBox { MaxLength = 100, Anchor = AnchorStyles.Left | AnchorStyles.Right, BorderStyle = BorderStyle.FixedSingle,
+            BackColor = Background, ForeColor = Cream, AccessibleName = name, Margin = new Padding(0, 0, 8, 0) };
     }
 
     private static Button Action(string title, bool emphasis)
@@ -676,7 +855,8 @@ internal sealed class OwnerForm : Form
             isForegroundGame = GameWindow(focus);
             release.Sample(IntPtr.Zero, false);
         }
-        if (confirming || (!isForegroundGame && !(Visible && focus == Handle)))
+        if (confirming || (!isForegroundGame && !(Visible && focus == Handle)) ||
+            (nativeUi != null && nativeUi.SuppressHotkey(Visible)))
         {
             release.Sample(IntPtr.Zero, false);
             return;
@@ -685,7 +865,7 @@ internal sealed class OwnerForm : Form
         if (GetForegroundWindow() != focus) { release.Sample(IntPtr.Zero, false); return; }
         if (!release.Sample(focus, down)) return;
         if (Visible) HidePanel(true);
-        else OpenPanel(focus);
+        else if (nativeUi == null || !nativeUi.SuppressHotkey(false)) OpenPanel(focus);
     }
 
     private async void OpenPanel(IntPtr game)
@@ -753,12 +933,14 @@ internal sealed class OwnerForm : Form
 
     private void UpdateRosterPicker()
     {
-        var next = roster != null && roster.Fresh(DateTimeOffset.UtcNow) ? roster.Players : new OnlinePlayer[0];
+        bool fresh = roster != null && roster.Fresh(DateTimeOffset.UtcNow);
+        var next = fresh ? OwnerCli.FilterPlayers(roster.Players, playerSearch.Text).ToArray() : new OnlinePlayer[0];
+        onlineLabel.Text = "Find an online player by name or ID" + (fresh ? "  ·  " + MatchCount(next.Length) : "");
         if (!onlinePlayers.DroppedDown && !onlinePlayers.Items.Cast<OnlinePlayer>().Select(row => row.ToString())
             .SequenceEqual(next.Select(row => row.ToString()), StringComparer.Ordinal))
         {
             var selected = onlinePlayers.SelectedItem as OnlinePlayer;
-            ReplaceItems(onlinePlayers, next, selected == null ? (next.Length == 1 ? 0 : -1) : Array.FindIndex(next, row => row.Id == selected.Id));
+            ReplaceItems(onlinePlayers, next, selected == null ? -1 : Array.FindIndex(next, row => row.Id == selected.Id));
         }
         UpdateButtons();
     }
@@ -782,9 +964,15 @@ internal sealed class OwnerForm : Form
         if (itemPicker.DroppedDown) return;
         var selected = itemPicker.SelectedItem as PlaytestItem;
         var next = OwnerCli.FilterItems(items, itemSearch.Text).ToArray();
+        itemLabel.Text = "Find an item by name or section  ·  " + (items.Length == 0 ? "Catalog unavailable" : MatchCount(next.Length));
         int index = selected == null ? -1 : Array.FindIndex(next, row => row.Section == selected.Section);
-        ReplaceItems(itemPicker, next, index < 0 && next.Length == 1 ? 0 : index);
+        ReplaceItems(itemPicker, next, index);
         UpdateButtons();
+    }
+
+    private static string MatchCount(int count)
+    {
+        return count == 0 ? "No matches" : count + (count == 1 ? " match" : " matches");
     }
 
     private void ReplaceItems(ComboBox picker, object[] entries, int selected)
@@ -937,6 +1125,7 @@ internal sealed class OwnerForm : Form
             keys.Dispose();
             autoRefresh.Dispose();
             rosterRefresh.Dispose();
+            if (nativeUi != null) nativeUi.Dispose();
             tray.Visible = false;
             tray.ContextMenuStrip.Dispose();
             tray.Dispose();

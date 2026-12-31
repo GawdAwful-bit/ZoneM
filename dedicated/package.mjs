@@ -46,6 +46,7 @@ for (const file of [
   'backup.mjs',
   'admin.mjs',
   'admin-items.json',
+  'owner-ui.mjs',
   'backup.bat',
   'restore.bat',
   'provision.mjs',

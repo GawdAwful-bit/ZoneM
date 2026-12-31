@@ -1,0 +1,60 @@
+-- Only appended by the disposable crowd harness.
+local step, deadline, completed = 0, 0, false
+local function result(text)
+    local file=io.open(getFS():update_path('$app_data_root$','zonem/menu-result.txt'),'wb')
+    if file then file:write(text,'\n');file:close() end
+end
+local function probe()
+    if completed then return end
+    local now=time_global()
+    if now < deadline then return end
+    if step==0 then
+        local data=snapshot()
+        if not data or not data.users[1] or not data.users[1].supported then return end
+        local ok,err=key(DIK_keys.DIK_F8)
+        if err then error(err) end
+        if not ok then return end
+        step,deadline=1,now+600
+        result('open')
+    elseif step==1 then
+        assert(window and window.state and #window.state.items>=160,'missing catalog')
+        get_console():execute('screenshot 1')
+        step,deadline=2,now+650
+    elseif step==2 then
+        window.lists.users.edit:SetText('VIEW')
+        window.lists.items.edit:SetText('AK-74')
+        step,deadline=3,now+650
+    elseif step==3 then
+        assert(window.lists.users.visible[1],'player search')
+        assert(window.lists.items.visible[1] and not window.lists.items.visible[7],'item search')
+        get_console():execute('screenshot 1')
+        window:Send('god')
+        step,deadline=4,now+200
+        result('filtered')
+    elseif step==4 then
+        if not window or not window.state.users[1].god then return end
+        if window.pending then return end
+        assert(window.item=='wpn_ak74','exact item match')
+        local count=0
+        db.actor:iterate_inventory(function(_,item) if item:section()=='wpn_ak74' then count=count+1 end end,db.actor)
+        window.before=count
+        window:Send('give')
+        step,deadline=5,now+300
+        result('granted-request')
+    elseif step==5 then
+        if not window or window.pending then return end
+        local count=0
+        db.actor:iterate_inventory(function(_,item) if item:section()=='wpn_ak74' then count=count+1 end end,db.actor)
+        if count<=window.before then return end
+        assert(count==window.before+1,'duplicate grant')
+        window:OnKeyboard(DIK_keys.DIK_ESCAPE,ui_events.WINDOW_KEY_PRESSED)
+        assert(not window and not Check_UI('ZoneMOwnerMenu'),'close failed')
+        completed=true
+        result('ok')
+    end
+end
+RegisterScriptCallback('actor_on_update',function()
+    if completed then return end
+    local ok,err=pcall(probe)
+    if not ok then result('error '..tostring(err));completed=true;reset() end
+end)

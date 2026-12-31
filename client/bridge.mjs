@@ -194,9 +194,18 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     pendingTravel,
     loading,
     lastPing = 0;
+  // Local owners pair the Windows panel with one Game folder. Remote servers
+  // cannot trigger this channel, even if they send playtest messages.
+  const localUI = controlled && ['127.0.0.1','localhost','::1'].includes(config.host ?? '127.0.0.1');
+  const uiReady = join(directory,'ui-ready.txt');
+  let uiBeat = 0;
   const transferFile = join(directory, 'travel.txt');
   const modFile = join(directory, 'mod.txt'), modAck = join(directory, 'mod-ack.txt');
   let pendingMod, itemCatalog;
+  function stopUI() {
+    if (localUI) rmSync(uiReady, {force:true});
+    uiBeat = 0;
+  }
   function clearMod() {
     pendingMod = undefined;
     for (const file of [modFile, modAck]) rmSync(file, {force:true});
@@ -231,6 +240,7 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     clearMod();
   }
   function resetScene() {
+    stopUI();
     clearMod();
     connection = randomUUID();
     scene = lastScene = state = undefined;
@@ -248,6 +258,11 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
   function nativePoll() {
     if (!controlled || !ready || !connection) return;
     pollMod();
+    const now = performance.now();
+    if (localUI && (!uiBeat || now-uiBeat >= 500)) {
+      writeFileSync(uiReady,connection.replaceAll('-','')+'\n');
+      uiBeat = now;
+    }
     const pending=new Map([...loot].filter(([id,r])=>!r.id || !applied.has(receiptScope+id)));
     const text = writeScene(scene, connection, grants, pending, vitals, pm, kits);
     if (text !== lastScene) {
@@ -328,6 +343,7 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
   }
   function disconnect() {
     session?.close();
+    stopUI();
     clearMod();
     if (loading) rmSync(transferFile, { force: true });
     serverLevel = loading = pendingTravel = undefined;

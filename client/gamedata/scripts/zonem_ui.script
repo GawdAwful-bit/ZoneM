@@ -1,0 +1,99 @@
+-- Native widget factories for ZoneM CUIScriptWnd dialogs.
+local dialogs = setmetatable({}, { __mode = "k" })
+local templates = "ui_debug_launcher.xml"
+local edit_node = "dbg_spawn_name_i:input_name"
+local edit_texture = "ui_inGame2_edit_box_2"
+
+local function bounds(widget, x, y, w, h)
+    widget:SetWndPos(vector2():set(x, y))
+    widget:SetWndSize(vector2():set(w, h))
+    return widget
+end
+
+local function dialog(wnd)
+    return assert(dialogs[wnd], "Call zonem_ui.init on the dialog first")
+end
+
+local function control(wnd, name)
+    local state = dialog(wnd)
+    assert(type(name) == "string" and name ~= "", "A native control needs a name")
+    assert(not state.names[name], "Duplicate native control " .. name)
+    return state
+end
+
+local function attach(wnd, widget)
+    wnd:AttachChild(widget)
+    widget:SetAutoDelete(true)
+end
+
+function init(wnd)
+    if not dialogs[wnd] then
+        local xml = CScriptXmlInit()
+        xml:ParseFile(templates)
+        dialogs[wnd] = { xml = xml, names = {} }
+    end
+    wnd:SetWndRect(Frect():set(0, 0, 1024, 768))
+    return wnd
+end
+
+function background(wnd, x, y, w, h)
+    dialog(wnd)
+    local panel = bounds(CUIStatic(), x, y, w, h)
+    panel:InitTexture("ui_icons_PDA_tooltips_back")
+    panel:SetStretchTexture(true)
+    panel:SetTextureColor(GetARGB(244, 28, 32, 36))
+    panel:Enable(false)
+    attach(wnd, panel)
+    return panel
+end
+
+function label(wnd, value, x, y, w, h, accent)
+    local xml = dialog(wnd).xml
+    local node = accent and "dbg_spawn_name_i:cap_name" or "dbg_main_console:ln"
+    local widget = bounds(xml:InitTextWnd(node, wnd), x, y, w, h)
+    widget:SetVTextAlignment(1) -- valCenter
+    widget:SetEllipsis(true)
+    widget:SetTextColor(accent and GetARGB(255, 227, 183, 108) or GetARGB(255, 226, 229, 231))
+    widget:SetText(value)
+    widget:Enable(false)
+    return widget
+end
+
+function text(widget, value)
+    if widget.TextControl then
+        widget:TextControl():SetText(value)
+    else
+        widget:SetText(value)
+    end
+end
+
+function button(wnd, name, value, x, y, w, h, fn)
+    local state = control(wnd, name)
+    assert(type(fn) == "function", "A native button needs a callback")
+    -- CUI3tButton's private texture child keeps its XML dimensions when
+    -- Lua resizes the hit rectangle. CUIButton draws in its own rectangle.
+    local widget = bounds(CUIButton(), x, y, w, h)
+    widget:InitTexture("ui_button_ordinary_e")
+    widget:SetStretchTexture(true)
+    local caption = widget:TextControl()
+    caption:SetFont(GetFontLetterica16Russian())
+    caption:SetTextColor(GetARGB(255, 237, 235, 226))
+    caption:SetElipsis(true)
+    caption:SetText(value)
+    attach(wnd, widget)
+    wnd:Register(widget, name)
+    wnd:AddCallback(name, ui_events.BUTTON_CLICKED, fn, wnd)
+    state.names[name] = true
+    return widget
+end
+
+function edit(wnd, name, x, y, w, h)
+    local state = control(wnd, name)
+    local widget = bounds(state.xml:InitEditBox(edit_node, wnd), x, y, w, h)
+    -- The XML initializer gives the edit a frame. Refresh that same
+    -- frame after changing the rectangle so its visible width follows.
+    widget:InitTexture(edit_texture)
+    wnd:Register(widget, name)
+    state.names[name] = true
+    return widget
+end

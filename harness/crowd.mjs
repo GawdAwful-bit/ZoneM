@@ -127,7 +127,7 @@ export function measureWalk(frames) {
   return { movingFrames, pausedFrames, worstStallMs };
 }
 
-function disposableGame(root, _dir, npcWalk, powers) {
+function disposableGame(root, _dir, npcWalk, powers, ownerMenu) {
   if (process.platform !== 'win32') throw Error('Monolith crowd runs require Windows');
   const exe = join(root, 'bin', 'AnomalyDX11.exe');
   for (const path of [exe, join(root, 'fsgame.ltx'), join(root, 'gamedata', 'scripts', 'zonem.script'),
@@ -179,6 +179,7 @@ function disposableGame(root, _dir, npcWalk, powers) {
     if (errors.length) throw new AggregateError(errors, 'Could not restore launcher test settings');
   }
   try {
+    if (ownerMenu) instrument(join(dirname(renderer), 'zonem_menu.script'), './owner-menu.script');
     if (npcWalk) instrument(renderer, './npc-walk.script');
     if (powers) instrument(join(dirname(renderer), 'zonem_admin.script'), './owner-flight.script');
     boot = prepareGame(root);
@@ -292,7 +293,7 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
   const accounts = Object.fromEntries([viewerId, ...cohort].map((id) => [id, randomBytes(32).toString('hex')]));
   const report = { version: 1, build: PLAYTEST, options, visibleCap: cap, phases: {} };
   const bots = [], recent = [];
-  let server, bridge, game, stopCpu, failure, lockOwned, mailboxOwned, disposed, expectExit = false;
+  let admin, panel, server, bridge, game, stopCpu, failure, lockOwned, mailboxOwned, disposed, expectExit = false;
   let phase = 'startup', viewer, actor, latest, movingSince, receivedStateAt;
   const fail = (error) => { failure ??= error; };
 
@@ -398,18 +399,40 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
     writeFileSync(join(dir, 'test.flag'), '', { flag: 'wx' });
     writeFileSync(join(dir, 'replica.txt'), 'client', { flag: 'wx' });
 
-    const adminItems = options.powers ? JSON.parse(readFileSync(new URL('../dedicated/admin-items.json', import.meta.url), 'utf8')) : undefined;
+    const adminItems = options.powers || options.ownerMenu ? JSON.parse(readFileSync(new URL('../dedicated/admin-items.json', import.meta.url), 'utf8')) : undefined;
     server = await startServer({ adminItems, ...(options.npcWalk && { simulation: walkSimulation() }), host, port: 0, accounts, maxPlayers: cohort.length + 1, dbPath: ':memory:',
       playtest: true, persistCharacters: false, maxVisible: cap });
     bridge = startBridge(dir, { host, port: server.port, id: viewerId, token: accounts[viewerId],
       build: PLAYTEST, run: token }, { onEvent: event, onError: fail });
-    game = await launchGame(root, dir, options.npcWalk, options.powers);
+    if (options.ownerMenu) {
+      const {startAdmin} = await import('../dedicated/admin.mjs');
+      const {startOwnerUi} = await import('../dedicated/owner-ui.mjs');
+      const local = join(dir, 'ui-fixture');
+      mkdirSync(local,{mode:0o700});
+      writeFileSync(join(local,'AdminOverlay.cfg'), 'gameFolder='+root+'\nhotkey=F8\n');
+      writeFileSync(join(local,'admin-items.json'), JSON.stringify(adminItems));
+      admin = startAdmin(local, {bannedFile:join(local,'banned.json'),onPlaytest:server.onPlaytest,getPlayers:server.getPlayers});
+      panel = startOwnerUi(local);
+    }
+    game = await launchGame(root, dir, options.npcWalk, options.powers, options.ownerMenu);
     game.exited.then(({ code, signal, error }) => {
       if (!expectExit) fail(error ?? Error(`Disposable game exited during ${phase} (${code ?? signal})`));
     });
     stopCpu = startCpuSampling(game, sampleProcess, () => phase);
 
     await settle('baseline viewer telemetry', 0, () => actor?.level === map && !!viewer);
+    if (options.ownerMenu) {
+      const result = join(dir, 'menu-result.txt');
+      const expires = performance.now() + 17000;
+      do {
+        poll();
+        report.ownerMenu = existsSync(result) ? readFileSync(result, 'utf8').trim() : 'waiting';
+        if (report.ownerMenu === 'ok' && server.getPlayers()[0]?.god) break;
+        if (report.ownerMenu.startsWith('error') || performance.now() >= expires)
+          throw Error('Owner dialog probe failed: ' + report.ownerMenu);
+        await sleep(50, undefined, {signal});
+      } while (true);
+    }
     await measure('baseline', options.baselineSeconds, 0);
     if (options.powers) {
       phase = 'owner controls';
@@ -493,6 +516,7 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
       } catch (error) { fail(error); }
       try { await game.dispose(); disposed = true; } catch (error) { fail(error); }
     }
+    try { panel?.close(); admin?.close(); } catch (error) { fail(error); }
     try { bridge?.stop(); } catch (error) { fail(error); }
     if (server) {
       report.server = server.stats();
@@ -529,7 +553,7 @@ export function parseCrowdArgs(args) {
   const settings = { peers: [24, 1, maxPeers], seconds: [15, 0.5, 900], 'baseline-seconds': [3, 0.5, 120],
     'startup-ms': [120000, 500, 300000], 'min-samples': [30, 1, 5000], 'p95-ms': [undefined, 1, 60000] };
   const { values } = parseArgs({ args, options: { game: { type: 'string' }, output: { type: 'string' },
-    disposable: { type: 'boolean' }, powers: { type: 'boolean' }, 'npc-walk': { type: 'boolean' }, ...Object.fromEntries(Object.keys(settings).map((key) => [key, { type: 'string' }])) } });
+    disposable: { type: 'boolean' }, powers: { type: 'boolean' }, 'owner-menu': { type: 'boolean' }, 'npc-walk': { type: 'boolean' }, ...Object.fromEntries(Object.keys(settings).map((key) => [key, { type: 'string' }])) } });
   if (!values.game || !values.output || !values.disposable)
     throw Error('Supply --game, --disposable, and a new --output report');
   const options = { game: resolve(values.game), output: resolve(values.output) };
@@ -541,6 +565,10 @@ export function parseCrowdArgs(args) {
     options[key.replace(/-(\w)/g, (_, letter) => letter.toUpperCase())] = value;
   }
   if (values.powers) options.powers = true;
+  if (values['owner-menu']) {
+    if (values.powers) throw Error('Run the power and UI probes separately');
+    options.ownerMenu = true;
+  }
   if (values['npc-walk']) {
     if (options.seconds + options.baselineSeconds > 30) throw Error('Use a short NPC walk of at most 30 seconds');
     options.npcWalk = true;
@@ -552,7 +580,7 @@ if (import.meta.main) {
   const args = process.argv.slice(2);
   if (args.includes('--help')) {
     console.log('Usage: node harness/crowd.mjs --game DIR --disposable --output REPORT [--peers N] [--seconds N] ' +
-      '[--npc-walk] [--powers] [--baseline-seconds N] [--startup-ms N] [--min-samples N] [--p95-ms N]');
+      '[--npc-walk] [--powers | --owner-menu] [--baseline-seconds N] [--startup-ms N] [--min-samples N] [--p95-ms N]');
   } else {
     const control = new AbortController();
     const interrupt = () => control.abort(Error('Crowd run interrupted'));

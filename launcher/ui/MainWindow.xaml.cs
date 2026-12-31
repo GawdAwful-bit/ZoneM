@@ -157,7 +157,7 @@ public partial class MainWindow : Window
         update = "";
         packageVersion = null;
         var versionPath = Path.Combine(Root, "payload", "version.txt");
-        var version = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.6.2";
+        var version = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.6.3";
         try
         {
             var stored = File.ReadAllText(versionPath).Trim();
