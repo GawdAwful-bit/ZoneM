@@ -2132,6 +2132,14 @@ local function crowd_sample(now)
     if measured and type(kib)=='number' and kib>=0 and kib<4294967296 then
         f:write(string.format('heap %d\n',math.floor(kib)))
     end
+    -- Match Anomaly's own raw indicator readers. Leave unavailable samples out.
+    local success,conditions=pcall(function()
+        return string.format('conditions %.6f %.6f %.6f %.6f %.6f %d\n',
+            actor_status.get_satienty(false), actor_status_thirst.get_water_deprivation(false),
+            db.actor.radiation, db.actor.bleeding, db.actor.power,
+            level.get_time_hours()*60+level.get_time_minutes())
+    end)
+    if success then f:write(conditions) end
     if ok then for _,row in ipairs(rows) do f:write(row,'\n') end end
     f:write('END\n')
     f:close()
@@ -2201,7 +2209,8 @@ local function update()
             local ok, err = pcall(zonem_render.accept, peers, now)
             if not ok then render_error = tostring(err) end
         end
-        if read_file('test.flag', 1024) ~= nil then
+        local diagnostics = read_file('test.flag', 1024)
+        if diagnostics and diagnostics ~= 'crowd-only' then
             local ok, rows = pcall(zonem_render.inspect)
             if not ok then render_error = tostring(rows) end
             if zonem_render.inspect_combat then

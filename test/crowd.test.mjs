@@ -7,6 +7,46 @@ import { Lua } from 'wasmoon-lua5.1';
 import { measureWalk, parseCrowdArgs, crowdHealth, readCrowdFrame, runCrowd } from '../harness/crowd.mjs';
 import { cordonSpawn } from '../src/world.mjs';
 
+test('isolated renderer control creates only visual roots, hides them, then removes each once',async()=>{
+  const args=['--game','.','--output','trace.json','--disposable','--attachment-seconds','20'];
+  assert.equal(parseCrowdArgs(args).hierarchyOnly,true);
+  assert.throws(()=>parseCrowdArgs([...args,'--powers']),/standalone/);
+  const lua=await Lua.create();
+  try {
+    const probe=readFileSync('harness/crowd-attachments.script','utf8');
+    await lua.doString(String.raw`
+      local call,reply,objects=nil,nil,{}
+      local made,animated,hidden,removed=0,0,0,0
+      local function getFS()return {update_path=function(_,_,path)return path end}end
+      local function crowd_rows()return true end
+      local db={actor={position=function()return {x=0,y=1,z=0}end}}
+      local motions={idle='idle'}
+      local function create_root(name)
+        made=made+1
+        local o={visible=true,set_position=function()end,get_attachment=function(self)return self.body end,
+          set_visible=function(self,v)assert(v==false);hidden=hidden+1;self.visible=v end,
+          get_visible=function(self)return self.visible end}
+        objects[name]=o;return o,true
+      end
+      local function player_body(o)
+        o.body={play_motion=function()animated=animated+1 end}
+        return o.body
+      end
+      local level={add_visual_attachment=function()end,get_attachment=function(name)return objects[name]end,
+        remove_attachment=function(name)objects[name]=nil;removed=removed+1 end}
+      io.open=function()return {close=function()end,read=function()return call end,
+        write=function(_,value)reply=value end}end
+      ${probe}
+      for _,phase in ipairs({'carriers','bodies','hidden','released'}) do
+        call=phase..' 30\n'
+        assert(crowd_rows({1},{}));assert(reply~=call)
+        assert(crowd_rows({},{}));assert(crowd_rows({},{}));assert(reply==call)
+      end
+      assert(made==30 and animated==30 and hidden==30 and removed==30 and not next(objects))
+    `);
+  } finally {lua.global.close()}
+});
+
 const token = 'a'.repeat(32);
 
 test('real test-only crowd observer records heap size without requesting collection',async()=>{
@@ -21,6 +61,10 @@ test('real test-only crowd observer records heap size without requesting collect
       end
       local function path(name) return name end
       local zonem_render={crowd_rows=function() return {'p alpha 1 1 1 1'} end}
+      local actor_status={get_satienty=function(visual)assert(not visual);return 0.75 end}
+      local actor_status_thirst={get_water_deprivation=function()return 0.12 end}
+      local db={actor={radiation=0.01,bleeding=0,power=0.41}}
+      local level={get_time_hours=function()return 23 end,get_time_minutes=function()return 59 end}
       local mode,output=nil,''
       local function collectgarbage(arg) mode=arg;return 248.75 end
       io.open=function() return {
@@ -33,6 +77,8 @@ test('real test-only crowd observer records heap size without requesting collect
     `);
     const result=readCrowdFrame(raw,token);
     assert.equal(result.luaKiB,248);
+    assert.deepEqual(result.conditions,{satiety:0.75,waterDeprivation:0.12,radiation:0.01,bleeding:0,stamina:0.41,minute:1439});
+    assert.throws(()=>readCrowdFrame(raw.replace('1439','1440'),token),/condition/);
     assert.equal(result.peers[0].id,'alpha');
   } finally {lua.global.close()}
 });
@@ -94,10 +140,11 @@ function demo(t, settings) {
 }
 
 test('real loopback server and bridge cap a moving crowd and clean up after departure', { timeout: 20000 }, async (t) => {
-  const instance = demo(t, { peers: 48, p95Ms: 50, afterSeconds:0.6 });
+  const instance = demo(t, { peers: 48, p95Ms: 50, afterSeconds:0.6, stationarySeconds:0.65 });
   const report = await instance.execute();
   assert.equal(report.phases.baseline.expectedPerBatch, 0);
   assert.equal(report.phases.baseline.luaKiB.first,200);
+  assert.equal(report.phases.stationary.luaKiB.peak,247);
   assert.equal(report.phases.crowd.luaKiB.peak,247);
   assert.deepEqual(report.phases.after.luaKiB,{first:200,peak:200,last:200});
   assert.equal(report.phases.crowd.expectedPerBatch, 47);

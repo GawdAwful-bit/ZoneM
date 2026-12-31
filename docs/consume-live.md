@@ -43,6 +43,10 @@ A native-use failure after the debit fails the run and keeps the committed debit
 - **xrRazom `8fe4b7a`.** `xrr_item_intent_send.cpp` recognizes an empty eatable leaving peer inventory and sends `XRR_INV_RM_CONSUMED`. `xrr_rpc_player_sync.cpp::xrr_handle_inv_item_op` resolves the sender's avatar, attempts to destroy its held entity, and removes the peer inventory row. `xrr_peer_db.cpp::XrrPeerDb::save` persists inventory in the save sidecar. ZoneM's independent client processes use the server-owned SQLite receipt here. The test's native readback does not replace that authority.
 - **Pinned Monolith `5bfd2f8`.** The native quick-use and actor event paths in `ActorInput.cpp` and `Actor_Events.cpp` consult `_G.CInventory__eat` before applying stock use. The stock Anomaly inventory uses the same veto in `ui_inventory.script::Action_Use`. `CScriptGameObject::eat` calls `CInventory::Eat`, where `CEatableItem::UseBy` applies stock influence and decrements uses. The engine defaults stock bread to one use. The online probe calls the veto entry point and observes the later stock callback driven by the authorized production client. [Pinned references](references.md)
 
+## Online native result on December 31
+
+Both real games joined Cordon with no bread. The disposable server delivered a single ledger lot to Alpha. The normal pre-use callback blocked immediate consumption until a committed server receipt, followed by one deferred native use. During a 26-second outage and reconnect Bravo stayed online. A fresh Alpha process received no replacement and SQLite retained exactly one unit spent. All five checks passed on the expanded development path. This uses bread as the representative single-use section. The other 13 sections have stock-data and automated evidence only.
+
 ## Focused verification
 
 ```powershell

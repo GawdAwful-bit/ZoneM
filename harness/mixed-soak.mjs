@@ -116,6 +116,7 @@ function observerReport(observer, botIds, now) {
     npcRows: client.scene?.rows?.length ?? null,
     down: client.scene?.down ?? null, hp:client.native?.inventory?.hp ?? null,
     ...(frame?.luaKiB!==undefined && {luaKiB:frame.luaKiB}),
+    ...(frame?.conditions && {conditions:frame.conditions}),
     expectedBots: count(frame?.peers, (row) => row.expected && botIds.has(row.id)),
     visibleBots: count(frame?.peers, (row) => row.visible && botIds.has(row.id)),
     peakVisibleBots: observer.peakVisible, missedBatches: observer.missed ?? 0,

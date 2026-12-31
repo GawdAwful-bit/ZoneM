@@ -27,6 +27,27 @@ Compare the change in private bytes over the sampled duration of each phase with
 
 CoP's `Actor_Network.cpp` and xrRazom's `xrr_peer_avatar.cpp` implement `net_Destroy` for actors. ZoneM uses script attachments, so the relevant pinned engine cleanup is `CLevel::remove_child` and `script_attachment` destruction. The harness checks the actual attachment hierarchy during departure. That check cannot prove that native allocation was reclaimed.
 
+## Isolating growth on December 31
+
+On the same disposable DX11 client, 30 moving peers added 126.91 MiB of private committed memory over 90 seconds. A subsequent 45 seconds with no peers added 0.43 MiB. The Lua heap remained around 29 MiB. Repeating with stationary peers reproduced the growth. Removing the individual equipment, animation and bone probes through `--hierarchy-only` still added 44.45 MiB in a 30-second stationary phase and 36.59 MiB in a 30-second moving phase.
+
+To separate rendering from networking use `--attachment-seconds 20 --stationary-seconds 30 --seconds 30 --baseline-seconds 15 --after-seconds 15 --peers 30` on the standalone crowd command. The harness temporarily appends a script to a private, unshared copy of the renderer, then restores the original. The control uses visual-only roots without ALife objects. It calls the production carrier and body creation functions once. No synthetic peers join until after the control objects have been removed. Every transition requires a receipt and the normal crowd hierarchy check stays active.
+
+| Phase | Seconds | Change in private MiB |
+| --- | ---: | ---: |
+| Empty baseline | 15 | +3.26 |
+| 30 visible carriers | 20 | +6.32 |
+| Add animated bodies | 20 | +23.93 |
+| Same roots hidden | 20 | 0.00 |
+| Control objects removed | 20 | 0.00 |
+| 30 stationary peers | 30 | +37.39 |
+| 30 walking peers | 30 | +45.97 |
+| All peers gone | 15 | +0.14 |
+
+The pinned `Level.cpp` updates attachments every frame. `script_attachment::RenderAt` checks visibility before submitting a dynamic visual. The comparison narrows the growth to an active drawing path. It does not identify an allocator or prove which engine subsystem retained memory. The harness uses ZoneM pings while peers stand still to meet the existing 15-second input deadline. Rechecked CoP and Monolith ping handling in `Level_network_compressed_updates.cpp` and xrRazom's keepalive messages. All 20 targeted crowd, mixed session and sampler checks passed.
+
+Paired test traces also collect Anomaly's raw satiety and water-deprivation values, radiation, bleeding, stamina and time when available. The test observer reads the same `actor_status.get_satienty(false)` and `actor_status_thirst.get_water_deprivation(false)` values as the stock scripts. It does not modify survival conditions. CoP and Monolith update satiety through ActorCondition and xrRazom's player bridge accounts for early-outs in UpdateCondition. No cause can be assigned to the previous downing from a later run.
+
 ## References and limits
 
 CoP draws frame and renderer statistics in `xrEngine/Stats.cpp`. Its level loop advances Lua collection. xrRazom's `net/xrr_perf_probe.cpp` reports windowed frame time and stutters. Both xrRazom and pinned Monolith run the collector in `src/xrGame/Level.cpp`. These paths do not supply a continuous comparison across independent game processes that exit and restart. ZoneM retains the in-game frame samples, reads the Lua counter without advancing the collector, and uses Windows process counters for native private memory. See [source revisions](references.md) and [mixed run](mixed-soak.md).

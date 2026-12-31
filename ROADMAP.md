@@ -205,6 +205,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Restore the [starter PM](docs/loadout.md) on a fresh game after firing, reloading and transferring rounds. Verify one pickup after owner disconnect and server restart in SQLite tests.
 - [x] Deduct a [native medkit use](docs/medical.md) and restore the remaining dose after server and game restarts. Verify that the recipient retains zero kits.
 - [x] Verify [one stock consumable](docs/consume-live.md) across connection loss, receipt replay, same-process recovery and cold client restart in two games.
+- [x] [Confirm the online stock use path with two native games](docs/consume-live.md#online-native-result-on-december-31). One bread debit, one deferred use and no replacement after outage or fresh game process.
 - [x] Verify [14 one-use food sections](docs/food-sections.md) against the stock extraction and test independent approvals, delayed counts and retries. Native trials of the expanded path are pending.
 - [x] Connect a [single-use stock bread request](docs/consume-live.md) to the normal authenticated scene and server inventory ledger. Verify denial, identity changes, retries and delayed inventory counts in automated tests. The online DX11 run remains pending.
 - [ ] Reconcile use, loss and consumption of all native gear against server ownership. Keep personal game saves out of the multiplayer lifecycle.
@@ -268,6 +269,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] [Recover 32 connections](docs/mixed-soak.md#short-32-connection-test) from a shared outage and dedicated restart with two real clients in a 90-second run.
 - [x] [Rehearse mixed travel](docs/mixed-travel.md) with 32 connections, two real games, two native maps, a shared outage and a dedicated restart. All 27 checks passed.
 - [x] [Complete a protected reconnect and map travel rehearsal](docs/mixed-soak.md#protected-native-follow-up). Both native games split, met in Garbage and reunited in Cordon after the 32-connection drop and restart. All 27 checks passed.
+- [x] [Reproduce client memory growth with only visible attachments](docs/native-usage.md#isolating-growth-on-december-31) in a real DX11 game with no synthetic peers. Hiding those same models stopped growth during the control.
 - [ ] Resolve [sustained client memory growth](docs/mixed-soak.md#december-31-endurance-result). The 125-minute 32-connection phase passed but the full run stopped with both real observers down before final travel. Verify survival and travel independently.
 - [ ] Run [multi-hour soaks](docs/soak.md) with mixed real and synthetic clients, map churn, network degradation and recovery from server failure. Record builds, configuration and results for repeatability.
 - [x] Publish [0.4 Windows packages](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.4.0-playtest.1), [build instructions, compatibility and rollback](docs/releases.md). Verify fresh private provisioning, a staged legacy world upgrade, a signed 0.3 launcher update and two-client recovery with optional gameplay modules off.

@@ -42,6 +42,14 @@ export function readCrowdFrame(text, token) {
     if(!boundedInt(raw) || Number(raw)>=4294967296)throw Error('Invalid Lua heap reading');
     luaKiB=Number(raw);
   }
+  let conditions;
+  if(rows[0]?.startsWith('conditions ')) {
+    const fields=rows.shift().split(' ').slice(1);
+    if(fields.length!==6 || fields.slice(0,5).some(x=>!/^[-]?\d+(?:\.\d+)?$/.test(x) || Math.abs(Number(x))>100)
+        || !boundedInt(fields[5]) || Number(fields[5])>=1440)throw Error('Invalid native condition reading');
+    const [satiety,waterDeprivation,radiation,bleeding,stamina,minute]=fields.map(Number);
+    conditions={satiety,waterDeprivation,radiation,bleeding,stamina,minute};
+  }
   if (rows.length > 128) throw Error('Too many crowd telemetry rows');
   const ids = new Set();
   const peers = rows.map((row) => {
@@ -53,7 +61,7 @@ export function readCrowdFrame(text, token) {
     if (visible > body || body > root) throw Error('Invalid crowd attachment hierarchy');
     return { id, expected, root, body, visible };
   });
-  return { seq, frame, engineMs, errors, durations: durations.map(Number), peers, ...(luaKiB!==undefined && {luaKiB}) };
+  return { seq, frame, engineMs, errors, durations: durations.map(Number), peers, ...(conditions && {conditions}), ...(luaKiB!==undefined && {luaKiB}) };
 }
 
 export function crowdHealth(frame, count, recentRosters) {
@@ -141,7 +149,7 @@ export function measureWalk(frames) {
   return { movingFrames, pausedFrames, worstStallMs };
 }
 
-function disposableGame(root, _dir, npcWalk, powers, ownerMenu, busyPm) {
+function disposableGame(root, _dir, npcWalk, powers, ownerMenu, busyPm, attachmentSeconds) {
   if (process.platform !== 'win32') throw Error('Monolith crowd runs require Windows');
   const exe = join(root, 'bin', 'AnomalyDX11.exe');
   for (const path of [exe, join(root, 'fsgame.ltx'), join(root, 'gamedata', 'scripts', 'zonem.script'),
@@ -193,6 +201,7 @@ function disposableGame(root, _dir, npcWalk, powers, ownerMenu, busyPm) {
     if (errors.length) throw new AggregateError(errors, 'Could not restore launcher test settings');
   }
   try {
+    if (attachmentSeconds) instrument(renderer,'./crowd-attachments.script');
     if (busyPm) instrument(join(dirname(renderer), 'zonem.script'), './busy-pm.script');
     if (ownerMenu) instrument(join(dirname(renderer), 'zonem_menu.script'), './owner-menu.script');
     if (npcWalk) instrument(renderer, './npc-walk.script');
@@ -255,6 +264,10 @@ function openPeer(port, id, token, index, center, fail, rifle) {
     peer.next = now + 100;
     if (rifle) session.send({type:'scene',seq:++sceneSequence,inventory:{weapon:'wpn_ak74',loaded:30,reserve:0,hp:0.33},actions:[]});
     if (length <= 0.03) {
+      if (!peer.pingAt || now >= peer.pingAt) {
+        session.send({type:'ping'});
+        peer.pingAt=now+3000;
+      }
       peer.placed = true;
       return;
     }
@@ -438,7 +451,7 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
     mkdirSync(dir);
     mailboxOwned = true;
     writeFileSync(join(dir, tokenFile), token + '\n', { flag: 'wx' });
-    if (!options.ownerMenu) writeFileSync(join(dir, 'test.flag'), '', { flag: 'wx' });
+    if (!options.ownerMenu) writeFileSync(join(dir, 'test.flag'), options.hierarchyOnly?'crowd-only':'', { flag: 'wx' });
     writeFileSync(join(dir, 'replica.txt'), 'client', { flag: 'wx' });
 
     const adminItems = options.powers || options.ownerMenu ? JSON.parse(readFileSync(new URL('../dedicated/admin-items.json', import.meta.url), 'utf8')) : undefined;
@@ -472,7 +485,7 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
       admin = startAdmin(local, {bannedFile:join(local,'banned.json'),onPlaytest:server.onPlaytest,getPlayers:server.getPlayers});
       panel = startOwnerUi(local);
     }
-    game = await launchGame(root, dir, options.npcWalk, options.powers, options.ownerMenu, options.busyPm);
+    game = await launchGame(root, dir, options.npcWalk, options.powers, options.ownerMenu, options.busyPm,options.attachmentSeconds);
     if(helper) backgroundClient(helper,dirname(root),game.child,{abort:fail});
     game.exited.then(({ code, signal, error }) => {
       if (!expectExit) fail(error ?? Error(`Disposable game exited during ${phase} (${code ?? signal})`));
@@ -512,6 +525,21 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
       } while (true);
     }
     await measure('baseline', options.baselineSeconds, 0);
+    if(options.attachmentSeconds) {
+      for (const name of ['carriers','bodies','hidden','released']) {
+        phase='setting up '+name;
+        const text=name+' '+Math.min(cap,cohort.length)+'\n';
+        writeFileSync(join(dir,'attachment-request.txt'),text);
+        const reply=join(dir,'attachment-reply.txt');
+        const deadline=performance.now()+8000;
+        while(!existsSync(reply) || readFileSync(reply,'utf8')!==text) {
+          poll();
+          if(performance.now()>deadline)throw Error('Attachment probe timeout at '+name);
+          await sleep(50,undefined,{signal});
+        }
+        await measure(name,options.attachmentSeconds,0);
+      }
+    }
     if (options.ownerMenu) {
       const observed = [report.firstPm, report.lastPm];
       const expected = options.busyPm
@@ -589,6 +617,7 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
     for (let i = 0; i < cohort.length; i++) bots.push(openPeer(server.port, cohort[i], accounts[cohort[i]], i, viewer, fail, options.powers && i === 0));
     const target = Math.min(cap, cohort.length);
     await settle('full crowd and attachment placement', target, () => bots.every((bot) => bot.placed));
+    if(options.stationarySeconds)await measure('stationary',options.stationarySeconds,target);
     const initialMoves = bots.map((bot) => bot.moved);
     movingSince = performance.now();
     await measure('crowd', options.seconds, target);
@@ -605,6 +634,10 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
     phase = 'departure';
     for (const bot of bots.splice(0)) bot.close();
     await settle('crowd departure and attachment cleanup', 0, () => recent.at(-1)?.roster === '');
+    if(options.hierarchyOnly) {
+      if(existsSync(join(dir,'rendered.txt'))) throw Error('Client did not suppress the detailed bone probe');
+      report.hierarchyOnly=true;
+    }
     report.departureVerified = true;
     if(options.afterSeconds)await measure('after',options.afterSeconds,0);
     if (options.p95Ms !== undefined && report.phases.crowd.timing.p95MsUpper > options.p95Ms)
@@ -657,9 +690,9 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
 }
 
 export function parseCrowdArgs(args) {
-  const settings = { 'after-seconds': [undefined,0.5,300], peers: [24, 1, maxPeers], seconds: [15, 0.5, 900], 'baseline-seconds': [3, 0.5, 120],
+  const settings = { 'attachment-seconds':[undefined,2,120], 'stationary-seconds':[undefined,0.5,300], 'after-seconds': [undefined,0.5,300], peers: [24, 1, maxPeers], seconds: [15, 0.5, 900], 'baseline-seconds': [3, 0.5, 120],
     'startup-ms': [120000, 500, 300000], 'min-samples': [30, 1, 5000], 'p95-ms': [undefined, 1, 60000] };
-  const { values } = parseArgs({ args, options: { 'background-server':{type:'string'}, game: { type: 'string' }, output: { type: 'string' },
+  const { values } = parseArgs({ args, options: { 'hierarchy-only':{type:'boolean'}, 'background-server':{type:'string'}, game: { type: 'string' }, output: { type: 'string' },
     disposable: { type: 'boolean' }, powers: { type: 'boolean' }, 'owner-menu': { type: 'boolean' }, 'busy-pm': { type: 'boolean' }, 'npc-walk': { type: 'boolean' }, ...Object.fromEntries(Object.keys(settings).map((key) => [key, { type: 'string' }])) } });
   if (!values.game || !values.output || !values.disposable)
     throw Error('Supply --game, --disposable, and a new --output report');
@@ -670,6 +703,10 @@ export function parseCrowdArgs(args) {
         (['peers', 'startup-ms', 'min-samples'].includes(key) && !Number.isInteger(value))))
       throw Error(`--${key} must be within ${min}–${max}`);
     options[key.replace(/-(\w)/g, (_, letter) => letter.toUpperCase())] = value;
+  }
+  if(values['hierarchy-only'] || options.attachmentSeconds) {
+    if(values.powers||values['npc-walk']||values['owner-menu'])throw Error('Use hierarchy-only with a standalone crowd');
+    options.hierarchyOnly=true;
   }
   if(values['background-server'])options.backgroundServer=resolve(values['background-server']);
   if (values.powers) options.powers = true;
@@ -692,7 +729,7 @@ if (import.meta.main) {
   const args = process.argv.slice(2);
   if (args.includes('--help')) {
     console.log('Usage: node harness/crowd.mjs --game DIR --disposable --output REPORT [--peers N] [--seconds N] ' +
-      '[--npc-walk] [--powers | --owner-menu [--busy-pm]] [--baseline-seconds N] [--after-seconds N] [--background-server DIR] [--startup-ms N] [--min-samples N] [--p95-ms N]');
+      '[--npc-walk] [--powers | --owner-menu [--busy-pm]] [--baseline-seconds N] [--stationary-seconds N] [--after-seconds N] [--hierarchy-only] [--attachment-seconds N] [--background-server DIR] [--startup-ms N] [--min-samples N] [--p95-ms N]');
   } else {
     const control = new AbortController();
     const interrupt = () => control.abort(Error('Crowd run interrupted'));
