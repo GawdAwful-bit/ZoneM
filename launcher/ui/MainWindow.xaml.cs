@@ -138,8 +138,6 @@ public partial class MainWindow : Window
         SaveName.IsEnabled = ready && PlayerName.Text != savedName;
         DirectButton.IsEnabled = ready && !string.IsNullOrWhiteSpace(DirectAddress.Text);
         JoinButton.IsEnabled = ready && currentList && installed && selection is { joinable: true };
-        CordonCaseTip.Visibility = JoinButton.IsEnabled && string.Equals(selection?.map, "Cordon", StringComparison.OrdinalIgnoreCase)
-            ? Visibility.Visible : Visibility.Collapsed;
         FavoriteButton.IsEnabled = ready && currentList && selection is not null;
         FavoriteButton.Content = selection?.favorite == true ? "Remove from favorites" : "Add to favorites";
         RemoveButton.Visibility = tab == "private" ? Visibility.Visible : Visibility.Collapsed;
@@ -158,7 +156,7 @@ public partial class MainWindow : Window
             .All(file => File.Exists(Path.Combine(Root, "Game", file)));
 
         var versionPath = Path.Combine(Root, "payload", "version.txt");
-        var version = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.4.0";
+        var version = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.5.0";
         try
         {
             if (File.Exists(versionPath))

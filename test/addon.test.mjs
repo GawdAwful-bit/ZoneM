@@ -83,3 +83,13 @@ test('Lua actor -> files -> TCP server -> peer -> Lua probe and quit', { timeout
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('stock stash, declined drop and interrupted offer keep the original ammo box', async () => {
+  const lua = await Lua.create();
+  try {
+    lua.ctx.source = source + '\n' + readFileSync('test/native-drop.lua', 'utf8');
+    await lua.doString('assert(loadstring(source))()');
+  } finally {
+    lua.global.close();
+  }
+});

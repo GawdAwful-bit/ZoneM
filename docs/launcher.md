@@ -1,4 +1,4 @@
-# ZoneM 0.4 launcher for Windows x64
+# ZoneM 0.5 launcher for Windows x64
 
 See the [Cordon playtest](playtest.md) for setup and the two-player checklist.
 

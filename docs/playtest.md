@@ -1,6 +1,6 @@
-# ZoneM 0.4 Cordon playtest · Windows x64
+# ZoneM 0.5 Cordon playtest · Windows x64
 
-This build tests two players joining the same headless server, seeing each other and moving around Rookie Village. Use matching 0.4 clients and server. The server owns character positions and a shared supply case. Ordinary NPCs, damage, equipment contents, inventory, quests and Anomaly saves are local. Avoid combat and stay in Cordon.
+Use matching 0.5 clients and server for a two-player test in Rookie Village. Anomaly populates Cordon through its normal simulation. ZoneM shares movement, time, weather, player health, PM pistol shots and dropped 9×18 FMJ ammunition. Nearby named NPCs such as Wolf and Fanatic share movement corrections and nonlethal damage. Random squads, mutants, NPC deaths, most inventory, camps, stashes and quests still run separately on each PC. Use disposable characters and stay in Cordon.
 
 ## Joining with a private invite
 
@@ -10,16 +10,13 @@ This build tests two players joining the same headless server, seeing each other
 4. Select your profile in **Private** and choose **Join server**. Wait through the loading screens. The first join starts in Rookie Village. Subsequent joins restore the last accepted Cordon position by default. Check the ZoneM line at the top for nearby players or connection status.
 5. Exit Anomaly before joining another session. The launcher stays open to run the connection. Each launch creates a fresh local Anomaly game and uses isolated playtest autosaves. The server remembers your ZoneM character separately.
 
-## Try the shared case
+## Playing together
 
-Look down between the two starting positions inside the building in Rookie Village. The HUD shows the case distance and controls.
-
-- Press **J** within 2.5 metres to pick up the case. Try taking it at the same time as the other player. Only one player can own it.
-- Stand within three metres of a friend and press **K** to hand it over. The nearest visible player is the recipient.
-- Press **J** while carrying it to drop it at your feet. An abandoned case returns to the starting room after about five minutes.
-- Walk a few metres and reconnect. Check the saved position and owner. Place the case back in the starting room before exploring.
-
-The case is a ZoneM object. It does not appear in Anomaly's inventory. These controls use the J and K physical keys on a US keyboard.
+- Start close to each other. Look for Wolf and Fanatic in the village. The server chooses one game to report each recognized NPC's movement. The other game keeps its own AI, so paths and combat decisions can still differ.
+- Use your PM normally. Your teammate receives the gunshot event. Remote player models are visual only. There is no shared PvP hit detection.
+- To revive a downed player, stand within 2.5 metres and press **Z**. They return with 35% health. If alone, press **Z** after 20 seconds to recover.
+- Drop a box of standard **9×18 FMJ** from your backpack onto level ground nearby. Wait for it to settle. Your friend can pick it up using Anomaly's usual interaction. Other items and storage remain local.
+- The server saves positions. Health, NPC state and ammo transfers are session-only. Avoid disconnecting during a transfer. Each new game starts with a PDA and PM.
 
 ## Joining through the browser
 
@@ -27,9 +24,9 @@ For an advertised server, select it in **Internet**. Only custom directories nee
 
 After installation, **Update** becomes available when the launcher finds a newer signed full launcher ZIP from a GitHub prerelease. Select **Update** and confirm. The launcher verifies and stages the download, closes so the updater can replace `ZoneM.exe` and the bundled files, then reopens. [Update details](launcher.md#updates)
 
-## Upgrading a 0.3 host
+## Upgrading an older host
 
-Stop the old server cleanly. Keep the previous folder intact as a rollback copy. Extract the 0.4 server into a new folder. Copy your existing `server.cfg`, account file, TLS files, configured data directory and private `playtest-*` folders into the new server, keeping their relative paths. Copy any custom directory override and password file you use. Start the new server. Preserve the old world before its first 0.4 start. Never run two servers against the same database. Existing personal invites keep working when the game endpoint, certificate and credentials are unchanged.
+Stop the old server cleanly. Keep the previous folder intact as a rollback copy. Extract the 0.5 server into a new folder. Copy your existing `server.cfg`, account file, TLS files, configured data directory and private `playtest-*` folders into the new server, keeping their relative paths. Copy any custom directory override and password file you use. Start the new server. Preserve the old world before its first 0.5 start. Never run two servers against the same database. Existing personal invites keep working when the game endpoint, certificate and credentials are unchanged.
 
 ## Hosting
 
@@ -47,16 +44,18 @@ Run `start.bat` and leave the console open. On the server PC, use your own invit
 
 ## Unattended developer check
 
-Use Node.js 24, two disposable 0.4 launcher installations with Anomaly already installed, and a separate extracted 0.4 server package. Run from the repository root. The default mode uses private TLS invites over loopback. The harness checks both clients’ movement and recovery after a server restart, then closes both games.
+Use Node.js 24, two disposable 0.5 launcher installations with Anomaly already installed, and a separate extracted 0.5 server package. Run from the repository root. The default mode uses private TLS invites over loopback. The harness checks both clients’ movement and recovery after a server restart, then closes both games.
 
 ```powershell
-npm run playtest -- --alpha C:/Test/A --bravo C:/Test/B --server C:/Test/Server
+npm run playtest -- --alpha C:/Test/A --bravo C:/Test/B --server C:/Test/Server --native
 ```
+
+With `--native`, the harness fires a real pistol, triggers the before-death callback, revives the second actor and transfers a box through the engine pickup callback. It compares NPC positions, adjusts Fanatic’s health in one disposable game and reads both health values back. Never use this option on a personal save.
 
 Add `--internet` to test the **Internet** discovery and player identity path. The harness starts a temporary HTTPS directory on loopback, advertises the game server, verifies that each client discovers it and retains its own player ID, and checks that the listing disappears after shutdown.
 
 ```powershell
-npm run playtest -- --alpha C:/Test/A --bravo C:/Test/B --server C:/Test/Server --internet
+npm run playtest -- --alpha C:/Test/A --bravo C:/Test/B --server C:/Test/Server --native --internet
 ```
 
 Both modes run the launcher backend directly. Test the WPF controls, an actual remote connection and how animations look separately. Keep reports under `artifacts/playtest-*/` private because the harness stores temporary credentials there.

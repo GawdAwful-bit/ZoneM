@@ -1,3 +1,4 @@
+import { createScene } from './scene.mjs';
 import net from 'node:net';
 import tls from 'node:tls';
 import { timingSafeEqual } from 'node:crypto';
@@ -68,6 +69,7 @@ export async function startServer({
   const interval = 1000 / tickRate;
   const store = openStore(dbPath, enabled, playtest, moduleRegistry, moduleSettings);
   const world = store.world;
+  const scene = playtest ? createScene(geometry) : undefined;
   const players = new Map(),
     connections = new Set();
   const resumes = new Map();
@@ -113,17 +115,11 @@ export async function startServer({
 
   function depart(player) {
     players.delete(player.pose.id);
+    scene?.leave(player.pose.id);
     audit('leave', player.pose.id);
     notify('player.leave', player);
   }
 
-  function announceSupply() {
-    const data = encode(world.supply());
-    for (const { socket } of players.values()) {
-      if (socket.writableLength > 524288) socket.destroy();
-      else if (!socket.destroyed && !socket.writableEnded) socket.write(data);
-    }
-  }
   function accept(socket) {
     socket.setNoDelay(true);
     socket.setEncoding('utf8');
@@ -146,7 +142,7 @@ export async function startServer({
       const now = performance.now();
       tokens = Math.min(80, tokens + (now - last) * 0.04);
       last = now;
-      tokens -= m?.type === 'command' || m?.type === 'interact' ? 5 : 1;
+      tokens -= m?.type === 'scene' ? 2 : m?.type === 'command' ? 5 : 1;
       if (tokens < 0 || socket.writableLength > 524288) return reject('OVERLOADED', true);
       if (!m || typeof m !== 'object' || Array.isArray(m)) return reject('BAD_FRAME', true);
       if (!player) {
@@ -198,7 +194,7 @@ export async function startServer({
         if (!validYaw(m)) return reject('INVALID_YAW', true);
         const { id, level, x, y, z } = m;
         if (playtest && level !== 'l01_escape') return reject('CORDON_ONLY', true);
-        let spawn, slot, character;
+        let spawn, slot, character, downUntil;
         if (playtest) {
           const recent = resumes.get(id);
           resumes.delete(id);
@@ -206,6 +202,7 @@ export async function startServer({
           slot = 0;
           while (occupied.has(slot)) slot++;
           const resumed = recent && recent.until > now && m.run === recent.run && typeof m.run === 'string';
+          if (resumed) downUntil = recent.downUntil;
           if (persistCharacters) {
             try {
               character = world.character(id);
@@ -232,7 +229,6 @@ export async function startServer({
         if (usingProfile) player.pose.name = m.name;
         if (world) {
           try {
-            if (world.maintain(players)) announceSupply();
             world.checkpoint([player]);
           } catch (error) {
             audit('save-error', id);
@@ -240,6 +236,7 @@ export async function startServer({
           }
         }
         players.set(id, player);
+        if (downUntil !== undefined) scene.resumeDown(id, downUntil);
         audit('join', id);
         notify('player.join', player);
         metrics.peakPlayers = Math.max(metrics.peakPlayers, players.size);
@@ -257,10 +254,15 @@ export async function startServer({
           restored: !!character?.spawn,
         });
         if (world) {
-          send(world.supply());
           send(world.clock());
         }
       } else if (m.type === 'move') {
+        if (scene?.down(player.pose.id) && validPosition(m)) {
+          const p = player.pose;
+          if (Math.hypot(m.x - p.x, m.y - p.y, m.z - p.z) > 0.45)
+            return send({ type: 'correction', pose: p });
+          Object.assign(m, { x: p.x, y: p.y, z: p.z, flags: (p.flags ?? 0) | 1 });
+        }
         const code = move(player, m, now, geometry);
         if (playtest && (code === 'TOO_FAST' || code === 'OBSTRUCTED')) {
           metrics.rejected++;
@@ -269,11 +271,9 @@ export async function startServer({
         }
         if (code) return reject(code);
         metrics.moves++;
-      } else if (world && m.type === 'interact') {
-        const code = world.interact(player.pose, m, players, Date.now(), geometry);
-        send({ type: 'interaction', code });
-        if (['TAKEN', 'DROPPED', 'GIVEN'].includes(code)) announceSupply();
-        else send(world.supply());
+      } else if (scene && m.type === 'scene') {
+        const frame = scene.update(player.pose, m, now);
+        if (frame) send(frame);
       } else if (m.type === 'command') {
         const result = store.execute(player.pose.id, m);
         send({ type: 'result', request: typeof m.request === 'string' ? m.request : null, ...result });
@@ -305,6 +305,7 @@ export async function startServer({
           resumes.set(player.pose.id, {
             run: player.run,
             pose: player.pose,
+            downUntil: scene.downUntil(player.pose.id),
             until: performance.now() + 120000,
           });
         }
@@ -365,7 +366,6 @@ export async function startServer({
       nextSave = start + 2000;
       try {
         world.checkpoint(players.values());
-        if (world.maintain(players)) announceSupply();
       } catch (e) {
         audit('save-error');
         console.error('World checkpoint failed', e.code);

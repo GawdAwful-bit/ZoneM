@@ -22,7 +22,7 @@ Update this file in the same change as each milestone. Link the test or report t
 
 ## 1B. Installation and server browser · playtest
 
-The [two-player Cordon playtest](docs/playtest.md) covers movement, visibility, connectivity, character persistence, world time, weather and a shared case. The 0.4 Windows packages passed 50 private checks and 54 browser checks on one PC. The next connectivity check requires an external player. Public discovery is covered in milestone 1C.
+The [two-player Cordon playtest](docs/playtest.md) now uses Anomaly’s normal Cordon population. Focus on shared NPCs, damage and ordinary inventory before optional gameplay modules. A friend connecting over the internet is still needed to verify external reachability.
 
 - [x] Build a [Windows dedicated server ZIP](docs/dedicated.md) with a bundled runtime, start script, validated `server.cfg`, account and TLS settings, module list, persistent database, logs and a generated private loopback invite. [Startup tests](test/dedicated.test.mjs)
 - [x] Build a [Windows launcher](docs/launcher.md) with drag and drop for a verified Anomaly 1.5.3 installation or the official full archive. Stage the game, Monolith MT and ZoneM inside its directory. [Installer tests](test/installer.test.mjs)
@@ -59,12 +59,16 @@ The [two-player Cordon playtest](docs/playtest.md) covers movement, visibility, 
 
 - [x] Pin Monolith MT 2026.12.26 and independently load the Cordon graph and static collision files on the server. Keep game data outside source and release archives.
 - [x] Persist a world epoch and send time-of-day and weather targets. Read both values back from the two real games. Local scripted effects can temporarily interrupt synchronization.
+- [x] Share movement and nonlethal health changes for nearby named Cordon NPCs. Read the positions back from both Monolith games. [Observer handoff tests](test/native.test.mjs)
+- [ ] Match dynamically populated squads and mutants across games, synchronize their targets, death and loot, and verify ownership transfer in the two-client harness. Keep Anomaly's population rules.
 - [ ] Assign stable IDs and authoritative lifetimes to objects, NPCs, mutants, anomalies and interactables. Synchronize level transitions and verify extended clock drift, emissions and sleeping.
 - [ ] Partition active and offline simulation. Verify a world advances with zero clients, then reconcile late joins, cross-level migration and AI ownership without duplication.
 
 ## 4. Gameplay consistency · active
 
-- [x] Verify one server-owned supply case with revision checks, concurrent pickup, handoff, drop, timed recovery and restart persistence. The [two-client harness](harness/playtest.mjs) passed 50 private-invite checks and 54 browser checks with optional local geometry. This case is separate from the stock inventory.
+- [x] Replicate player health, PM fire events and downed state. Exercise Anomaly's before-death callback and verify revival on the teammate's actual health bar. Verify short reconnect recovery in [scene tests](test/scene.test.mjs).
+- [x] Share a dropped box of 9×18 FMJ through Anomaly's backpack and pickup callbacks. Verify both reserve counts in the [two-game harness](harness/playtest.mjs).
+- [ ] Exercise actual lethal damage and contested transfers across latency and disconnects. Synchronize existing camps and stashes through native interactions.
 
 - [ ] Implement server-owned inventory, equipment, containers, pickups, drops and transfers. Race two clients for the same item and test disconnects mid-transfer.
 - [ ] Validate weapon use, ammunition, damage, hazards, healing, death and corpse state on the server. Test simultaneous hits and latency compensation.
@@ -75,7 +79,7 @@ The [two-player Cordon playtest](docs/playtest.md) covers movement, visibility, 
 - [x] Add consistent SQLite backup and guarded restore, opt-in local metrics and audit logging, and live access revocation.
 - [x] Register versioned module contracts, explicit query and command metadata, dependency ordering and transactional migrations. [Neutral contract tests](test/module-contracts.test.mjs) run without enabling the server-specific prototypes.
 
-- [x] Migrate legacy worlds, recover committed state after a writer crash and restore populated backups. The [recovery test](test/backup.test.mjs) checks both characters, their positions, the world ID, the shared case owner and revision, entity counts and the legacy balance.
+- [x] Migrate legacy worlds, recover committed state after a writer crash and restore populated backups. The [recovery test](test/backup.test.mjs) checks both characters, their positions, the world ID, entity counts and the legacy balance.
 - [ ] Provide administration, permissions, bans, audit logs, health metrics and graceful restarts. Test abusive traffic and resource limits.
 - [x] Add [versioned lifecycle events and private module settings](docs/modules.md) on main after 0.4. Verify a [separate example](examples/visits.mjs) upgrading from schema 1 to 2, stable character IDs, observer rollback and failure reports on a [dedicated server](test/dedicated.test.mjs). The signed 0.4 playtest remains unchanged.
 
@@ -85,5 +89,7 @@ The [two-player Cordon playtest](docs/playtest.md) covers movement, visibility, 
 - [x] Add a [bounded soak harness](docs/soak.md) for simulated movement, churn, stalled readers, mixed replication and telemetry.
 - [ ] Run multi-hour soaks with mixed real and synthetic clients, map churn, network degradation and recovery from server failure. Record builds, configuration and results for repeatability.
 - [x] Publish [0.4 Windows packages](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.4.0-playtest.1), [build instructions, compatibility and rollback](docs/releases.md). Verify fresh private provisioning, a staged legacy world upgrade, a signed 0.3 launcher update and two-client recovery with optional gameplay modules off.
+
+- [x] Verify [0.5 Windows packages](docs/releases.md#two-client-results) in two Monolith processes. All 56 private invite checks and 60 local directory checks passed. Verify a signed update from 0.4 and a private host migration on a copy.
 
 Only after these gates pass should server-specific gameplay development resume. Keep those extensions independently selectable and releasable.

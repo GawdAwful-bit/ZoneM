@@ -40,6 +40,8 @@ for (const file of [
   'store.mjs',
   'identity.mjs',
   'persistence.mjs',
+  'native.mjs',
+  'scene.mjs',
   'geometry.mjs',
 ])
   cpSync(resolve(root, 'src', file), resolve(out, 'src', file));

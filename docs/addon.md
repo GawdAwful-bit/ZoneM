@@ -38,3 +38,9 @@ Other scripts can read `zonem.peers`, an array of `{ id, x, y, z }` tables, and 
 Run the standalone stubs from the repository root with `lua test/addon.lua` using Lua 5.1. The stubs cover the file protocol and command gating. They do not verify engine-specific HUD bindings or screenshot behavior in a running game.
 
 Run `node --test test/renderer.test.mjs test/pair.test.mjs` for renderer Lua mocks and paired harness readback checks. Verify the visual blend and gait timing in a running two-client session.
+
+## Native game state
+
+The launcher uses ordinary Anomaly character creation in Cordon. ALife populates the level. The addon looks up existing named characters by story ID or unique stock section. It never spawns a replacement population. Every 250–350 ms it writes native observations to `native.txt` and consumes a complete `scene.txt` matching the current connection. The owner continues running local AI. Other clients limit position corrections to 1–12 metres on accessible navigation vertices, skip dialogue and leave dead NPCs alone. AI decisions, squad creation, loot and death can still diverge.
+
+The stock drop and pickup callbacks handle 9×18 FMJ. Only a settled, unparented box near the actor can be shared. The dropping player retains the original object until a claim succeeds. An unaccepted drop stays local. The other player receives a physical replica, with pickup gated on a server grant. Camps, stashes and other inventory are untouched. Disconnects during a claim are not transactional. The [playtest guide](playtest.md) documents the disposable two-game checks.

@@ -43,42 +43,28 @@ test('upgrades the legacy world and saves only server-accepted positions under s
   }
 });
 
-test('item ownership resists replay, forgery and distant transfers, survives restart and returns after abandonment', (t) => {
-  const path = temp(t);
-  let db = new DatabaseSync(path);
-  let world = openWorld(db);
-  const a = session('one'),
-    b = session('two', 1);
-  const players = new Map([
-    [a.pose.id, a],
-    [b.pose.id, b],
-  ]);
-  const send = (p, action, revision, target) =>
-    world.interact(p.pose, { action, revision, target }, players, 100);
-  const near = b.pose;
-  b.pose = { ...near, x: 100 };
-  assert.equal(send(b, 'take', 1), 'TOO_FAR');
-  assert.equal(send(a, 'take', 1), 'TAKEN');
-  assert.equal(send(b, 'take', 1), 'STALE_ITEM');
-  assert.equal(send(b, 'take', 2), 'OCCUPIED');
-  assert.equal(send(b, 'drop', 2), 'NOT_OWNER');
-  assert.equal(send(a, 'give', 2, 'two'), 'TOO_FAR');
-  b.pose = near;
-  assert.equal(send(a, 'give', 2, 'two'), 'GIVEN');
-  db.close();
-  db = new DatabaseSync(path);
+test('new worlds omit the retired table and character checkpoints preserve legacy data', (t) => {
+  const db = new DatabaseSync(temp(t));
   try {
-    world = openWorld(db);
-    assert.equal(world.supply().owner, 'two');
-    assert.equal(send(a, 'give', 2, 'two'), 'STALE_ITEM');
-    assert.equal(send(b, 'drop', 3), 'DROPPED');
-    assert.equal(world.supply().x, near.x);
-    assert.equal(send(a, 'take', 4), 'TAKEN');
-    assert.equal(world.maintain(players, 299900), false);
-    assert.equal(world.maintain(new Map(), 300200), false);
-    assert.equal(world.maintain(new Map(), 600000), true);
-    assert.equal(world.supply().owner, null);
-    assert.equal(world.supply().revision, 6);
+    const schema = db.prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name='world_items'");
+    openWorld(db);
+    assert.equal(schema.get(), undefined);
+    db.exec(`
+      CREATE TABLE world_items (
+        id TEXT PRIMARY KEY, revision INTEGER NOT NULL, owner TEXT,
+        x REAL NOT NULL, y REAL NOT NULL, z REAL NOT NULL, return_at INTEGER
+      );
+      INSERT INTO world_items VALUES ('case', 7, 'one', 1, 2, 3, 100);
+    `);
+    const originalSchema = schema.get();
+    const originalRows = db.prepare('SELECT * FROM world_items').all();
+    const world = openWorld(db);
+    const person = session('one');
+    person.characterId = world.character('one').id;
+    world.checkpoint([person]);
+    assert.equal(world.character('one').id, person.characterId);
+    assert.deepEqual(schema.get(), originalSchema);
+    assert.deepEqual(db.prepare('SELECT * FROM world_items').all(), originalRows);
   } finally {
     db.close();
   }
@@ -101,10 +87,6 @@ test('clock advances through empty periods and restarts, geometry and flags guar
   assert.equal(move(a, { ...update, flags: 8 }, 100), 'INVALID_FLAGS');
   assert.equal(move(a, update, 100), undefined);
   assert.equal(a.pose.flags, 7);
-  assert.equal(
-    second.world.interact(a.pose, { action: 'take', revision: 1 }, new Map(), future, blocked),
-    'TOO_FAR',
-  );
   second.close();
 });
 

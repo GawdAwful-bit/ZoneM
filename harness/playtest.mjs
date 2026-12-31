@@ -28,6 +28,7 @@ const { values } = parseArgs({
     bravo: { type: 'string' },
     server: { type: 'string' },
     internet: { type: 'boolean', default: false },
+    native: { type: 'boolean', default: false },
     geometry: { type: 'string' },
   },
 });
@@ -114,13 +115,14 @@ process.on('SIGTERM', cancel);
 const deadline = setTimeout(() => control.abort(Error('Playtest timed out')), 190000);
 const checks = [];
 const sample = () =>
-  clients.map(({ id, pid, actor, render, welcomes, gaits }) => ({
+  clients.map(({ id, pid, actor, render, welcomes, gaits, native, scene }) => ({
     id,
     pid,
     actor,
     render,
     welcomes,
     gaits: [...gaits],
+    native, scene,
   }));
 async function check(name, predicate, ms = 16000) {
   const limit = Date.now() + ms;
@@ -205,9 +207,9 @@ try {
             if (!c.firstWelcome) c.firstWelcome = m;
             c.welcome = m;
           }
-          if (m.type === 'supply') c.item = m;
           if (m.type === 'clock') c.clock = m;
-          if (m.type === 'interaction') c.outcome = m.code;
+          if (m.type === 'native') c.native = m;
+          if (m.type === 'scene') c.scene = m;
           if (m.type === 'state') c.state = m;
           if (m.type === 'actor') {
             c.actor = m;
@@ -244,21 +246,6 @@ try {
     await check('both clients joined a geometry-enabled server', () =>
       clients.every((c) => c.welcome.manifest.geometry),
     );
-  function caseMatches(c) {
-    if (!c.item) return false;
-    const { owner, revision } = c.item;
-    const expected = owner === null ? 'ground 1' : owner === c.id ? 'mine 0' : 'held 0';
-    try {
-      const text = readFileSync(join(c.dir, 'case-render.txt'), 'utf8');
-      if (text.startsWith('ERR')) throw Error(text);
-      return text === revision + ' ' + expected;
-    } catch (e) {
-      if (!['ENOENT', 'EBUSY', 'EPERM'].includes(e.code)) throw e;
-      return false;
-    }
-  }
-  const inSync = () =>
-    caseMatches(a) && caseMatches(b) && a.item.revision === b.item.revision && a.item.owner === b.item.owner;
   function skyMatches(c) {
     if (!c.clock) return false;
     try {
@@ -273,7 +260,16 @@ try {
     }
   }
   await check('both game clocks and weather match the server', () => clients.every(skyMatches));
-  await check('both clients render the shared case', () => inSync() && a.item.owner === null);
+  if (values.native) {
+    await check('native inventory samples', () => clients.every((c) => {
+      const file = join(c.dir, 'native-test.txt');
+      const status = existsSync(file) && readFileSync(file, 'utf8');
+      if (status && status.startsWith('ERR')) throw Error(status);
+      return c.native && c.scene;
+    }));
+    console.log('native inventory', clients.map((c) => c.native.inventory));
+    console.log('native NPCs', clients.map((c) => c.native.rows.map((n) => n.id)));
+  }
   await check(
     'independent persistent characters in the same world',
     () =>
@@ -283,7 +279,7 @@ try {
       a.welcome.worldId === b.welcome.worldId,
   );
   await sleep(1500);
-  await issue(b, 'lookdown');
+  await issue(b, 'probe');
   await sleep(500);
   await Promise.all(clients.map((c) => issue(c, 'screenshot')));
   await check('both screenshots', () =>
@@ -322,23 +318,48 @@ try {
     await issue(c, 'restore');
     await check(c.id + ' return observed', () => both() && Math.abs(c.actor.x - origin) < 0.2);
   }
-  await Promise.all(clients.map((c) => issue(c, 'usecase')));
-  await check(
-    'one winner for concurrent pickup and both clients remove the case',
-    () =>
-      inSync() &&
-      a.item.owner &&
-      clients.filter((c) => c.outcome === 'TAKEN').length === 1 &&
-      clients.some((c) => ['OCCUPIED', 'STALE_ITEM'].includes(c.outcome)),
-  );
-  const winner = a.item.owner === a.id ? a : b;
-  const recipient = winner === a ? b : a;
-  await issue(winner, 'givecase');
-  await check('nearby player receives the case', () => inSync() && a.item.owner === recipient.id);
-  await issue(recipient, 'usecase');
-  await check('both clients see the dropped case', () => inSync() && a.item.owner === null);
-  await issue(winner, 'usecase');
-  await check('pickup after drop', () => inSync() && a.item.owner === winner.id);
+  if (values.native) {
+    await issue(a, 'testweapon');
+    await check('engine fire callback and magazine decrement', () => {
+      const path = join(a.dir, 'weapon-test.txt');
+      if (!existsSync(path)) return false;
+      const text = readFileSync(path, 'utf8');
+      if (text && !text.startsWith('real fire confirmed')) throw Error(text);
+      return !!text;
+    }, 6500);
+    await check('other client receives real shot', () => b.scene.peers.some((p) => p.id === a.id && p.shots === 1));
+    await issue(b, 'downplayer');
+    await check('death callback intercepted and teammate sees zero HP', () =>
+      b.scene.down && b.native.inventory.hp < 0.1 && a.scene.peers.some((p) => p.id === b.id && p.hp === 0));
+    // The JS callback precedes the next mailbox publish and Lua sample.
+    const beforeRevive = a.native.seq;
+    await check('rescuer has consumed the downed state', () => a.native.seq > beforeRevive + 1);
+    await issue(a, 'revive');
+    await check('revive restores actual actor health', () => !b.scene.down && b.native.inventory.hp > 0.3 &&
+      b.native.inventory.hp < 0.45 && a.scene.peers.some((p) => p.id === b.id && p.hp > 0.3));
+    const original = a.native.inventory.reserve, other = b.native.inventory.reserve;
+    await issue(a, 'dropammo');
+    await check('native ammo removal and matching drop in both games', () =>
+      a.native.inventory.reserve < original && a.scene.drops.length === 1 &&
+      b.scene.drops[0]?.id === a.scene.drops[0].id, 9500);
+    const amount = original - a.native.inventory.reserve;
+    await sleep(1500);
+    await issue(b, 'takeammo');
+    await check('native reserve transferred exactly once', () => !a.scene.drops.length && !b.scene.drops.length &&
+      b.native.inventory.reserve === other + amount && a.native.inventory.reserve === original - amount, 7500);
+    await check('matching named NPC with one simulation owner', () =>
+      a.scene.rows.some((p) => b.scene.rows.some((q) => p.id === q.id && p.authority !== q.authority &&
+        Math.hypot(p.x-q.x, p.y-q.y, p.z-q.z) < 1.5)));
+    await check('at least two named NPCs within 2.5 metres across actual games', () =>
+      a.native.rows.filter((p) => b.native.rows.some((q) => p.id === q.id &&
+        Math.hypot(p.x-q.x, p.y-q.y, p.z-q.z) <= 2.5)).length >= 2);
+    const fan = 'esc_2_12_stalker_fanat';
+    const owner = clients.find((c) => c.scene.rows.some((p) => p.id === fan && p.authority));
+    if (!owner) throw Error('Fanatic is missing from the native population');
+    await issue(owner, 'npchealth');
+    await check('Fanatic nonlethal health change read back on both games', () => clients.every((c) =>
+      c.native.rows.some((p) => p.id === fan && p.hp >= 0.88 && p.hp <= 0.92)), 7000);
+  }
   const yaw = a.actor.yaw;
   await issue(a, 'turn');
   await check('heading replicated', () => both() && Math.abs(a.actor.yaw - yaw) > 0.3);
@@ -366,7 +387,6 @@ try {
           c.welcome.worldId === c.firstWelcome.worldId,
       ) && Math.abs(a.welcome.spawn.x - savedX) < 0.15,
   );
-  await check('case ownership survived the restart', () => inSync() && a.item.owner === winner.id);
   for (const c of [b, a]) {
     c.quitting = true;
     await issue(c, 'quit');
@@ -406,11 +426,14 @@ try {
         'link.txt',
         'test.flag',
         'rendered.txt',
-        'action.txt',
-        'case-render.txt',
+        'scene.txt',
+        'scene.txt.tmp',
+        'native.txt',
+        'native-test.txt',
+        'npc-test.txt',
+        'weapon-test.txt',
+        'sky-target.txt',
         'sky.txt',
-        'supply.txt',
-        'supply.txt.tmp',
       ]) {
         const file = join(c.dir, name);
         if (existsSync(file)) unlinkSync(file);

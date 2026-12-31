@@ -88,6 +88,7 @@ test('playtest isolates autosaves and restores configuration', (t) => {
   assert.equal(readFileSync(join(temp, 'fsgame.ltx'), 'utf8'), layout);
   assert.equal(args.at(-1), 'client(localhost)');
   assert.match(readFileSync(settings, 'utf8'), /rookie_village/);
+  assert.doesNotMatch(readFileSync(settings, 'utf8'), /new_game_test/);
   assert.throws(() => prepareGame(temp), /previous session/);
   restore();
   assert.equal(readFileSync(settings, 'utf8'), 'original');

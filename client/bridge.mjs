@@ -5,6 +5,45 @@ import { createInterface } from 'node:readline';
 import { connect } from './session.mjs';
 import { validPosition, validYaw, PLAYTEST } from '../src/world.mjs';
 
+const sceneID = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id);
+function readScene(data, connection) {
+  if (data.length > 4096 || !data.endsWith('END\n')) return;
+  const [header, ...lines] = data.trimEnd().split('\n');
+  const [key, seq, hp, weapon, loaded, reserve] = header.split(' ');
+  if (key !== connection || !Number.isSafeInteger(+seq) || !sceneID(weapon)) return;
+  const rows = [], actions = [];
+  for (const line of lines.slice(0, -1)) {
+    const [type, id, x, y, z, yaw, health, last] = line.split(' ');
+    if (type === 'n' && sceneID(id)) rows.push({ id, x: +x, y: +y, z: +z, yaw: +yaw, hp: +health });
+    if (type === 'a' && sceneID(y)) actions.push({ seq: +id, type: x, id: y, count: +z,
+      position: x === 'drop' ? { x: +yaw, y: +health, z: +last } : undefined });
+  }
+  const message = { type: 'scene', seq: +seq, inventory: { hp: +hp, weapon, loaded: +loaded, reserve: +reserve }, rows, actions };
+  if (JSON.stringify(message).length <= 3900) return message;
+}
+
+function writeScene(frame, connection, pending) {
+  const lines = [[connection, frame?.ack ?? 0, frame?.down ? 1 : 0, frame?.revives ?? 0, frame?.recover ?? 0].join(' ')];
+  if (frame) {
+    for (const p of frame.rows) {
+      if (!sceneID(p.id) || !validPosition(p) || !Number.isFinite(p.yaw) || !validYaw(p) ||
+          !(Number.isFinite(p.hp) && p.hp >= 0 && p.hp <= 1)) throw Error('Invalid native NPC');
+      lines.push(['n', p.id, p.x, p.y, p.z, p.yaw, p.hp, p.authority ? 1 : 0].join(' '));
+    }
+    for (const d of frame.drops) {
+      if (!sceneID(d.id) || !sceneID(d.source) || !validPosition(d) || !Number.isInteger(d.count) ||
+          d.count < 1 || d.count > 16) throw Error('Invalid native ammo');
+      lines.push(['d', d.id, d.x, d.y, d.z, d.count, d.source].join(' '));
+    }
+    for (const p of frame.peers) {
+      if (!sceneID(p.id) || !Number.isFinite(p.hp) || !Number.isSafeInteger(p.shots)) continue;
+      lines.push(['p', p.id, p.hp, p.shots].join(' '));
+    }
+  }
+  for (const [id, count] of pending) lines.push(['w', id, count].join(' '));
+  return lines.join('\n') + '\nEND\n';
+}
+
 export function parseActor(text) {
   if (text.length > 512 || !text.endsWith('\n')) return;
   const fields = text.slice(0, -1).split(' ');
@@ -49,49 +88,32 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     correction,
     stopped = false;
   const controlled = config.build === PLAYTEST;
-  let clock;
-  let link,
-    supply,
-    lastInput,
-    lastSupply,
-    feedback = '',
-    feedbackUntil = 0;
-  function publishSupply() {
-    if (!controlled) return;
-    const text =
-      ready && supply
-        ? [
-            supply.revision,
-            supply.owner === null ? 'ground' : supply.owner === config.id ? 'mine' : 'held',
-            supply.x,
-            supply.y,
-            supply.z,
-            performance.now() < feedbackUntil ? feedback : 'NONE',
-            clock?.minute ?? -1,
-            clock?.weather ?? 'off',
-          ].join(' ')
-        : 'offline';
-    if (text === lastSupply) return;
-    const file = join(directory, 'supply.txt');
-    writeFileSync(file + '.tmp', text + '\n');
-    renameSync(file + '.tmp', file);
-    lastSupply = text;
-  }
-  function interact() {
-    if (!controlled || !supply) return;
+  let connection, scene, lastScene, nativeSeq = -1;
+  const grants = new Map();
+  function nativePoll() {
+    if (!controlled || !ready || !connection) return;
+    const text = writeScene(scene, connection, grants);
+    if (text !== lastScene) {
+      const path = join(directory, 'scene.txt');
+      writeFileSync(path + '.tmp', text);
+      renameSync(path + '.tmp', path);
+      lastScene = text;
+    }
     let input;
     try {
-      input = readFileSync(join(directory, 'action.txt'), 'utf8');
-    } catch (e) {
-      if (e.code === 'ENOENT') return;
-      throw e;
+      input = readFileSync(join(directory, 'native.txt'), 'utf8');
+    } catch (error) {
+      if (error.code === 'ENOENT') return;
+      throw error;
     }
-    if (input === lastInput || input.length > 96) return;
-    const fields = /^(\d+) (\d+) (take|drop|give) ([a-zA-Z0-9_-]{1,40})\n$/.exec(input);
-    if (!fields) return;
-    lastInput = input;
-    session.send({ type: 'interact', revision: Number(fields[2]), action: fields[3], target: fields[4] });
+    const message = readScene(input, connection);
+    if (!message || message.seq === nativeSeq) return;
+    nativeSeq = message.seq;
+    session.send(message);
+    onEvent({ ...message, type: 'native' });
   }
+  let clock;
+  let link, lastSky;
   function publish(players) {
     if (controlled) {
       const nextLink = stopped
@@ -108,7 +130,10 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
         link = nextLink;
       }
     }
-    publishSupply();
+    if (controlled && clock && clock !== lastSky) {
+      writeFileSync(join(directory, 'sky-target.txt'), clock.minute + ' ' + clock.weather + '\n');
+      lastSky = clock;
+    }
     const enhanced = actor?.yaw !== undefined;
     const lines = [enhanced ? ['ZM2', command, verb, actor.seq].join(' ') : 'ZM1 ' + command + ' ' + verb];
     if (correction) lines[0] += ' ' + [correction.x, correction.y, correction.z, correction.yaw].join(' ');
@@ -132,8 +157,10 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
   }
   function disconnect() {
     session?.close();
-    session = state = supply = clock = undefined;
-    feedbackUntil = 0;
+    scene = connection = lastScene = undefined;
+    nativeSeq = -1;
+    grants.clear();
+    session = state = clock = undefined;
     ready = false;
     correction = undefined;
     verb = 'idle';
@@ -159,7 +186,18 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
         ++command;
       }
     }
+    if (controlled && msg.type === 'scene') {
+      for (const { id, count } of msg.grants) {
+        if (!sceneID(id) || !Number.isInteger(count) || count < 1 || count > 16) throw Error('Invalid native grant');
+        if (grants.size >= 16) grants.delete(grants.keys().next().value);
+        grants.set(id, count);
+      }
+      if (![msg.ack, msg.revives, msg.recover].every((n) => Number.isSafeInteger(n) && n >= 0))
+        throw Error('Invalid native status');
+      scene = msg;
+    }
     if (msg.type === 'welcome') {
+      connection = randomUUID();
       failures = 0;
       retryAt = 0;
       ready = true;
@@ -174,24 +212,6 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
       ['w_clear1', 'w_partly1', 'w_cloudy1', 'w_clear2'].includes(msg.weather)
     )
       clock = msg;
-    if (controlled && msg.type === 'supply') {
-      if (
-        !Number.isSafeInteger(msg.revision) ||
-        msg.revision < 1 ||
-        !validPosition(msg) ||
-        !(msg.owner === null || (typeof msg.owner === 'string' && /^[a-zA-Z0-9_-]{1,40}$/.test(msg.owner)))
-      )
-        throw Error('Invalid supply');
-      supply = msg;
-    }
-    if (
-      controlled &&
-      msg.type === 'interaction' &&
-      ['TAKEN', 'GIVEN', 'DROPPED', 'STALE_ITEM', 'TOO_FAR', 'NOT_OWNER', 'OCCUPIED'].includes(msg.code)
-    ) {
-      feedback = msg.code;
-      feedbackUntil = performance.now() + 1800;
-    }
     if (msg.type === 'error') throw Error(/^[A-Z_]{1,48}$/.test(msg.code) ? msg.code : 'SERVER_ERROR');
     onEvent(msg);
   }
@@ -224,7 +244,7 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     } else if (ready) {
       const { seq, x, y, z, yaw } = actor;
       session.send({ type: 'move', seq, x, y, z, yaw, flags: actor.flags });
-      interact();
+      nativePoll();
     }
     publish(state?.players ?? []);
   }
@@ -283,8 +303,12 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
           'alpha',
           'bravo',
           'turn',
-          'usecase',
-          'givecase',
+          'testweapon',
+          'npchealth',
+          'downplayer',
+          'revive',
+          'dropammo',
+          'takeammo',
           'crouch',
           'stand',
           'lookdown',

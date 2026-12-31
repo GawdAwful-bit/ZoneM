@@ -19,36 +19,7 @@ local function drop(id)
     tracks[id] = nil
 end
 
-local box_key,box_revision = 'zonem_shared_case',nil
-
-function supply(case)
-    local object=level.get_attachment(box_key)
-    if not case or case.state~='ground' then
-        if object then level.remove_attachment(box_key) end
-        box_revision=nil
-        return false
-    end
-    if not object then
-        object=level.add_attachment(box_key,[[dynamics\devices\dev_bolt\dev_bolt]])
-        object:ph_freeze(true)
-        object:set_collidable(false)
-        object:set_obstacle(false)
-        object:set_cam_collide(false)
-        object:set_ph_contact_callback(no_contact)
-        object:add_attachment("case",[[dynamics\equipments\quest\box_toolkit_3]])
-        box_revision=nil
-    end
-    if box_revision~=case.rev then
-        object:set_position(case.x,case.y+0.08,case.z)
-        box_revision=case.rev
-    end
-    local body=object:get_attachment("case")
-    if not body or not body:get_visible() then return false end
-    return true
-end
-
 function clear()
-    supply(nil)
     for id in pairs(tracks) do drop(id) end
 end
 

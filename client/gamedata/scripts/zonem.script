@@ -3,14 +3,15 @@ peers = {}
 last_command_id = 0
 local sequence, last_tick, last_hud = 0, nil, nil
 local registered, hud_active = false, false
-local origin,case,case_error,last_minute,sky_error
-local input_id=0
+local origin,last_minute,sky_error
+local native_clear
 local test_crouch=false
-local verbs = {idle=true, probe=true, screenshot=true, quit=true, step=true, walk=true, restore=true, alpha=true, bravo=true, turn=true, usecase=true, givecase=true,crouch=true,stand=true,lookdown=true}
+local verbs = {idle=true, probe=true, screenshot=true, quit=true, step=true, walk=true, restore=true, alpha=true, bravo=true, turn=true, dropammo=true,takeammo=true,testweapon=true,npchealth=true,downplayer=true,revive=true,crouch=true,stand=true,lookdown=true}
 local rendering, last_frame, refreshed, render_error
 local function reset()
     if rendering then pcall(zonem_render.clear) end
-    case,case_error,last_minute,sky_error=nil,nil,nil,nil
+    last_minute,sky_error=nil,nil
+    if native_clear then pcall(native_clear) end
     peers, last_frame, refreshed, origin, last_tick = {}, nil, nil, nil, nil
 end
 
@@ -107,20 +108,734 @@ local function closest(pos)
     return nearest,distance
 end
 
-local function interact(key)
-    if not case or not db or not db.actor or not refreshed or time_global()-refreshed>2500 then return end
-    local action,target
-    if key==36 then -- J
-        action=case.state=='mine' and 'drop' or 'take'
-    elseif key==37 then -- K
-        action='give'
-        target=closest(db.actor:position())
-    else return end
-    local f=io.open(path('action.txt'),'wb')
-    if not f then return end
-    input_id=input_id+1
-    f:write(string.format('%d %d %s %s\n',input_id,case.rev,action,target and target.id or '-'))
-    f:close()
+local zonem_weapon_sender, zonem_weapon_registered
+local zonem_weapon_probe, zonem_weapon_test_hooks
+local zonem_weapon_test_sections = { wpn_pm = true, wpn_pm_actor = true, wpn_pb = true }
+
+local function zonem_weapon_log(message)
+    if read_file('test.flag',1024)~=nil then
+        local f=io.open(path('weapon-test.txt'),'wb')
+        if f then f:write(message); f:close() end
+    end
+    if type(printf) == 'function' then pcall(printf, 'ZoneM weapon test: %s', message) end
+end
+
+local function zonem_weapon_fired(shooter, weapon)
+    local actor = db and db.actor
+    if not actor or not shooter or not weapon or shooter:id() ~= actor:id() then return end
+    local probe = zonem_weapon_probe
+    if probe and probe.pressed and probe.actor_id == actor:id() and probe.weapon_id == weapon:id() then
+        probe.saw_shot = true
+    end
+    local ok, err = pcall(zonem_weapon_sender,weapon:section(),weapon:get_ammo_in_magazine())
+    if not ok then zonem_weapon_log('shot sender failed: ' .. tostring(err)) end
+end
+
+local function register_weapon(send_shot)
+    if type(send_shot) ~= 'function' then return false, 'missing shot sender' end
+    if not callback or callback.weapon_fired == nil or type(RegisterScriptCallback) ~= 'function' then
+        return false, 'weapon fire callback unavailable'
+    end
+    zonem_weapon_sender = send_shot
+    if not zonem_weapon_registered then
+        RegisterScriptCallback('actor_on_weapon_fired', zonem_weapon_fired)
+        zonem_weapon_registered = true
+    end
+    return true
+end
+
+local function zonem_weapon_release(probe)
+    if not probe.pressed then return end
+    probe.pressed = false
+    level.release_action(probe.key)
+end
+
+local function zonem_weapon_finish(message)
+    local probe = zonem_weapon_probe
+    zonem_weapon_probe = nil
+    if not probe then return end
+    local ok, err = pcall(zonem_weapon_release, probe)
+    if not ok then zonem_weapon_log('input release failed: ' .. tostring(err)) end
+    zonem_weapon_log(message)
+end
+
+local function zonem_weapon_test_step()
+    local probe = zonem_weapon_probe
+    local actor = db and db.actor
+    if not actor or actor:id() ~= probe.actor_id or not actor:alive() or level.name() ~= 'l01_escape' then
+        return zonem_weapon_finish('actor or level changed')
+    end
+    local now = time_global()
+    if now < probe.start or now >= probe.deadline then
+        return zonem_weapon_finish(probe.attempted and 'no confirmed round' or 'pistol did not draw')
+    end
+
+    local weapon = actor:active_item()
+    if not weapon or weapon:id() ~= probe.weapon_id then
+        if probe.attempted then zonem_weapon_finish('pistol became inactive') end
+        return
+    end
+    if probe.saw_shot then
+        -- Release outside the native OnShot stack, after FireTrace consumed ammo.
+        zonem_weapon_release(probe)
+        if weapon:get_ammo_in_magazine() < probe.ammo then
+            zonem_weapon_finish('real fire confirmed by callback and magazine decrease')
+        end
+    elseif probe.attempted then
+        if now >= probe.release_at then zonem_weapon_finish('no fire callback after input pulse') end
+    elseif weapon:get_state() == 0 then -- CHudItem::eIdle, after the draw animation.
+        probe.ammo = weapon:get_ammo_in_magazine()
+        if probe.ammo <= 0 then return zonem_weapon_finish('pistol is unloaded') end
+        probe.attempted, probe.pressed = true, true
+        probe.release_at = now + 250
+        probe.deadline = now + 600
+        level.press_action(probe.key)
+    end
+end
+
+local function zonem_weapon_test_update()
+    if not zonem_weapon_probe then return end
+    local ok, err = pcall(zonem_weapon_test_step)
+    if not ok then zonem_weapon_finish('probe API failed: ' .. tostring(err)) end
+end
+
+local function zonem_weapon_test_reset()
+    zonem_weapon_finish('actor unloaded during test')
+end
+
+-- Call only through an explicit disposable-game command gated by test.flag.
+local function test_weapon()
+    if zonem_weapon_probe then return false, 'test already active' end
+    if not zonem_weapon_registered then return false, 'register_weapon must succeed first' end
+    if not level or type(level.press_action) ~= 'function' or type(level.release_action) ~= 'function' or
+        type(bind_to_dik) ~= 'function' or not key_bindings then
+        return false, 'scripted fire input unavailable'
+    end
+    local actor = db and db.actor
+    if not actor or not actor:alive() or actor:get_current_holder() or level.name() ~= 'l01_escape' then
+        return false, 'test requires a living, unmounted Cordon actor'
+    end
+    local key = bind_to_dik(key_bindings.kWPN_FIRE)
+    if type(key) ~= 'number' or key <= 0 then return false, 'fire action is unbound' end
+
+    local slot, pistol
+    for i = 2, 3 do
+        local item = actor:item_in_slot(i)
+        if item and zonem_weapon_test_sections[item:section()] and item:get_ammo_in_magazine() > 0 then
+            slot, pistol = i, item
+            break
+        end
+    end
+    if not pistol then return false, 'slot a loaded PM or PB first' end
+    if not zonem_weapon_test_hooks then
+        RegisterScriptCallback('actor_on_update', zonem_weapon_test_update)
+        RegisterScriptCallback('actor_on_net_destroy', zonem_weapon_test_reset)
+        zonem_weapon_test_hooks = true
+    end
+    local now = time_global()
+    zonem_weapon_probe = { actor_id = actor:id(), weapon_id = pistol:id(), start = now, deadline = now + 2500, key = key }
+    if actor:active_slot() ~= slot then
+        local ok, err = pcall(actor.activate_slot, actor, slot)
+        if not ok then
+            zonem_weapon_finish('could not draw pistol: ' .. tostring(err))
+            return false, 'could not draw pistol'
+        end
+    end
+    return true, 'queued'
+end
+
+
+-- Each ID below is both a story ID and an exact character spawn section in stock Anomaly 1.5.3.
+local native_npc_ids = {
+    "esc_2_12_stalker_wolf",
+    "esc_2_12_stalker_fanat",
+    "devushka",
+    "esc_2_12_stalker_trader",
+    "esc_smart_terrain_5_7_loner_mechanic_stalker",
+    "esc_main_base_trader_mlr",
+    "esc_3_16_military_trader",
+}
+local native_npc_known = {}
+for _, id in ipairs(native_npc_ids) do native_npc_known[id] = true end
+
+local function native_npc_number(value, limit)
+    return type(value) == "number" and value == value and math.abs(value) <= limit
+end
+
+local function native_npc_ready()
+    return db and db.actor and level and level.name and level.name() == "l01_escape"
+        and db.OnlineStalkers
+end
+
+local function native_npc_lookup(id)
+    -- Stock _g.script resolves the story ID to the current engine ID and then
+    -- uses level.object_by_id. Offline objects never produce a game_object.
+    local object = get_story_object and get_story_object(id)
+    if object and object:section() == id then return object end
+    for _,handle in ipairs(db.OnlineStalkers) do
+        local npc=level.object_by_id(handle)
+        if npc and npc:section()==id then return npc end
+    end
+end
+
+local function native_npc_heading(yaw)
+    return (yaw + math.pi) % (2 * math.pi) - math.pi
+end
+
+local function native_npc_sample(id)
+    local npc = native_npc_lookup(id)
+    if not npc then return end
+    local p, dir = npc:position(), npc:direction()
+    local hp = npc:alive() and npc.health or 0
+    if not p or not dir or not native_npc_number(hp, 100)
+        or not native_npc_number(p.x, 100000) or not native_npc_number(p.y, 100000)
+        or not native_npc_number(p.z, 100000) then return end
+    local yaw = dir:getH()
+    if not native_npc_number(yaw, 2 * math.pi) then return end
+    return {id=id, x=p.x, y=p.y, z=p.z, yaw=native_npc_heading(yaw), hp=math.max(0, math.min(1, hp))}
+end
+
+local function native_npcs()
+    local rows = {}
+    if not native_npc_ready() then return rows end
+    for _, id in ipairs(native_npc_ids) do
+        local ok, row = pcall(native_npc_sample, id)
+        if ok and row then rows[#rows+1] = row end
+    end
+    return rows
+end
+
+local function native_npc_mapped(npc, p)
+    local vertex = level.vertex_id(p)
+    if type(vertex) ~= "number" or vertex < 0 or vertex >= 4294967295
+        or not npc:accessible(vertex) then return false end
+    local mapped = level.vertex_position(vertex)
+    return mapped and (mapped.x-p.x)^2 + (mapped.z-p.z)^2 <= 1.5^2
+        and math.abs(mapped.y-p.y) <= 1.5
+end
+
+local function native_npc_apply(row)
+    local npc = native_npc_lookup(row.id)
+    if not npc or not npc:alive() or npc:is_talking() or row.hp <= 0 then return false end
+    local changed = false
+    local hp = npc.health
+    -- Accept shared damage even on the machine controlling movement.
+    if native_npc_number(hp, 100) and hp - row.hp > 0.01 then
+        npc.health = row.hp
+        changed = true
+    end
+    if row.authority then return changed end
+    local p = npc:position()
+    if p then
+        local d2 = (p.x-row.x)^2 + (p.y-row.y)^2 + (p.z-row.z)^2
+        -- SetNpcPosition invalidates the AI path and animation movement.
+        -- Use it for bounded corrections onto the local navigation graph.
+        if d2 > 1^2 and d2 <= 12^2 then
+            local target = vector():set(row.x, row.y, row.z)
+            if native_npc_mapped(npc, target) then
+                npc:set_npc_position(target)
+                changed = true
+            end
+        end
+    end
+    local direction = npc:direction()
+    if direction and math.abs(native_npc_heading(row.yaw - direction:getH())) > 0.2 then
+        npc:set_desired_direction(vector():set(-math.sin(row.yaw), 0, math.cos(row.yaw)))
+        changed = true
+    end
+    return changed
+end
+
+local function native_sync(rows)
+    if type(rows) ~= "table" or not native_npc_ready() then return 0 end
+    local seen, changed = {}, 0
+    for _, row in ipairs(rows) do
+        if type(row) == "table" and native_npc_known[row.id] and not seen[row.id]
+            and native_npc_number(row.x, 100000) and native_npc_number(row.y, 100000)
+            and native_npc_number(row.z, 100000) and native_npc_number(row.yaw, math.pi + 0.000001)
+            and native_npc_number(row.hp, 1) and row.hp >= 0 then
+            seen[row.id] = true
+            local ok, updated = pcall(native_npc_apply, row)
+            if ok and updated then changed = changed + 1 end
+        end
+    end
+    return changed
+end
+
+-- Read native stock on the actor update thread. Keep the returned scalars only.
+local function native_inventory_count(value, field)
+    assert(type(value) == 'number' and value >= 0 and value <= 4294967295 and value % 1 == 0,
+        'invalid native ' .. field)
+    return value
+end
+
+local function native_inventory_section(item)
+    local section = item:section()
+    assert(type(section) == 'string' and section ~= '', 'invalid native item section')
+    return section
+end
+
+local function read_native_inventory(actor)
+    local hp = actor.health
+    assert(type(hp) == 'number' and hp == hp and hp > -math.huge and hp < math.huge, 'invalid native health')
+
+    local weapon, loaded = '-', 0
+    local active = actor:active_item()
+    if active and active:is_weapon() then
+        weapon = native_inventory_section(active)
+        loaded = native_inventory_count(active:get_ammo_in_magazine(), 'magazine count')
+    end
+
+    local items = {}
+    actor:iterate_inventory(function(_, item)
+        local section = native_inventory_section(item)
+        local count = item:is_ammo() and native_inventory_count(item:ammo_get_count(), 'reserve round count') or 1
+        if count > 0 then items[section] = (items[section] or 0) + count end
+        return false
+    end, actor)
+
+    return { hp = hp, weapon = weapon, loaded = loaded, items = items }
+end
+
+local function native_inventory()
+    local actor = db and db.actor
+    if not actor then return nil, 'native actor unavailable' end
+    local ok, snapshot = pcall(read_native_inventory, actor)
+    if not ok then return nil, tostring(snapshot) end
+    return snapshot
+end
+
+local drop_section = "ammo_9x18_fmj"
+local drop_sender, drop_previous_pickup, drop_pickup_wrapper
+local drop_flags
+local drop_pending, drop_objects, drop_world = {}, {}, {}
+local drop_claims, drop_delivered = {}, {}
+local drop_serial = 0
+
+local function drop_id(value)
+    return type(value) == "string" and #value <= 64 and value:match("^[A-Za-z0-9]+$") ~= nil
+end
+
+local function drop_count(value)
+    return type(value) == "number" and value >= 1 and value <= 16 and value % 1 == 0
+end
+
+local function drop_coord(value)
+    return type(value) == "number" and math.abs(value) <= 100000
+end
+
+local function drop_actor()
+    local actor = db and db.actor
+    if actor and actor:alive() then return actor end
+end
+
+local function drop_dist2(a, b)
+    return (a.x - b.x)^2 + (a.y - b.y)^2 + (a.z - b.z)^2
+end
+
+local function drop_server(record)
+    local server = alife_object(record.engine_id)
+    if server and server:section_name() == drop_section and server:name() == record.engine_name then
+        return server
+    end
+end
+
+local function drop_track(server, world_id)
+    local record = { engine_id = server.id, engine_name = server:name(), world_id = world_id }
+    drop_objects[record.engine_id] = record
+    return record
+end
+
+local function drop_forget(record)
+    if drop_objects[record.engine_id] == record then drop_objects[record.engine_id] = nil end
+    local world = record.world_id and drop_world[record.world_id]
+    if world and world.object == record then world.object = nil end
+end
+
+local function drop_retire(record)
+    record.retired = true
+    local server = drop_server(record)
+    if server and not record.releasing then
+        record.releasing = alife_release(server) == true
+    end
+    if not drop_server(record) then drop_forget(record) end
+    return not server or record.releasing
+end
+
+local function drop_on_unregister(server, kind)
+    if kind ~= "se_ammo" or server:section_name() ~= drop_section then return end
+    local record = drop_objects[server.id]
+    if record and record.engine_name == server:name() then drop_forget(record) end
+    local pending = drop_pending[server.id]
+    if pending and pending.engine_name == server:name() then drop_pending[server.id] = nil end
+end
+
+local function drop_on_native_drop(item)
+    if not drop_sender or not drop_actor() or not item or item:section() ~= drop_section then return end
+    local id = item:id()
+    if drop_objects[id] or drop_pending[id] or not drop_count(item:ammo_get_count()) then return end
+    local server = alife_object(id)
+    if not server or server:section_name() ~= drop_section then return end
+    local now = time_global()
+    drop_pending[id] = {
+        engine_id = id, engine_name = server:name(), settle = now + 350, expires = now + 4000,
+    }
+end
+
+local function drop_grounded(item, pos)
+    local start = vector():set(pos.x, pos.y + 0.08, pos.z)
+    return level.ray_pick(start, vector():set(0, -1, 0), 0.38, rq_target.rqtStatic, rq_result(), item)
+end
+
+local function drop_publish(actor, now)
+    for id, pending in pairs(drop_pending) do
+        if now >= pending.expires then
+            drop_pending[id] = nil
+        elseif now >= pending.settle then
+            local item = level.object_by_id(id)
+            local server = drop_server(pending)
+            if not server then
+                drop_pending[id] = nil
+            elseif item and item:section() == drop_section and server.parent_id == 65535 and not item:parent() then
+                local pos = item:position()
+                local previous = pending.position
+                local grounded = drop_grounded(item, pos) and drop_dist2(actor:position(), pos) <= 9
+                if grounded and previous and now - previous.at >= 100 and drop_dist2(previous, pos) <= 0.0025 then
+                    drop_pending[id] = nil
+                    local count = item:ammo_get_count()
+                    if drop_count(count) then
+                        local record = drop_track(server)
+                        -- Keep the physical box until a player actually wins it.
+                        drop_serial = drop_serial + 1
+                        record.source = "d" .. tostring(now) .. "n" .. tostring(drop_serial)
+                        record.seq = drop_sender("drop", record.source, count, pos)
+                        if not record.seq then drop_forget(record) end
+                    end
+                elseif not grounded or not previous or drop_dist2(previous, pos) > 0.0025 then
+                    pending.position = grounded and { x = pos.x, y = pos.y, z = pos.z, at = now } or nil
+                end
+            else
+                pending.position = nil
+            end
+        end
+    end
+end
+
+local function drop_before_pickup(item, flags)
+    drop_flags = flags
+    if not item or item:section() ~= drop_section then return end
+    local record = drop_objects[item:id()]
+    if not record or not drop_server(record) then return end
+    flags.ret_value = false
+    local id = record.world_id
+    local world = id and drop_world[id]
+    if not drop_sender or record.retired or not world or world.object ~= record or drop_delivered[id] then return end
+    local now = time_global()
+    local claim = drop_claims[id]
+    if claim and now < claim.retry then return end
+    drop_claims[id] = { count = world.count, retry = now + 750, expires = now + 30000 }
+    drop_sender("take", id)
+end
+
+local function drop_on_native_take(item)
+    if not item or item:section() ~= drop_section then return end
+    local id = item:id()
+    drop_pending[id] = nil
+    local record = drop_objects[id]
+    if record and drop_server(record) then
+        -- Defense for an alternate native take path. Retire outside the callback.
+        item:ammo_set_count(0)
+        record.retired = true
+    end
+end
+
+local function drop_take_from_box(_, item)
+    drop_on_native_take(item)
+end
+
+local function drops_start(send)
+    if type(send) ~= "function" then return false end
+    if drop_sender then return drop_sender == send end
+    if not bind_stalker_ext or type(bind_stalker_ext.actor_on_item_before_pickup) ~= "function"
+        or not level or type(level.ray_pick) ~= "function" or not rq_target or not rq_result then
+        return false
+    end
+    drop_sender = send
+    local previous = bind_stalker_ext.actor_on_item_before_pickup
+    drop_previous_pickup = previous
+    drop_pickup_wrapper = function(item)
+        local record = item and item:section() == drop_section and drop_objects[item:id()]
+        local managed = record and drop_server(record) ~= nil
+        -- Stock bind_stalker_ext reuses a single flags table for all pickup calls.
+        local result = previous(item)
+        if drop_flags then
+            drop_flags.ret_value = true
+            drop_flags = nil
+        end
+        -- Keep the gate authoritative for owned objects even if a second callback allows them.
+        if managed then return false end
+        return result
+    end
+    bind_stalker_ext.actor_on_item_before_pickup = drop_pickup_wrapper
+    RegisterScriptCallback("actor_on_item_drop", drop_on_native_drop)
+    RegisterScriptCallback("actor_on_item_before_pickup", drop_before_pickup)
+    RegisterScriptCallback("actor_on_item_take", drop_on_native_take)
+    RegisterScriptCallback("actor_on_item_take_from_box", drop_take_from_box)
+    RegisterScriptCallback("server_entity_on_unregister", drop_on_unregister)
+    return true
+end
+
+local function drop_spawn(actor, row)
+    local pos = vector():set(row.x, row.y, row.z)
+    local vertex = level.vertex_id(pos)
+    if not vertex or vertex < 0 or vertex == 4294967295 then return end
+    local spawned = alife_create_item(drop_section, { pos, vertex, actor:game_vertex_id() }, { ammo = row.count })
+    if spawned and spawned[1] then return drop_track(spawned[1], row.id) end
+end
+
+local function drops_update(drops, now, ack)
+    if not drop_sender then return end
+    local actor = drop_actor()
+    if not actor then return end
+    now = now or time_global()
+    drop_publish(actor, now)
+    for _, record in pairs(drop_objects) do
+        if record.retired then drop_retire(record) end
+    end
+    for id, claim in pairs(drop_claims) do
+        if now >= claim.expires then drop_claims[id] = nil end
+    end
+    if type(drops) ~= "table" then return end
+    local seen = {}
+    for _, row in ipairs(drops) do
+        if type(row) == "table" and drop_id(row.id) and drop_count(row.count)
+            and (row.source == "-" or drop_id(row.source))
+            and drop_coord(row.x) and drop_coord(row.y) and drop_coord(row.z) and not drop_delivered[row.id] then
+            seen[row.id] = true
+            local world = drop_world[row.id]
+            if not world then
+                world = { count = row.count }
+                drop_world[row.id] = world
+            end
+            if not world.object and world.count == row.count then
+                if row.source == "-" then
+                    world.object = drop_spawn(actor, row)
+                else
+                    for _,record in pairs(drop_objects) do
+                        if record.source == row.source and not record.retired then
+                            record.world_id, world.object = row.id, record
+                            break
+                        end
+                    end
+                end
+            end
+        end
+    end
+    -- A rejected drop remains an ordinary, locally pickable Anomaly item.
+    for _, record in pairs(drop_objects) do
+        if record.seq and record.seq <= ack and not record.world_id then drop_forget(record) end
+    end
+    for id, world in pairs(drop_world) do
+        if not seen[id] then
+            drop_world[id] = nil
+            if world.object then drop_retire(world.object) end
+        end
+    end
+end
+
+local function drops_won(id, count)
+    if not drop_sender or not drop_id(id) or not drop_count(count) or drop_delivered[id] then return false end
+    local claim = drop_claims[id]
+    local actor = drop_actor()
+    if not claim or count ~= claim.count or not actor then return false end
+    -- Commit locally before creation. Never repeat an ambiguous engine-side grant.
+    drop_claims[id] = nil
+    drop_delivered[id] = true
+    local world = drop_world[id]
+    drop_world[id] = nil
+    if world and world.object then drop_retire(world.object) end
+    local ok, spawned = pcall(alife_create_item, drop_section, actor, { ammo = count })
+    return ok and spawned and spawned[1] ~= nil or false
+end
+
+local function drops_clear()
+    if not drop_sender then return end
+    drop_sender = nil
+    drop_pending, drop_world, drop_claims, drop_delivered = {}, {}, {}, {}
+    for _, record in pairs(drop_objects) do
+        if not record.source then drop_retire(record) end
+    end
+    drop_objects = {}
+    UnregisterScriptCallback("actor_on_item_drop", drop_on_native_drop)
+    UnregisterScriptCallback("actor_on_item_before_pickup", drop_before_pickup)
+    UnregisterScriptCallback("actor_on_item_take", drop_on_native_take)
+    UnregisterScriptCallback("actor_on_item_take_from_box", drop_take_from_box)
+    UnregisterScriptCallback("server_entity_on_unregister", drop_on_unregister)
+    if bind_stalker_ext.actor_on_item_before_pickup == drop_pickup_wrapper then
+        bind_stalker_ext.actor_on_item_before_pickup = drop_previous_pickup
+    end
+    drop_pickup_wrapper, drop_previous_pickup, drop_flags = nil, nil, nil
+end
+
+-- Test helper only. The caller owns the disposable-session gate and command routing.
+local function drops_test(verb)
+    local actor = drop_sender and drop_actor()
+    if not actor then return false end
+    if verb == "dropammo" then
+        local box
+        actor:iterate_inventory(function(_, item)
+            if not box and item:section() == drop_section and drop_count(item:ammo_get_count())
+                and not drop_objects[item:id()] and not drop_pending[item:id()] then box = item end
+        end, actor)
+        if not box then return false end
+        actor:drop_item(box)
+        return true
+    end
+    if verb == "takeammo" then
+        local item
+        local pos = actor:position()
+        local limit = 2.5^2
+        for _, world in pairs(drop_world) do
+            local record = world.object
+            local candidate = record and not record.retired and level.object_by_id(record.engine_id)
+            if candidate and not candidate:parent() then
+                local distance = drop_dist2(pos, candidate:position())
+                if distance <= limit then item, limit = candidate, distance end
+            end
+        end
+        if not item then return false end
+        bind_stalker_ext.actor_on_item_before_pickup(item)
+        return true
+    end
+    return false
+end
+
+local scene_key, scene_seq, scene_serial, scene_last, scene_actions, won, sound_seen
+local downed,recover,revives,ally_hp=false,0,0,{}
+local function scene_reset()
+    downed,recover,revives,ally_hp=false,0,0,{}
+    scene_key,scene_seq,scene_serial,scene_last,scene_actions,won,sound_seen=nil,0,0,nil,{},{},{}
+end
+scene_reset()
+local function scene_action(action,id,count,pos)
+    if not scene_key or #scene_actions>=6 or not id then return end
+    scene_serial=scene_serial+1
+    local coords=pos and string.format(' %.4f %.4f %.4f',pos.x,pos.y,pos.z) or ''
+    scene_actions[#scene_actions+1]={seq=scene_serial,action=action,id=id,count=count or 0,coords=coords}
+    return scene_serial
+end
+
+native_clear=function()
+    scene_reset()
+    drops_clear()
+end
+local sound
+local function native_sound(p)
+    if not sound then sound=sound_object([[weapons\pm\pm_shoot1]]) end
+    sound:play_at_pos(db.actor,vector():set(p.x,p.y+1.4,p.z),0,sound_object.s3d)
+end
+local function npc_hit(npc, amount, _, shooter)
+    if not scene_key or not shooter or not db.actor or shooter:id() ~= db.actor:id() then return end
+    if not npc or not amount or amount <= 0 then return end
+    local id=npc:section()
+    if native_npc_known[id] then scene_action('hit',id,0) end
+end
+local function before_death(_,flags)
+    if not scene_key or not refreshed or time_global()-refreshed>1800 or level.name()~='l01_escape' then return end
+    if not downed and #scene_actions>=6 then return end
+    if not downed then scene_action('down','actor',0) end
+    db.actor.health=0.05
+    flags.ret_value=false
+    downed=true
+end
+local function revive(key)
+    if key~=44 or not scene_key or not refreshed then return end
+    if downed then scene_action('revive','self',0); return end
+    local pos=db.actor:position()
+    local target,nearest=nil,2.5^2
+    for _,p in ipairs(peers) do
+        local d=(pos.x-p.x)^2+(pos.y-p.y)^2+(pos.z-p.z)^2
+        if ally_hp[p.id]==0 and d<=nearest then target,nearest=p.id,d end
+    end
+    if target then scene_action('revive',target,0) end
+end
+
+local function native_step(lvl,now)
+    if lvl~='l01_escape' or not refreshed or read_file('link.txt',32)~='online' then
+        if scene_key then native_clear() end
+        return
+    end
+    if scene_last and now>=scene_last and now-scene_last<250 then return end
+    scene_last=now
+    local data=read_file('scene.txt',16384)
+    if not data or data:sub(-4)~='END\n' then return end
+    local key,ack,isdown,heals,cooldown=data:match('^([%x%-]+) (%d+) (%d) (%d+) (%d+)\n')
+    if not key then return end
+    if key~=scene_key then
+        if scene_key then native_clear() end
+        scene_key=key
+        drops_start(scene_action)
+    end
+    while #scene_actions>0 and scene_actions[1].seq<=tonumber(ack) do table.remove(scene_actions,1) end
+    if tonumber(heals)>revives then
+        revives=tonumber(heals)
+        if downed then db.actor.health=0.35 end
+        downed=false
+    end
+    if isdown=='1' then downed=true end
+    recover=tonumber(cooldown)
+    if downed then db.actor.health=0.05 end
+    ally_hp={}
+    local rows,drops={},{}
+    for line in data:gmatch('[^\n]+') do
+        local t={}
+        for v in line:gmatch('%S+') do t[#t+1]=v end
+        if t[1]=='n' then
+            rows[#rows+1]={id=t[2],x=number(t[3]),y=number(t[4]),z=number(t[5]),yaw=number(t[6]),hp=number(t[7]),authority=t[8]=='1'}
+        elseif t[1]=='d' then
+            drops[#drops+1]={id=t[2],x=number(t[3]),y=number(t[4]),z=number(t[5]),count=number(t[6]),source=t[7]}
+        elseif t[1]=='w' and not won[t[2]] then
+            won[t[2]]=true
+            drops_won(t[2],number(t[3]))
+        elseif t[1]=='p' then
+            ally_hp[t[2]]=number(t[3])
+            local value=number(t[4])
+            if value and sound_seen[t[2]] and value>sound_seen[t[2]] then
+                for _,p in ipairs(peers) do
+                    if p.id==t[2] then pcall(native_sound,p) end
+                end
+            end
+            sound_seen[t[2]]=value
+        end
+    end
+    local samples=native_npcs()
+    local applied=native_sync(rows)
+    drops_update(drops,now,tonumber(ack))
+    local inv,err=native_inventory()
+    if not inv then error(err) end
+    local pos=db.actor:position()
+    scene_seq=scene_seq+1
+    local lines={string.format('%s %d %.5f %s %d %d',scene_key,scene_seq,math.min(1,math.max(0,inv.hp)),
+        inv.weapon,inv.loaded,inv.items.ammo_9x18_fmj or 0)}
+    local count=0
+    for _,v in ipairs(samples) do
+        if (pos.x-v.x)^2+(pos.y-v.y)^2+(pos.z-v.z)^2<118^2 and count<12 then
+            lines[#lines+1]=string.format('n %s %.4f %.4f %.4f %.6f %.5f',v.id,v.x,v.y,v.z,v.yaw,v.hp)
+            count=count+1
+        end
+    end
+    for _,a in ipairs(scene_actions) do lines[#lines+1]=string.format('a %d %s %s %d',a.seq,a.action,a.id,a.count)..a.coords end
+    local f=io.open(path('native.txt'),'wb')
+    if f then f:write(table.concat(lines,'\n')..'\nEND\n'); f:close() end
+    return string.format('%d %d %d %d %d',count,#rows,applied,#drops,scene_seq)
+end
+
+local function native_update(lvl,now)
+    local ok,status=pcall(native_step,lvl,now)
+    if (not ok or status) and read_file('test.flag',1024)~=nil then
+        local f=io.open(path('native-test.txt'),'wb')
+        if f then f:write(ok and status or 'ERR '..tostring(status)); f:close() end
+    end
 end
 
 local presets={w_clear1=true,w_clear2=true,w_partly1=true,w_cloudy1=true}
@@ -136,21 +851,13 @@ local function sync_sky(minute,weather)
     last_minute=minute
 end
 
-local function update_case(lvl)
-    local data = lvl=='l01_escape' and refreshed and read_file('supply.txt',192)
-    local c
+local function update_sky(lvl)
+    local data = lvl=='l01_escape' and refreshed and read_file('sky-target.txt',96)
     if data then
-        local rev,state,x,y,z,feedback,minute,weather=data:match('^(%d+) (%a+) (%S+) (%S+) (%S+) ([A-Z_]+) (%-?%d+) ([a-z0-9_]+)\n$')
-        if rev and number(x) and number(y) and number(z) then
-            local success,err=pcall(sync_sky,tonumber(minute),weather)
-            if not success then sky_error=tostring(err) end
-            c={rev=tonumber(rev),state=state,x=number(x),y=number(y),z=number(z),feedback=feedback}
-        end
+        local minute,weather=data:match('^(%d+) ([a-z0-9_]+)\n$')
+        local success,err=pcall(sync_sky,tonumber(minute),weather)
+        if not success then sky_error=tostring(err) end
     end
-    case=c
-    if case_error then return end
-    local ok,visible=pcall(zonem_render.supply,case)
-    if not ok then case_error=tostring(visible) end
     if read_file('test.flag',1024)~=nil then
         local sky=io.open(path('sky.txt'),'wb')
         if sky then
@@ -158,25 +865,7 @@ local function update_case(lvl)
             else sky:write(string.format('%d %s',level.get_time_hours()*60+level.get_time_minutes(),tostring(level.get_weather()))) end
             sky:close()
         end
-        local f=io.open(path('case-render.txt'),'wb')
-        if f then
-            if case_error then f:write('ERR '..case_error)
-            elseif case then f:write(string.format('%d %s %d',case.rev,case.state,visible and 1 or 0)) end
-            f:close()
-        end
     end
-end
-
-local hints={TAKEN='Case collected',GIVEN='Case handed over',DROPPED='Case dropped',
-    STALE_ITEM='Case changed hands',TOO_FAR='Move closer',NOT_OWNER='You need the case',OCCUPIED='Case taken'}
-local function case_hint(pos)
-    if not case then return '' end
-    if hints[case.feedback] then return '  |  '..hints[case.feedback] end
-    if case.state=='mine' then return '  |  Case: J drop / K hand over' end
-    if case.state=='held' then return '  |  Case carried' end
-    local d=math.sqrt((pos.x-case.x)^2+(pos.y-case.y)^2+(pos.z-case.z)^2)
-    if d<=2.5 then return '  |  J take case' end
-    return string.format('  |  Case %.0f m',d)
 end
 
 -- Anomaly builds differ in HUD bindings and custom-static definitions. Keep this
@@ -201,7 +890,12 @@ local function show_nearest(pos, now)
         if static then
             local text = nearest and string.format('ZoneM: %s (%.0f m)', nearest.label or nearest.id, distance) or ('ZoneM: '..message)
             if nearest and nearest.flags>=4 then text=text..' [armed]' end
-            static:wnd():TextControl():SetText(text..case_hint(pos))
+            if nearest and ally_hp[nearest.id] then
+                local hp=ally_hp[nearest.id]
+                text=text..(hp==0 and '  Down  |  Z revive nearby' or string.format('  HP %d',math.ceil(hp*100)))
+            end
+            if downed then text=text..(recover>0 and ('  |  Down  '..recover..'s') or '  |  Z recover') end
+            static:wnd():TextControl():SetText(text)
             hud_active = true
         end
     end)
@@ -237,7 +931,8 @@ local function update()
         peers, refreshed = {}, nil
     end
     if rendering then
-        update_case(lvl)
+        update_sky(lvl)
+        native_update(lvl,now)
         if not render_error then
             local ok, err = pcall(zonem_render.accept, peers, now)
             if not ok then render_error = tostring(err) end
@@ -283,8 +978,15 @@ local function update()
             elseif command == 'crouch' then test_crouch=true
             elseif command == 'stand' then test_crouch=false
             elseif command == 'lookdown' then db.actor:set_actor_direction(-device().cam_dir:getH(),0.88)
-            elseif command == 'usecase' then interact(36)
-            elseif command == 'givecase' then interact(37)
+            elseif command == 'npchealth' then
+                local npc=native_npc_lookup('esc_2_12_stalker_fanat')
+                if npc and npc:alive() then npc.health=0.90 end
+            elseif command == 'downplayer' then bind_stalker_ext.actor_on_before_death(nil,db.actor:id())
+            elseif command == 'revive' then revive(44)
+            elseif command == 'testweapon' then
+                local ok,queued,reason=pcall(test_weapon)
+                if not ok or not queued then zonem_weapon_log(tostring(reason or queued)) end
+            elseif command == 'dropammo' or command == 'takeammo' then drops_test(command)
             elseif command == 'screenshot' then
                 get_console():execute('screenshot 1')
             elseif command == 'quit' then
@@ -299,7 +1001,12 @@ function on_game_start()
     if not registered then
         rendering = level and type(level.add_attachment) == 'function'
         if rendering then RegisterScriptCallback('actor_on_net_destroy', reset) end
-        if rendering then RegisterScriptCallback('on_key_press',interact) end
+        if rendering then
+            pcall(register_weapon,function(id,count) scene_action('shot',id,count) end)
+            RegisterScriptCallback('npc_on_hit_callback',npc_hit)
+            RegisterScriptCallback('actor_on_before_death',before_death)
+            RegisterScriptCallback('on_key_press',revive)
+        end
         RegisterScriptCallback('actor_on_update', update)
         registered = true
     end

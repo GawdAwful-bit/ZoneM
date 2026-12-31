@@ -2,9 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { validPosition, validYaw } from './world.mjs';
 
 const level = 'l01_escape';
-const home = { x: -221.33, y: -19.9432, z: -168.18204 };
-const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
-const RETURN_MS = 5 * 60 * 1000;
 
 // A character belongs to one authenticated principal on one server. Game
 // process IDs, session UUIDs and editable display names are never lookup keys.
@@ -17,10 +14,6 @@ export function openWorld(db) {
       player TEXT PRIMARY KEY, character_id TEXT UNIQUE NOT NULL,
       level TEXT NOT NULL,x REAL NOT NULL,y REAL NOT NULL,z REAL NOT NULL,yaw REAL NOT NULL,
       updated INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS world_items (
-      id TEXT PRIMARY KEY, revision INTEGER NOT NULL, owner TEXT,
-      x REAL NOT NULL,y REAL NOT NULL,z REAL NOT NULL, return_at INTEGER
     );
     COMMIT;`);
   if (db.prepare("SELECT value FROM world_meta WHERE key='schema'").get().value !== '1')
@@ -67,61 +60,5 @@ export function openWorld(db) {
     }
   }
 
-  // One neutral item exercises ownership and spatial interactions without
-  // inserting or deleting anything in Anomaly's local inventory.
-  db.prepare("INSERT OR IGNORE INTO world_items VALUES ('case',1,NULL,?,?,?,NULL)").run(
-    home.x,
-    home.y,
-    home.z,
-  );
-  const read = db.prepare("SELECT revision,owner,x,y,z,return_at FROM world_items WHERE id='case'");
-  const update = db.prepare(`UPDATE world_items SET revision=revision+1,owner=?,x=?,y=?,z=?,return_at=?
-    WHERE id='case' AND revision=?`);
-  let item = read.get();
-  function assign(owner, pos, until) {
-    const success = update.run(owner, pos.x, pos.y, pos.z, until, item.revision).changes;
-    item = read.get();
-    return !!success;
-  }
-  function supply() {
-    const { revision, owner, x, y, z } = item;
-    return { type: 'supply', revision, owner, x, y, z };
-  }
-  function interact(p, request, players, now = Date.now(), geometry) {
-    const { revision, action, target } = request;
-    if (revision !== item.revision) return 'STALE_ITEM';
-    if (action === 'take') {
-      if (item.owner !== null) return 'OCCUPIED';
-      if (distance(p, item) > 2.5 || (geometry && !geometry.allows(p, item))) return 'TOO_FAR';
-      return assign(p.id, p, now + RETURN_MS) ? 'TAKEN' : 'STALE_ITEM';
-    }
-    if (item.owner !== p.id) return 'NOT_OWNER';
-    if (action === 'drop') return assign(null, p, now + RETURN_MS) ? 'DROPPED' : 'STALE_ITEM';
-    if (action !== 'give') return 'INVALID_ACTION';
-    const other = players.get(target)?.pose;
-    if (
-      !other ||
-      other.id === p.id ||
-      other.level !== p.level ||
-      distance(p, other) > 3 ||
-      (geometry && !geometry.allows(p, other))
-    )
-      return 'TOO_FAR';
-    return assign(target, other, now + RETURN_MS) ? 'GIVEN' : 'STALE_ITEM';
-  }
-  function maintain(players, now = Date.now()) {
-    if (item.return_at === null) return false;
-    if (item.owner && players.has(item.owner)) {
-      if (item.return_at - now < RETURN_MS - 15000) {
-        db.prepare("UPDATE world_items SET return_at=? WHERE id='case' AND revision=?").run(
-          now + RETURN_MS,
-          item.revision,
-        );
-        item = read.get();
-      }
-      return false;
-    }
-    return now >= item.return_at && assign(null, home, null);
-  }
-  return { worldId, character, checkpoint, supply, interact, maintain, clock };
+  return { worldId, character, checkpoint, clock };
 }
