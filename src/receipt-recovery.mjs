@@ -2,6 +2,8 @@ import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { types } from 'node:util';
 import { surfaceLevels } from './maps.mjs';
+import { parseWorkerResult } from './corpses.mjs';
+import { receiptClaimLine } from './receipt-journal.mjs';
 
 function mailbox(dir, name, maxBytes) {
   const path = join(dir, name);
@@ -16,13 +18,13 @@ function mailbox(dir, name, maxBytes) {
 
 /** Startup hook for startWorker. The caller must hold the private worker lock. */
 export function createWorkerReceiptRecovery({ journal, confirmLoot } = {}) {
-  if (![journal?.list, journal?.recordReply, journal?.apply].every((method) => typeof method === 'function') ||
+  if (![journal?.list, journal?.recordReply, journal?.recordRejection, journal?.apply].every((method) => typeof method === 'function') ||
       typeof confirmLoot !== 'function' || types.isAsyncFunction(confirmLoot) || types.isGeneratorFunction(confirmLoot))
     throw new TypeError('Native receipt recovery requires a journal and synchronous confirmLoot');
 
   return function recoverReceipts({ dir, level, checkpoint }) {
     if (!surfaceLevels.includes(level) || typeof dir !== 'string') throw new TypeError('Invalid receipt recovery worker');
-    const entries = journal.list().filter((entry) => entry.worker.level === level);
+    let entries = journal.list().filter((entry) => entry.worker.level === level);
     if (!entries.length) return true;
 
     const epoch = /^([0-9]{29})\n$/.exec(mailbox(dir, 'worker-epoch.txt', 30) ?? '')?.[1];
@@ -33,14 +35,20 @@ export function createWorkerReceiptRecovery({ journal, confirmLoot } = {}) {
     const unresolved = entries.find((entry) => !entry.confirmed);
     if (unresolved) {
       const published = `${unresolved.sequence} claim ${unresolved.target} ${unresolved.token}\n`;
-      if (mailbox(dir, 'commands.txt', 256) !== published)
+      const bound = receiptClaimLine(unresolved.worker, unresolved.sequence, unresolved.target, unresolved.token);
+      const command = mailbox(dir, 'commands.txt', 256);
+      if (command !== published && command !== bound)
         throw Error(`Native receipt recovery is missing the exact published ${level} claim`);
       const result = mailbox(dir, 'results.txt', 16384);
-      if (!result?.startsWith(`${unresolved.sequence} item `))
+      const reply = parseWorkerResult('claim', result);
+      if (reply?.seq !== unresolved.sequence || (reply.epoch && command !== bound))
         throw Error(`Native receipt recovery is missing a definitive ${level} claim reply`);
-      const recorded = journal.recordReply(unresolved.worker, result);
-      if (!recorded?.confirmed || recorded.grant.id !== unresolved.grant.id)
+      if (reply.kind === 'rejected' && journal.recordRejection(unresolved.worker, unresolved.grant.id, result)) {
+        entries = entries.filter((entry) => entry !== unresolved);
+        if (!entries.length) return true;
+      } else if (reply.kind !== 'item' || journal.recordReply(unresolved.worker, result)?.grant.id !== unresolved.grant.id) {
         throw Error(`Native receipt recovery is missing a definitive ${level} claim reply`);
+      }
     }
 
     // The native host processes quit/save ahead of commands and stops dispatching

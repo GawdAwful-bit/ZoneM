@@ -61,7 +61,7 @@ async function untilJournal(label, condition, timeout = 3000) {
 test('journaled claim fences the mailbox through ambiguous replies and timeout, then retries original credit', {
   timeout: 14000,
 }, async (t) => {
-  const { connect, journal, command, populate, write } = journalFixture(t);
+  const { connect, journal, worker, command, populate, write } = journalFixture(t);
   let reservations = 0, replyFailures = 0, allowReserve = false, allowRecord = false, allowCredit = false;
   const sim = connect({ ...journal,
     reserve(intent) {
@@ -102,7 +102,7 @@ test('journaled claim fences the mailbox through ambiguous replies and timeout, 
   const claimCommand = command();
   assert.equal(saved.characterId, original);
   assert.equal(saved.confirmed, false);
-  assert.equal(claimCommand, `${saved.sequence} claim body i-77-1`);
+  assert.equal(claimCommand, `${saved.sequence} claim body i-77-1 receipt-v1 ${worker.epoch}`);
   write('results.txt', `${saved.sequence} error`);
   sim.leave(p.id);
   await sleep(5150);
@@ -137,12 +137,63 @@ test('journaled claim fences the mailbox through ambiguous replies and timeout, 
   assert.equal(sim.inspectState(other, performance.now(), false)?.outcome, undefined);
 });
 
+test('a bound native rejection retries journal settlement and releases the slot without credit', async (t) => {
+  const { connect, journal, worker, command, populate, write } = journalFixture(t);
+  let rejections = 0;
+  const sim = connect({ ...journal,
+    recordRejection(identity, receipt, text) {
+      rejections++;
+      const result = journal.recordRejection(identity, receipt, text);
+      if (rejections === 1) throw Error('test interrupted after recording rejection');
+      return result;
+    },
+  });
+  const inspect = { id: 'body', type: 'loot', seq: 1 };
+  const claim = { ...inspect, type: 'claim', token: 'i-77-1', seq: 2 };
+  const credit = Object.assign(() => assert.fail('rejected claim credited'), { characterId: randomUUID() });
+  populate();
+  await untilJournal('worker population', () => sim.ready());
+  sim.loot(p, inspect, performance.now());
+  await untilJournal('inspection', () => command() === '1 inspect body -');
+  write('results.txt', '1 list i-77-1,bandage,1,1,0');
+  await untilJournal('authorized list', () => sim.inspectState(p, performance.now(), false)?.rows?.length);
+  sim.loot(p, claim, performance.now(), undefined, credit);
+  const inFlight = `2 claim body i-77-1 receipt-v1 ${worker.epoch}`;
+  await untilJournal('native claim', () => command() === inFlight);
+  for (const line of [
+    `1 rejected-v1 ${worker.epoch} body i-77-1`,
+    `2 rejected-v1 ${'9'.padStart(29, '0')} body i-77-1`,
+    `2 rejected-v1 ${worker.epoch} body i-77-2`,
+    `2 attempt-v1 ${worker.epoch} body i-77-1\n2 none`,
+  ]) {
+    write('results.txt', line);
+    await sleep(100);
+    assert.equal(command(), inFlight);
+    assert.equal(journal.list().length, 1);
+    assert.equal(rejections, 0);
+  }
+  const other = { ...p, id: 'bravo' };
+  populate();
+  await sleep(100);
+  sim.loot(other, inspect, performance.now());
+  write('results.txt', `2 rejected-v1 ${worker.epoch} body i-77-1`);
+  await untilJournal('interrupted journal settlement', () => rejections === 1);
+  assert.equal(command(), inFlight);
+  await untilJournal('next inspection after rejection', () => command() === '3 inspect body -');
+  assert.deepEqual(journal.list(), []);
+  assert.equal(rejections, 2);
+  const rejected = sim.inspectState(p, performance.now(), false);
+  assert.equal(rejected.outcome.accepted, false);
+  assert.deepEqual(rejected.rows, []);
+});
+
 test('same-epoch reattachment preserves an unresolved reply and fences the on-disk sequence', async (t) => {
   const { connect, journal, worker, command, populate, write } = journalFixture(t);
   const grant = { id: randomUUID(), section: 'bandage', count: 1, condition: 1, ammo: 0 };
   const intent = { worker, characterId: randomUUID(), grant, sequence: 19, target: 'body', token: 'i-77-1' };
   journal.reserve(intent);
-  write('commands.txt', '19 claim body i-77-1');
+  const inFlight = `19 claim body i-77-1 receipt-v1 ${worker.epoch}`;
+  write('commands.txt', inFlight);
   assert.throws(() => connect(journal, '5'.padStart(29, '0')), /epoch changed/);
   let sim = connect();
   const inspect = { id: 'body', type: 'loot', seq: 1 };
@@ -151,8 +202,8 @@ test('same-epoch reattachment preserves an unresolved reply and fences the on-di
   sim.loot(p, inspect, performance.now());
   write('results.txt', '20 item bandage 1 1 0');
   await sleep(150);
-  assert.equal(command(), '19 claim body i-77-1');
-  write('results.txt', '19 item bandage 1 1 0');
+  assert.equal(command(), inFlight);
+  write('results.txt', `19 attempt-v1 ${worker.epoch} body i-77-1\n19 item bandage 1 1 0`);
   await untilJournal('retained claim confirmation', () => journal.list()[0].confirmed);
   await untilJournal('next inspection', () => command() === '20 inspect body -');
   sim.close();

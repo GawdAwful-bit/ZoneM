@@ -60,14 +60,34 @@ function parseClaim(fields) {
   if (item) return { seq: Number(seq), kind, item };
 }
 
+function claimBinding(fields, kind) {
+  const [seq, type, epoch, target, token] = fields;
+  if (fields.length === 5 && type === kind && /^[0-9]{29}$/.test(epoch) && validId(target) && validToken(token))
+    return { seq: Number(seq), epoch, target, token };
+}
+
+function parseAttemptResult(text) {
+  if (typeof text !== 'string' || text.length > 16384 || !text.endsWith('\n')) return;
+  const boundary = text.indexOf('\n');
+  const header = readLine(text.slice(0, boundary + 1));
+  const result = readLine(text.slice(boundary + 1));
+  if (!header || !result) return;
+  const binding = claimBinding(header, 'attempt-v1');
+  const claimed = parseClaim(result);
+  if (binding && claimed?.kind === 'item' && claimed.seq === binding.seq) return { ...claimed, ...binding };
+}
+
 export function parseWorkerResult(verb, text) {
   const fields = readLine(text);
-  if (!fields) return;
+  if (!fields) return verb === 'claim' ? parseAttemptResult(text) : undefined;
   const [seq, kind] = fields;
   if (fields.length === 2 && kind === 'error')
     return { seq: Number(seq), kind: 'none', ...(verb === 'inspect' && { rows: [] }) };
   if (verb === 'inspect') return parseList(fields);
-  if (verb === 'claim') return parseClaim(fields);
+  if (verb === 'claim') {
+    const rejected = claimBinding(fields, 'rejected-v1');
+    return rejected ? { ...rejected, kind: 'rejected' } : parseClaim(fields);
+  }
   if (verb === 'hit' && fields.length === 2 && (kind === 'hit' || kind === 'none'))
     return { seq: Number(seq), kind };
 }
@@ -205,7 +225,8 @@ export function createCorpseAuthority({
     if (!operation || operation.sentAt === undefined || now < operation.sentAt) return;
     const { session, target, owner, item, verb } = operation;
     const result = parseWorkerResult(verb, text);
-    if (!result || result.seq !== operation.seq) return;
+    if (!result || result.seq !== operation.seq ||
+        (result.epoch && (result.target !== target || result.token !== item?.token))) return;
     const entry = sessions.get(session);
     remove(operation);
 

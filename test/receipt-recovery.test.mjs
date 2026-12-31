@@ -145,7 +145,8 @@ test('managed startup retries credit for the original claimant before clearing t
 });
 
 test('an old positive reply is durable but cannot credit against a periodic or mismatched native save', async (t) => {
-  const data = fixture(t, { saved: 'unrelated' });
+  const data = fixture(t, { saved: 'unrelated', oldCommand: `7 claim 17 i-17-100 receipt-v1 ${epoch}\n`,
+    result: `7 attempt-v1 ${epoch} 17 i-17-100\n${reply}` });
   const { start, workers } = await workerAdapter(t);
   const hook = createWorkerReceiptRecovery({ journal: data.journal, confirmLoot: data.world.confirmLoot });
   await assert.rejects(start(data.worker, { persist: true, recoverReceipts: hook }), /verified .* shutdown checkpoint/);
@@ -155,11 +156,38 @@ test('an old positive reply is durable but cannot credit against a periodic or m
   unchanged(data);
 });
 
+test('managed startup settles an exact pre-release rejection without a shutdown checkpoint or a credit', async (t) => {
+  const negative = `7 rejected-v1 ${epoch} 17 i-17-100\n`;
+  const oldCommand = `7 claim 17 i-17-100 receipt-v1 ${epoch}\n`;
+  const data = fixture(t, { saved: 'unrelated', result: negative, oldCommand });
+  data.reopen();
+  const { start, workers } = await workerAdapter(t);
+  const recoverReceipts = createWorkerReceiptRecovery({ journal: data.journal,
+    confirmLoot: () => assert.fail('pre-release rejection credited') });
+  const host = await start(data.worker, { persist: true, recoverReceipts });
+  try {
+    assert.equal(workers.length, 1);
+    assert.deepEqual(data.journal.list(), []);
+    assert.equal(data.journal.lastSequence(data.claim.worker), 7);
+    assert.deepEqual(data.world.loot.pending(data.claimant), []);
+    assert.equal(existsSync(join(data.dir, 'results.txt')), false);
+  } finally {
+    host.child.exitCode = 0;
+    host.child.emit('close', 0, null);
+    await assert.rejects(host.stop(), /exited before a save could be requested/);
+  }
+});
+
 test('ambiguous startup evidence blocks spawn without changing the journal or previous mailboxes', async (t) => {
   const { start, workers } = await workerAdapter(t);
   for (const [override, error] of [
     [{ result: '7 none\n' }, /definitive .* reply/],
     [{ result: '7 error\n' }, /definitive .* reply/],
+    [{ result: `7 rejected-v1 ${epoch} 17 i-17-100\n` }, /definitive .* reply/],
+    [{ oldCommand: `7 claim 17 i-17-100 receipt-v1 ${epoch}\n`,
+      result: `7 rejected-v1 ${epoch} 17 i-17-101\n` }, /definitive .* reply/],
+    [{ oldCommand: `7 claim 17 i-17-100 receipt-v1 ${epoch}\n`,
+      result: `7 attempt-v1 ${epoch} 17 i-17-100\n7 none\n` }, /definitive .* reply/],
     [{ result: reply.trimEnd() }, /definitive .* reply/],
     [{ result: reply.replace('1 1 7', '1 1 6') }, /does not match/],
     [{ oldCommand: command.replace('i-17-100', 'i-17-101') }, /exact published .* claim/],

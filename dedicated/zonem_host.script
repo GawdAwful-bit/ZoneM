@@ -753,14 +753,14 @@ local function corpse_sync_parts(loot, state)
     return output
 end
 
-local function body_items(npc)
+local function body_items(npc, roll)
     local state, current = corpse_state(npc, true)
     if not state then return {} end
     local rows
     if state.kind == 'stalker' then
         rows = corpse_native_items(current, state)
     else
-        rows = corpse_sync_parts(corpse_mutant_loot(current, state, true) or {}, state)
+        rows = corpse_sync_parts(corpse_mutant_loot(current, state, roll ~= false) or {}, state)
     end
     for i = #rows, 1, -1 do
         local row = rows[i]
@@ -770,6 +770,7 @@ local function body_items(npc)
             local ok, uses
             if item and item:section() == record.section and corpse_owned(item, state.id) then
                 ok, uses = pcall(function() return item:get_remaining_uses() end)
+                if roll == false and not ok then error(uses) end
             end
             if ok and (uses == 1 or uses == 2) then
                 -- Bind the token to the same payload the server compares at claim.
@@ -926,16 +927,19 @@ local function apply_hit(npc, amount, ray, impulse)
 end
 
 local last_command=0
-local function respond(text)
-    local f=io.open(path('results.txt'),'wb')
-    if f then f:write(text..'\n');f:close() end
+local function respond(text, append)
+    local f=io.open(path('results.txt'),append and 'ab' or 'wb')
+    if not f then return false end
+    local written=f:write(text..'\n')
+    local closed=f:close()
+    return written and closed
 end
 
-local function serve(verb,npc,weapon,ray)
+local function serve(verb,npc,weapon,ray,mark_attempt)
     if not npc then return 'none' end
     if (verb=='inspect' or verb=='claim') and not npc:alive() then
         local rows={}
-        for _,row in ipairs(body_items(npc)) do
+        for _,row in ipairs(body_items(npc,not mark_attempt)) do
             local class=ini_sys:r_string_ex(row.section,'class')
             local medical=row.section=='medkit' or row.section=='medkit_army' or row.section=='medkit_scientic'
             if (class=='II_FOOD' or class=='II_ATTCH' or class=='AMMO_S') and
@@ -947,6 +951,7 @@ local function serve(verb,npc,weapon,ray)
                     rows[#rows+1]=table.concat({row.token,row.section,row.count,row.condition,row.ammo},',')
                     if #rows>=64 then break end
                 elseif row.token==weapon then
+                    if mark_attempt then mark_attempt() end
                     local item=body_release(npc,row.token)
                     if item then
                         return table.concat({'item',item.section,item.count,item.condition,item.ammo},' ')
@@ -981,12 +986,32 @@ local function prepare_search(npc)
     return state
 end
 
+local function claim_floor()
+    local file, _, code=io.open(path('results.txt'),'rb')
+    if not file then return code == 2 and 0 or nil end
+    local data=file:read(16385)
+    file:close()
+    if not data or #data>16384 then return end
+    local seq=data and tonumber(data:match('^(%d+) [^\r\n]*\r?\n'))
+    if worker_number(seq,9007199254740991) and seq>=1 then return seq end
+end
+
 local preparing
 local function commands(now)
     local line=read_file('commands.txt',256)
     if not line then return end
     local seq,verb,id,weapon,ray=line:match('^(%d+) (%a+) ([%w_]+) ([%w_%-]+)([^\n]*)\n$')
     if not seq or tonumber(seq)<=last_command then return end
+    local receipt_epoch
+    if verb=='claim' and ray~='' then
+        receipt_epoch=ray:match('^ receipt%-v1 (%d+)$')
+        if not receipt_epoch or #receipt_epoch~=29 or read_file('worker-epoch.txt',30)~=receipt_epoch..'\n' then
+            return
+        end
+        local floor=claim_floor()
+        -- A surviving attempt or result fences replay even after a Lua reload.
+        if not floor or tonumber(seq)<=floor then return end
+    end
     local npc=worker_lookup(id)
     if preparing and preparing.seq~=seq then preparing=nil end
     if preparing then
@@ -1015,8 +1040,20 @@ local function commands(now)
         end
     end
     last_command=tonumber(seq)
-    local ok,result=pcall(serve,verb,npc,weapon,ray)
-    respond(seq..' '..(ok and result or 'error'))
+    local mark_attempt, attempted, binding
+    if receipt_epoch then
+        binding=' '..receipt_epoch..' '..id..' '..weapon
+        mark_attempt=function()
+            assert(respond(seq..' attempt-v1'..binding), 'Could not mark native claim attempt')
+            attempted=true
+        end
+    end
+    local ok,result=pcall(serve,verb,npc,weapon,ray,mark_attempt)
+    if receipt_epoch and not attempted and ok and result=='none' then
+        respond(seq..' rejected-v1'..binding)
+    else
+        respond(seq..' '..(ok and result or 'error'),attempted)
+    end
 end
 
 local function save_stem(request)

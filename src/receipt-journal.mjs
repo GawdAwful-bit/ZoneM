@@ -5,10 +5,12 @@ import { types } from 'node:util';
 import { parseWorkerResult } from './corpses.mjs';
 import { surfaceLevels } from './maps.mjs';
 
-const tables = ['receipt_journal', 'receipt_worker_cursors', 'receipt_intents'];
+const tables = ['receipt_journal', 'receipt_worker_cursors', 'receipt_intents', 'receipt_worker_rejections'];
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const validUUID = (value) => typeof value === 'string' && value.length === 36 && uuid.test(value);
 export const isReceiptCharacterId = validUUID;
+export const receiptClaimLine = (worker, seq, target, token) =>
+  `${seq} claim ${target} ${token} receipt-v1 ${worker.epoch}\n`;
 const sequence = (value) => Number.isSafeInteger(value) && value > 0;
 const identifier = (value, limit) => typeof value === 'string' && value.length > 0 &&
   value.length <= limit && value !== '-' && !/[^A-Za-z0-9_-]/.test(value);
@@ -101,6 +103,11 @@ export function openReceiptJournal(filename, { worldId, maxPending = 64 } = {}) 
         ) STRICT;
         CREATE UNIQUE INDEX IF NOT EXISTS receipt_one_unresolved_per_worker
           ON receipt_intents (level, epoch) WHERE confirmed = 0;
+        CREATE TABLE IF NOT EXISTS receipt_worker_rejections (
+          level TEXT NOT NULL, epoch TEXT NOT NULL, command_seq INTEGER NOT NULL,
+          id TEXT NOT NULL, target TEXT NOT NULL, token TEXT NOT NULL,
+          PRIMARY KEY (level, epoch)
+        ) STRICT;
       `);
       const metadata = db.prepare('SELECT version, world_id FROM receipt_journal WHERE slot = 1').get();
       if (metadata && (metadata.version !== 1 || metadata.world_id !== worldId))
@@ -124,6 +131,11 @@ export function openReceiptJournal(filename, { worldId, maxPending = 64 } = {}) 
       DELETE FROM receipt_intents WHERE id = ? AND level = ? AND epoch = ? AND command_seq = ? AND confirmed = 0
     `);
     const remove = db.prepare('DELETE FROM receipt_intents WHERE id = ? AND confirmed = 1');
+    const rejected = db.prepare(`SELECT 1 FROM receipt_worker_rejections
+      WHERE level = ? AND epoch = ? AND command_seq = ? AND id = ? AND target = ? AND token = ?`);
+    const saveRejection = db.prepare(`INSERT INTO receipt_worker_rejections VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(level, epoch) DO UPDATE SET command_seq = excluded.command_seq,
+        id = excluded.id, target = excluded.target, token = excluded.token`);
     const all = db.prepare('SELECT * FROM receipt_intents ORDER BY ordinal');
     const byWorker = db.prepare('SELECT * FROM receipt_intents WHERE level = ? AND epoch = ? ORDER BY ordinal');
 
@@ -159,15 +171,33 @@ export function openReceiptJournal(filename, { worldId, maxPending = 64 } = {}) 
       recordReply(worker, text) {
         const key = workerKey(worker);
         const reply = parseWorkerResult('claim', text);
-        // The existing worker error reply does not prove the stock item survived.
-        if (reply?.kind !== 'item') return;
+        if (reply?.kind !== 'item' || (reply.epoch && reply.epoch !== worker.epoch)) return;
         return transaction(db, () => {
           const reserved = byCommand.get(...key, reply.seq);
           if (!reserved) return;
+          if (reply.epoch && (reply.target !== reserved.target || reply.token !== reserved.token))
+            throw Error('Native receipt reply does not match the reserved command.');
           const saved = intent(reserved);
           if (JSON.stringify(checkedGrant({ id: saved.grant.id, ...reply.item })) !== reserved.grant)
             throw Error('Native receipt reply does not match the reserved item.');
           return saved.confirmed ? saved : intent(confirm.get(saved.grant.id));
+        });
+      },
+      recordRejection(worker, receiptId, text) {
+        const key = workerKey(worker);
+        if (!validUUID(receiptId)) throw new RangeError('Invalid native receipt ID');
+        const reply = parseWorkerResult('claim', text);
+        if (reply?.kind !== 'rejected' || reply.epoch !== worker.epoch) return false;
+        const args = [...key, reply.seq, receiptId, reply.target, reply.token];
+        return transaction(db, () => {
+          const reserved = byCommand.get(...key, reply.seq);
+          if (!reserved) return Boolean(rejected.get(...args));
+          if (reserved.confirmed || reserved.id !== receiptId || reserved.target !== reply.target || reserved.token !== reply.token)
+            return false;
+          if (abandon.run(receiptId, ...key, reply.seq).changes !== 1)
+            throw Error('Could not settle the rejected native receipt.');
+          saveRejection.run(...args);
+          return true;
         });
       },
       // Only the caller can prove that a native command was never published.

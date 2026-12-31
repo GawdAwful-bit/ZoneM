@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { types } from 'node:util';
 import { createPopulation, populationLevel } from './population.mjs';
-import { isReceiptCharacterId } from './receipt-journal.mjs';
+import { isReceiptCharacterId, receiptClaimLine } from './receipt-journal.mjs';
 
 const distance = (a, b) => Math.hypot(a.x-b.x, a.y-b.y, a.z-b.z);
 const id = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -85,7 +85,8 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
   let recovered, unpublished, seq = 0;
   if (receiptWorker) {
     const unresolved = receiptJournal.list(receiptWorker).find((entry) => !entry.confirmed);
-    if (unresolved) recovered = { seq: unresolved.sequence, receipt: unresolved.grant.id };
+    if (unresolved) recovered = { seq: unresolved.sequence, receipt: unresolved.grant.id,
+      target: unresolved.target, weapon: unresolved.token };
     seq = receiptJournal.lastSequence(receiptWorker);
     // Reattaching to the same worker also fences previously sent non-claim commands.
     try {
@@ -299,14 +300,22 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
       if (entry.strikes.length>16) entry.strikes.shift();
     }
   }
-  function confirmMailbox(entry, result, now) {
+  function settleReceiptMailbox(entry, result, now) {
     const parsed = parseWorkerResult('claim', result);
-    if (parsed?.seq !== entry.seq || parsed.kind !== 'item' || now < (entry.retryAt ?? 0)) return;
+    if (parsed?.seq !== entry.seq || (parsed.kind !== 'item' && parsed.kind !== 'rejected') ||
+        now < (entry.retryAt ?? 0)) return;
+    if (parsed.epoch && (parsed.epoch !== receiptWorker.epoch || parsed.target !== entry.target || parsed.token !== entry.weapon ||
+        read('commands.txt') !== receiptClaimLine(receiptWorker, entry.seq, entry.target, entry.weapon))) return;
     try {
-      const saved = receiptJournal.recordReply(receiptWorker, result);
-      if (!saved?.confirmed || saved.grant.id !== entry.receipt)
-        throw Error('Could not confirm the reserved native receipt');
-      return saved;
+      if (parsed.kind === 'rejected') {
+        if (!receiptJournal.recordRejection(receiptWorker, entry.receipt, result))
+          throw Error('Could not record the native claim rejection');
+      } else {
+        const saved = receiptJournal.recordReply(receiptWorker, result);
+        if (!saved?.confirmed || saved.grant.id !== entry.receipt)
+          throw Error('Could not confirm the reserved native receipt');
+      }
+      return parsed.kind;
     } catch (error) {
       if (entry.retryAt === undefined)
         console.error('Anomaly loot reply journal write failed', error?.code ?? error.message);
@@ -315,7 +324,9 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
   }
   function publishCommand(item, command, expected, next, now) {
     const direction = item.ray?.slice(3).map((value) => value.toFixed(6)) ?? [];
-    writeFileSync(commandFile+'.tmp',[next,item.verb,item.target,item.weapon,...direction,...(item.key?[item.key]:[])].join(' ')+'\n');
+    const line = item.durable ? receiptClaimLine(receiptWorker, next, command.target, command.token)
+      : [next,item.verb,item.target,item.weapon,...direction,...(item.key?[item.key]:[])].join(' ')+'\n';
+    writeFileSync(commandFile+'.tmp',line);
     if (item.durable) {
       seq = next;
       try {
@@ -358,14 +369,15 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
     }
     if (recovered) {
       const result = read('results.txt');
-      if (confirmMailbox(recovered, result, now)) recovered = undefined;
+      if (settleReceiptMailbox(recovered, result, now)) recovered = undefined;
     }
     if (active?.durable) {
       const result = read('results.txt');
-      const saved = confirmMailbox(active, result, now);
-      if (saved) {
+      const outcome = settleReceiptMailbox(active, result, now);
+      if (outcome) {
         corpses.complete(active.ticket, result, now);
-        receiptWrites.push({ op: active, nextAt: now, attempt: 0 });
+        if (outcome === 'item') receiptWrites.push({ op: active, nextAt: now, attempt: 0 });
+        else settle(active,false);
         active = undefined;
       } else if (!active.overdue && now - active.sentAt >= resultTimeoutMs) {
         // The worker might still reply. Keep this one-slot mailbox fenced.
