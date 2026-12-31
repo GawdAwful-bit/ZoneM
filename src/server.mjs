@@ -36,7 +36,7 @@ export async function startServer({
   onAudit = () => {},
   geometry,garbageGeometry,extraGeometry={},portals,packs,
   simulation,
-  zones,
+  zones, rotation,
 } = {}) {
   if (typeof name !== 'string' || !name.trim() || name.length > 80 || /[\x00-\x1f]/.test(name))
     throw Error('Invalid server name');
@@ -215,7 +215,7 @@ export async function startServer({
         const { id, level, x, y, z } = m;
         if (playtest && !available.includes(level))
           return reject('CORDON_ONLY', true);
-        let spawn, slot, character, downUntil;
+        let spawn, slot, character, downUntil, admission;
         if (playtest) {
           const recent = resumes.get(id);
           resumes.delete(id);
@@ -232,7 +232,15 @@ export async function startServer({
               throw error;
             }
           }
-          spawn = resumed ? recent.pose : (character?.spawn ?? cordonSpawn(slot));
+          if(rotation){
+            try {
+              admission=rotation.plan({slot,resume:resumed?recent.pose:undefined,saved:character?.spawn});
+            } catch(error) {
+              if(error.code==='ZONE_UNAVAILABLE')return reject('ZONE_UNAVAILABLE',true);
+              throw error;
+            }
+          }
+          spawn = admission?.spawn ?? (resumed ? recent.pose : (character?.spawn ?? cordonSpawn(slot)));
           if (!available.includes(spawn.level)) return reject('ZONE_UNAVAILABLE', true);
         }
         player = {
@@ -269,6 +277,7 @@ export async function startServer({
         }
         player.releaseZone=zones?.retain?.(player.pose.level);
         players.set(id, player);
+        if(admission)rotation.commit(admission);
         if (downUntil !== undefined) scene.resumeDown(id, downUntil);
         audit('join', id);
         notify('player.join', player);

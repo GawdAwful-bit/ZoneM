@@ -354,6 +354,17 @@ export async function startWorker(root, { level = 'l01_escape', persist = false 
   }
 
   let cleanupError, saveError, requestedSave, abandonedSnapshot, forced = false, closed = false;
+  // The stock executable explicitly shows its DX11 window after spawn.
+  // Restrict the helper to this child and the exact provisioned executable.
+  const windowHelper=fileURLToPath(new URL('./WorkerWindow.exe',import.meta.url));
+  if(process.platform==='win32' && child.pid && entry(windowHelper)?.isFile() && process.env.ZONEM_SHOW_WORKER!=='1'){
+    const helper=spawn(windowHelper,['-WorkerId',String(child.pid),'-WorkerExe',join(game,executable)],
+      {windowsHide:true,stdio:'ignore'});
+    const warn=()=>process.emitWarning('Could not hide the stock Monolith worker window.');
+    helper.once('error',warn);
+    helper.once('exit',code=>{if(code && child.exitCode===null)warn()});
+    helper.unref();
+  }
   let stopping, snapshotting;
   const running = () => !closed && child.exitCode === null && child.signalCode === null;
   function beginSave(abandoned) {

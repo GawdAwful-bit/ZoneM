@@ -1,3 +1,4 @@
+import {spawnSync} from 'node:child_process';
 import { cpSync, mkdirSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +12,11 @@ if (process.platform !== 'win32' || Number(process.versions.node.split('.')[0]) 
 if (!license || !existsSync(license))
   throw Error('Supply the full Node.js 24 distribution LICENSE file as the first argument.');
 mkdirSync(resolve(out, 'src'), { recursive: true });
+const compiler=resolve(process.env.SystemRoot,'Microsoft.NET/Framework64/v4.0.30319/csc.exe');
+const built=spawnSync(compiler,['/nologo','/target:winexe','/optimize+','/out:'+resolve(out,'WorkerWindow.exe'),
+  resolve(root,'dedicated/WorkerWindow.cs')],{stdio:'inherit',windowsHide:true});
+if(built.status!==0)throw built.error??Error('Worker window helper failed to compile');
+
 writeFileSync(
   resolve(out, 'server.mjs'),
   readFileSync(resolve(root, 'dedicated/server.mjs'), 'utf8')
@@ -22,6 +28,8 @@ writeFileSync(
 writeFileSync(resolve(out,'worker.mjs'),readFileSync(resolve(root,'dedicated/worker.mjs'),'utf8')
   .replace("'../src/maps.mjs'", "'./src/maps.mjs'")
   .replace("'../launcher/controller.mjs'", "'./controller.mjs'"));
+writeFileSync(resolve(out,'provision-zones.mjs'),readFileSync(resolve(root,'dedicated/provision-zones.mjs'),'utf8')
+  .replaceAll("'../src/","'./src/"));
 cpSync(resolve(root,'launcher/packs.mjs'),resolve(out,'packs.mjs'));
 cpSync(resolve(root,'launcher/controller.mjs'),resolve(out,'controller.mjs'));
 for (const file of [
@@ -51,6 +59,7 @@ for (const file of [
   'identity.mjs',
   'persistence.mjs',
   'maps.mjs',
+  'rotation.mjs',
   'population.mjs',
   'loot.mjs',
   'inventory.mjs',

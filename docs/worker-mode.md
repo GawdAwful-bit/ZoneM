@@ -32,7 +32,9 @@ checkout. The ZoneM worker spawner sets `ZONEM_WORKER_MODE=1` only for its own c
 Leave the variable unset for the launcher and player processes. The
 binary uses ordinary behavior unless this value is exactly `1`. This
 opt-in is separate from Monolith's compile-time dedicated-server mode.
-Packaging does not distribute a patched executable.
+The server ZIP does not include a patched executable. The pinned build workflow retains the test executable and its upstream License.txt for one day for noncommercial validation. Use it only in an isolated worker copy. Leave the player installation untouched.
+
+The [paired build](https://github.com/GawdAwful-bit/ZoneM/actions/runs/52895141426) compiled and inspected both the untouched engine and the worker variant. This establishes build compatibility only.
 
 ## Engine behavior and limits
 
@@ -66,3 +68,7 @@ and presentation disabled` in the engine log. Confirm population snapshots
 continue advancing with zero players, a dedicated worker save completes,
 and a restart resumes it. Repeat with a regular player process to check
 that the usual window and rendering still work with the opt-in unset.
+
+## Stock executable fallback
+
+On Windows the server package includes WorkerWindow.exe, built from [WorkerWindow.cs](../dedicated/WorkerWindow.cs) using the .NET Framework C# compiler. It verifies the process path and parent, window title, class and owner before hiding the stock worker. The window may appear briefly. Set ZONEM_SHOW_WORKER=1 for troubleshooting. This fallback still renders and requires a graphical desktop. Running the worker directly from source requires building the helper beside worker.mjs to enable window hiding.

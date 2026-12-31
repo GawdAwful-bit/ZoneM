@@ -35,6 +35,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] List saved private invitations with ping and population and keep game files out of the launcher ZIP.
 - [x] Generate TLS certificates and private invites for local and forwarded addresses, with a separate optional Windows Firewall helper. [Provisioning tests](test/provision.test.mjs)
 - [x] Expose tick rate, visibility settings, live ban lists, health and audit reports, character persistence and [backup management](docs/backups.md). [Server settings](docs/dedicated.md)
+- [x] Accept an existing game in [server setup](docs/setup-worker.md), validate [multi-map provisioning](docs/provision-zones.md) and check [launcher install readiness](docs/launcher-ui.md).
 - [x] Configure the first four separately provisioned simulation maps with [verified stock portals](docs/map-verification.md).
 - [x] Start native populations on 21 [stock surface maps](docs/catalogue.md), validate round-trip routes, and reserve occupied maps during bounded cold starts. [Lifecycle checks](test/zones.test.mjs)
 - [ ] Add optional map rotation.
@@ -107,6 +108,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Commit native corpse grants and persistent delivery receipts together. Test single ownership, [transactional pickups and transfers](docs/inventory.md) through separate database connections.
 - [x] Retire player save slots and local receipt files. Store accepted positions, downed status, recovery time and tracked item ownership on the server. [Storage checks](test/persistence.test.mjs) and [authenticated recovery](test/limits.test.mjs).
 - [x] Restart a real Monolith player process from scratch and recover the same server-owned slug ammunition while the second client stays online. [Rejoin harness](harness/playtest.mjs)
+- [x] Verify two scheduled saves in one running Cordon process and a final shutdown save using the [live snapshot harness](harness/live-snapshots.mjs).
 - [x] Save a running native map twice, interrupt the worker before its final save and recover the same dead stalker from the live generation. [Server snapshots](docs/worker-saves.md)
 - [x] Verify two real worker slots serving three different maps with occupied-map protection and restored native generations. [Capacity test](docs/zone-capacity.md)
 - [x] Verify Anomaly’s wounded pose, named Use prompt and a one-dose transfer from an actual two-use medkit in two games. Confirm missing-kit feedback, observed full health and a single selected recipient. [Player interaction](docs/playtest.md#playing-together) and [targeting tests](test/live-client.test.mjs).

@@ -1809,7 +1809,12 @@ local function update()
                 end
             elseif command == 'place' and supported_level(lvl) then
                 local p=world.target
-                db.actor:set_actor_position(vector():set(p.x,p.y,p.z), false, false)
+                -- ForceTransform can relocate a stationary actor to a different
+                -- free spot even when the saved checkpoint already matches.
+                local dx,dy,dz=pos.x-p.x,pos.y-p.y,pos.z-p.z
+                if dx*dx+dy*dy+dz*dz>0.0001 then
+                    db.actor:set_actor_position(vector():set(p.x,p.y,p.z), false, false)
+                end
                 db.actor:set_actor_direction(-p.yaw, 0.34)
             elseif command == 'alpha' then
                 db.actor:set_actor_position(vector():set(pos.x + 0.85, pos.y, pos.z), false, false)

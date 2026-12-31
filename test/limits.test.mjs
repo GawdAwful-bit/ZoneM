@@ -280,3 +280,22 @@ test('new game loads owned inventory and down state from the server, even with n
   returning.send(sceneFrame({received:batch.map(i=>i.id)}));
   assert.deepEqual((await returning.next('scene')).rewards,tail);
 });
+
+test('rotation advances only for admitted fresh characters and resumes a saved map',async t=>{
+  const {createRotation}=await import('../src/rotation.mjs');
+  const levels=['l01_escape','l02_garbage'];
+  const garbage={level:levels[1],x:1,y:2,z:3,yaw:0};
+  const rotation=createRotation({levels,order:[levels[1],levels[0]],starts:{l02_garbage:garbage}});
+  const zones={levels,ensure:async()=>{}};
+  const {server,peer}=await fixture(t,{playtest:true,zones,rotation});
+  const scout=await peer('scout');
+  assert.deepEqual((await scout.next('welcome')).spawn,garbage);
+  scout.socket.destroy();
+  await waitForOnline(server,0);
+  const returning=await peer('scout');
+  const again=await returning.next('welcome');
+  assert.equal(again.restored,true);
+  assert.equal(again.spawn.level,levels[1]);
+  const other=await peer('guide');
+  assert.equal((await other.next('welcome')).spawn.level,levels[0]);
+});

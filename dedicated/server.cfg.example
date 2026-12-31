@@ -42,6 +42,9 @@ passwordFile=
 simulationGame=
 # Optional second private worker directory for Cordon to Garbage travel.
 garbageGame=
+# Optional ordered spawns for new characters, e.g. l02_garbage,l01_escape. Empty keeps Cordon.
+# Garbage rotation keeps both base workers resident and needs a spare worker slot when extra maps are enabled.
+mapRotation=
 # Optional additional workers require both previous zones and the stock portalDir.
 # Other verified stock levels use a separate provisioned workerRoot/<level> directory.
 # Supply comma-separated engine names. See docs/catalogue.md for stock routes.

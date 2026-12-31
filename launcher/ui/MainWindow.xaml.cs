@@ -52,10 +52,12 @@ public partial class MainWindow : Window
     string tab = "internet";
     string savedName = "";
     string update = "";
+    Version? packageVersion;
+    GameState gameState;
     bool busy;
-    bool installed;
     bool currentList;
     bool loaded;
+    bool Installed => gameState == GameState.Installed;
 
     sealed record Identity(string id, string name);
     sealed record BrowserList(Server[] servers, Identity identity, string? message);
@@ -137,12 +139,12 @@ public partial class MainWindow : Window
         ExportProfileButton.IsEnabled = RestoreProfileButton.IsEnabled = ready;
         SaveName.IsEnabled = ready && PlayerName.Text != savedName;
         DirectButton.IsEnabled = ready && !string.IsNullOrWhiteSpace(DirectAddress.Text);
-        JoinButton.IsEnabled = ready && currentList && installed && selection is { joinable: true };
+        JoinButton.IsEnabled = ready && currentList && Installed && selection is { joinable: true };
         FavoriteButton.IsEnabled = ready && currentList && selection is not null;
         FavoriteButton.Content = selection?.favorite == true ? "Remove from favorites" : "Add to favorites";
         RemoveButton.Visibility = tab == "private" ? Visibility.Visible : Visibility.Collapsed;
         RemoveButton.IsEnabled = ready && selection is not null;
-        UpdateButton.Visibility = installed ? Visibility.Visible : Visibility.Collapsed;
+        UpdateButton.Visibility = Installed ? Visibility.Visible : Visibility.Collapsed;
         UpdateButton.IsEnabled = ready && update.Length > 0;
         Details.DataContext = selection;
         Details.Visibility = ServerActions.Visibility = selection is null ? Visibility.Collapsed : Visibility.Visible;
@@ -151,37 +153,56 @@ public partial class MainWindow : Window
 
     void DetectGame()
     {
-        installed = new[] { "bin/AnomalyDX11.exe", "fsgame.ltx", "db/mods/00_modded_exes_gamedata.db0",
-            "gamedata/scripts/zonem.script", "gamedata/scripts/zonem_render.script", "gamedata/scripts/zonem_loot.script" }
-            .All(file => File.Exists(Path.Combine(Root, "Game", file)));
-
+        gameState = LauncherReadiness.InspectGame(Root);
+        update = "";
+        packageVersion = null;
         var versionPath = Path.Combine(Root, "payload", "version.txt");
         var version = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.5.0";
         try
         {
-            if (File.Exists(versionPath))
-                version = File.ReadAllText(versionPath).Trim();
+            var stored = File.ReadAllText(versionPath).Trim();
+            packageVersion = LauncherReadiness.ParseVersion(stored);
+            if (packageVersion is not null)
+                version = stored;
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
 
         VersionText.Text = version;
-        Manual.Visibility = installed ? Visibility.Collapsed : Visibility.Visible;
-        GameHint.Text = installed ? "Anomaly 1.5.3 is ready." :
-            "Drop the full official Anomaly 1.5.3 .7z archive, or drop AnomalyDX11.exe or AnomalyLauncher.exe to copy an existing installation.";
+        Manual.Visibility = gameState == GameState.Missing && LauncherReadiness.HasInstaller(Root)
+            ? Visibility.Visible : Visibility.Collapsed;
+        GameHint.Text = gameState switch
+        {
+            GameState.Installed => "Game installation detected.",
+            GameState.Incomplete => LauncherReadiness.IncompleteGameHint,
+            _ when Manual.Visibility == Visibility.Collapsed => "Launcher setup files are missing. Extract the full ZoneM launcher ZIP before dropping an Anomaly source.",
+            _ => LauncherReadiness.GameSourceHint
+        };
         Controls();
     }
 
     async Task CheckUpdate()
     {
         update = "";
-        if (!installed) return;
+        if (!Installed) return;
+        if (packageVersion is null || !LauncherReadiness.HasUpdater(Root))
+        {
+            GameHint.Text = "Launcher update files are missing or invalid. Extract a complete ZoneM launcher ZIP to update.";
+            return;
+        }
         GameHint.Text = "Checking for ZoneM updates…";
         try
         {
-            update = await Run("controller.mjs", ["check"]);
-            GameHint.Text = update.Length == 0 ? "Anomaly 1.5.3 is ready. No newer ZoneM build is available."
-                : $"ZoneM {update} is available.";
+            var result = await Run("controller.mjs", ["check"]);
+            if (result.Length == 0)
+                GameHint.Text = "Game installation detected. No newer ZoneM build is available.";
+            else if (LauncherReadiness.ParseVersion(result) is { } newer && newer > packageVersion)
+            {
+                update = result;
+                GameHint.Text = $"ZoneM {update} is available.";
+            }
+            else
+                GameHint.Text = "The update check returned an unexpected version. Select Refresh to try again.";
         }
         catch
         {
@@ -379,7 +400,11 @@ public partial class MainWindow : Window
     void PlayerNameChanged(object sender, TextChangedEventArgs e) => Controls();
     void DirectAddressChanged(object sender, TextChangedEventArgs e) => Controls();
 
-    async void RefreshList(object sender, RoutedEventArgs e) => await Guard(() => Task.WhenAll(Refresh(), CheckUpdate()));
+    async void RefreshList(object sender, RoutedEventArgs e) => await Guard(async () =>
+    {
+        DetectGame();
+        await Task.WhenAll(Refresh(), CheckUpdate());
+    });
 
     async void SavePlayerName(object sender, RoutedEventArgs e) => await Guard(SaveIdentity);
 
@@ -398,8 +423,18 @@ public partial class MainWindow : Window
             SetStatus("Use 2–24 letters, numbers, underscores or hyphens for your player name.");
             return;
         }
-        await Run("controller.mjs", ["name", name]);
-        ApplyIdentity(name, replaceDraft: true);
+        Identity? identity;
+        try
+        {
+            identity = JsonSerializer.Deserialize<Identity>(await Run("controller.mjs", ["name", name]));
+        }
+        catch (JsonException)
+        {
+            identity = null;
+        }
+        if (identity?.name != name || string.IsNullOrWhiteSpace(identity.id))
+            throw new CommandFailed("The launcher couldn’t confirm the saved player name. Select Refresh before trying again.");
+        ApplyIdentity(identity.name, replaceDraft: true);
         await Refresh($"Player name saved as {name}.");
     }
 
@@ -540,15 +575,15 @@ public partial class MainWindow : Window
 
         if (!server.joinable)
             SetStatus(server.DisplayReason);
-        else if (!installed)
-            SetStatus("Anomaly is required to join. Drop the official archive or an existing installation executable.");
+        else if (!Installed)
+            SetStatus(GameHint.Text);
         else
             await Play(server);
     }
 
     async void Connect(object sender, RoutedEventArgs e) => await Guard(async () =>
     {
-        if (currentList && installed && Servers.SelectedItem is Server { joinable: true } server)
+        if (currentList && Installed && Servers.SelectedItem is Server { joinable: true } server)
             await Play(server);
     });
 
@@ -673,7 +708,7 @@ public partial class MainWindow : Window
         var restart = false;
         await Guard(async () =>
         {
-            if (!installed || update.Length == 0) return;
+            if (!Installed || update.Length == 0) return;
             var choice = MessageBox.Show(this,
                 $"Download ZoneM {update}? The launcher will close and reopen when the update is ready.",
                 "Update ZoneM", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
@@ -714,24 +749,52 @@ public partial class MainWindow : Window
 
     async Task HandleDrop(string path)
     {
-        var filename = Path.GetFileName(path);
-        var extension = Path.GetExtension(filename);
-        var archive = extension.Equals(".7z", StringComparison.OrdinalIgnoreCase);
-        var existing = filename.Equals("AnomalyDX11.exe", StringComparison.OrdinalIgnoreCase)
-            || filename.Equals("AnomalyLauncher.exe", StringComparison.OrdinalIgnoreCase);
-        if (archive || existing)
+        switch (LauncherReadiness.ClassifyDrop(path))
         {
-            if (installed)
-                throw new IOException("Anomaly is already installed in this launcher folder.");
-            SetStatus(existing ? "Copying the existing installation…" : "Preparing the Anomaly archive…");
-            await Run("installer.mjs", ["--root", Root, archive ? "--archive" : "--existing", path], progress: true);
-            DetectGame();
-            await Task.WhenAll(Refresh("Anomaly setup complete."), CheckUpdate());
+            case DropKind.Archive:
+                await InstallGame(path, "--archive");
+                break;
+            case DropKind.ExistingGame:
+                await InstallGame(path, "--existing");
+                break;
+            case DropKind.InviteOrDirectory:
+                await Import(path);
+                break;
+            case DropKind.InvalidExecutable:
+                SetStatus("Drop AnomalyLauncher.exe from the game folder or AnomalyDX11.exe from its bin folder.");
+                break;
+            default:
+                SetStatus("Drop an official Anomaly .7z archive, an Anomaly executable, or a ZoneM invite or directory JSON file.");
+                break;
         }
-        else if (extension.Equals(".exe", StringComparison.OrdinalIgnoreCase))
-            SetStatus("Drop AnomalyDX11.exe or AnomalyLauncher.exe to copy an existing installation.");
-        else
-            await Import(path);
+    }
+
+    async Task InstallGame(string path, string sourceOption)
+    {
+        if (Installed && LauncherReadiness.InspectGame(Root) == GameState.Installed)
+            throw new IOException("Anomaly is already installed in this launcher folder.");
+        DetectGame();
+        if (gameState == GameState.Installed)
+            throw new IOException("Anomaly is already installed in this launcher folder. Select Refresh to check for updates.");
+        if (gameState == GameState.Incomplete)
+            throw new IOException(LauncherReadiness.IncompleteGameHint);
+        if (!LauncherReadiness.HasInstaller(Root))
+            throw new IOException(GameHint.Text);
+        if (!File.Exists(path))
+            throw new IOException("The Anomaly source file is missing or inaccessible. Check the file and drop it again.");
+
+        SetStatus(sourceOption == "--existing" ? "Copying the existing installation…" : "Preparing the Anomaly archive…");
+        try
+        {
+            await Run("installer.mjs", ["--root", Root, sourceOption, path], progress: true);
+        }
+        finally
+        {
+            DetectGame();
+        }
+        if (!Installed)
+            throw new IOException("Setup finished without a usable Game folder. Check the launcher folder before trying again.");
+        await Task.WhenAll(Refresh("Anomaly setup complete."), CheckUpdate());
     }
 
     void DragFiles(object sender, DragEventArgs e)

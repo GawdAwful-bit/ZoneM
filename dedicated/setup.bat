@@ -1,6 +1,7 @@
 @echo off
-cd /d "%~dp0"
-"%~dp0node.exe" "%~dp0provision.mjs"
+setlocal
+cd /d "%~dp0" || exit /b 1
+"%~dp0node.exe" "%~dp0provision.mjs" %*
 set "setupStatus=%errorlevel%"
-pause
+if "%~1"=="" pause
 exit /b %setupStatus%

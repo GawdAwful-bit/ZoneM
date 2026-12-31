@@ -19,6 +19,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PLAYTEST } from '../src/world.mjs';
 import { startServer } from '../src/server.mjs';
+import { createStockRotation, parseMapRotation } from '../src/rotation.mjs';
 import { createServerRegistry } from '../modules/index.mjs';
 import officialDirectory from '../master/official.json' with { type: 'json' };
 
@@ -107,6 +108,7 @@ export function loadConfig(directory) {
     packManifest: '',
     simulationGame: '',
     garbageGame: '',
+    mapRotation: '',
     additionalMaps:'', workerRoot:'workers', maxZoneWorkers:'4',
     agropromGame:'',darkscapeGame:'',agropromGeometryDir:'',darkscapeGeometryDir:'',
     log: 'logs/server.log',
@@ -176,9 +178,17 @@ export function loadConfig(directory) {
   if(new Set(extra).size!==extra.length || extra.some(level=>!surfaceLevels.includes(level) ||
     ['l01_escape','l02_garbage','l03_agroprom','k01_darkscape'].includes(level)))throw Error('Invalid additionalMaps');
   if(extra.length && !config.workerRoot)throw Error('Missing workerRoot');
+  const mapRotation = parseMapRotation(config.mapRotation);
+  if (mapRotation.includes('l02_garbage')) {
+    if (!config.simulationGame || !config.garbageGame || path(config.simulationGame).toLowerCase() === path(config.garbageGame).toLowerCase())
+      throw Error('Garbage mapRotation requires separate simulationGame and garbageGame workers');
+    if (config.maxZoneWorkers < 3 && (config.agropromGame || config.darkscapeGame || extra.length))
+      throw Error('Garbage mapRotation and additional maps require maxZoneWorkers of at least 3');
+  }
   const additionalWorkers=Object.fromEntries(extra.map(level=>[level,resolve(directory,config.workerRoot,level)]));
   return {
     ...config,
+    mapRotation,
     additionalWorkers,
     enabled,
     accounts: path(config.accounts),
@@ -324,10 +334,30 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     : undefined;
   if (config.garbageGame && (!config.simulationGame || config.garbageGame === config.simulationGame))
     throw Error('Garbage requires a separate worker directory alongside simulationGame');
+  const manageSimulation = config.simulationGame && !simulation;
+  const rotation = createStockRotation({
+    order: config.mapRotation,
+    levels: manageSimulation && config.garbageGame ? enabled : zones?.levels ?? ['l01_escape'],
+    portals, geometry, garbageGeometry,
+  });
+  const heldRotationZones = [];
+  const releaseRotationZones = () => {
+    for (const release of heldRotationZones.splice(0)) release();
+  };
   let managed,
     shuttingDown = false,
     onFailure;
-  if (config.simulationGame && !simulation) {
+  async function warmRotation(manager) {
+    for (const level of rotation?.order ?? []) {
+      if (level === 'l01_escape') continue;
+      if (typeof manager?.retain !== 'function' || typeof manager.ensure !== 'function')
+        throw Error('Map rotation requires a managed worker for ' + level);
+      heldRotationZones.push(manager.retain(level));
+      const instance = await manager.ensure(level);
+      if (shuttingDown || !instance?.ready?.()) throw Error('Map rotation worker is unavailable for ' + level);
+    }
+  }
+  if (manageSimulation) {
     const { startWorker } = await import('./worker.mjs');
     const { connectSimulation } = await import('../src/simulation.mjs');
     const { createZones } = await import('../src/zones.mjs');
@@ -391,19 +421,32 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     process.once('SIGTERM', cancel);
     try {
       await managed.ensure('l01_escape');
+      if (rotation) {
+        if (shuttingDown) throw Error('Map rotation startup cancelled');
+        await warmRotation(managed);
+      }
       simulation = managed.simulation;
       if (config.garbageGame) zones = managed;
     } catch (error) {
+      releaseRotationZones();
       await managed.stop();
       throw error;
     } finally {
       process.off('SIGINT', cancel);
       process.off('SIGTERM', cancel);
     }
+  } else if (rotation) {
+    try {
+      await warmRotation(zones);
+    } catch (error) {
+      releaseRotationZones();
+      throw error;
+    }
   }
   const server = await startServer({
     simulation,
     zones,
+    ...(rotation && { rotation }),
     geometry,garbageGeometry,extraGeometry,portals,packs,
     playtest: true,
     profiles: config.allowProfiles,
@@ -427,6 +470,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     transport,
   }).catch(async (error) => {
     shuttingDown = true;
+    releaseRotationZones();
     await managed?.stop();
     throw error;
   });
@@ -545,6 +589,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     } catch {
       closeFailed = true;
     }
+    releaseRotationZones();
     if (managed) {
       try {
         await managed.stop();

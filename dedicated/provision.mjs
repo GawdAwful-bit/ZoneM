@@ -6,19 +6,21 @@ import {
   mkdtempSync,
   openSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { isIP } from 'node:net';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { stdin, stdout } from 'node:process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { createCertificate } from './certificate.mjs';
 import { loadConfig } from './server.mjs';
+import { provisionWorker } from './worker.mjs';
 
 const script = fileURLToPath(import.meta.url);
 const idPattern = /^[A-Za-z0-9_-]{1,40}$/;
@@ -79,6 +81,33 @@ function validateBind(value) {
     throw new SetupError('Use 0.0.0.0 for IPv4, :: for IPv4 and IPv6, or 127.0.0.1 for local testing.');
   }
   return value;
+}
+
+function validateGame(value, directory) {
+  if (typeof value !== 'string' || !value.trim())
+    throw new SetupError('Enter the installed ZoneM Game folder.');
+  let source, serverRoot, layout;
+  try {
+    source = realpathSync(value);
+    serverRoot = realpathSync(directory);
+    for (const file of ['bin/AnomalyDX11.exe', 'db/mods/00_modded_exes_gamedata.db0', 'fsgame.ltx']) {
+      if (!lstatSync(join(source, file), { throwIfNoEntry: false })?.isFile())
+        throw new SetupError('Choose the installed ZoneM Game folder containing Anomaly DX11 and the Monolith game archive.');
+    }
+    layout = readFileSync(join(source, 'fsgame.ltx'), 'latin1');
+  } catch (error) {
+    if (error instanceof SetupError) throw error;
+    throw new SetupError('Could not read that Game folder. Choose the Game subfolder of an installed ZoneM launcher.');
+  }
+  const fromGame = relative(source, serverRoot);
+  if (!fromGame || (!isAbsolute(fromGame) && fromGame !== '..' && !fromGame.startsWith('..' + sep)))
+    throw new SetupError('Put the dedicated server folder outside the selected Game folder.');
+  if (!/^\$app_data_root\$\s*=[^\r\n|]*\|[^\r\n|]*\|\s*\$fs_root\$\s*\|[ \t]*appdata\\[ \t]*(?:;[^\r\n]*)?\r?$/m.test(layout) ||
+      !/^\$game_saves\$\s*=[^\r\n|]*\|[^\r\n|]*\|\s*\$app_data_root\$\s*\|[ \t]*savedgames\\/m.test(layout))
+    throw new SetupError('The selected Game needs the launcher layout with local appdata and savedgames.');
+  if (lstatSync(join(source, 'gamedata', 'configs', 'axr_options.ltx.zonem-backup'), { throwIfNoEntry: false }))
+    throw new SetupError('Close the launcher game and let it restore its settings before copying Game.');
+  return source;
 }
 
 function readExisting(directory) {
@@ -171,6 +200,8 @@ export function provision(directory, options) {
   if (isIP(host) === 6 && bind === '0.0.0.0') {
     throw new SetupError('Set the bind address to :: to accept connections on the advertised IPv6 address.');
   }
+  const game = options.game === undefined ? undefined : validateGame(options.game, directory);
+  if (options.npcCombat && !game) throw new SetupError('--npc-combat requires --game.');
   const lock = join(directory, '.playtest-setup.lock');
   try {
     closeSync(openSync(lock, 'wx', 0o600));
@@ -193,7 +224,18 @@ export function provision(directory, options) {
     }
     const { cert, key } = createCertificate(host);
     output = mkdtempSync(join(directory, 'playtest-'));
-    const relative = basename(output);
+    const outputName = basename(output);
+    const workerSettings = {};
+    if (game) {
+      try {
+        provisionWorker(game, join(output, 'cordon'));
+      } catch {
+        throw new SetupError('Could not copy the private Cordon worker. Check free space and use a closed, complete Game folder with regular files and folders.');
+      }
+      workerSettings.simulationGame = `${outputName}/cordon`;
+      workerSettings.persistSimulation = 'true';
+      workerSettings.npcCombat = options.npcCombat === true ? 'true' : 'false';
+    }
     const invites = join(output, 'invites');
     const local = join(invites, 'local');
     mkdirSync(local, { recursive: true, mode: 0o700 });
@@ -210,9 +252,10 @@ export function provision(directory, options) {
       name,
       host: bind,
       port,
-      accounts: `${relative}/accounts.json`,
-      tlsCert: `${relative}/server-cert.pem`,
-      tlsKey: `${relative}/server-key.pem`,
+      accounts: `${outputName}/accounts.json`,
+      tlsCert: `${outputName}/server-cert.pem`,
+      tlsKey: `${outputName}/server-key.pem`,
+      ...workerSettings,
     });
     if (original) {
       const nextConfig = join(output, 'server.cfg.new');
@@ -238,11 +281,14 @@ async function prompt(directory) {
   const { config, entries } = readExisting(directory);
   const terminal = createInterface({ input: stdin, crlfDelay: Infinity });
   const lines = terminal[Symbol.asyncIterator]();
-  async function ask(label, fallback, validate) {
+  async function ask(label, fallback, validate, optional = false) {
     for (;;) {
       stdout.write(`${label}${fallback ? ` [${fallback}]` : ''}: `);
       const answer = await lines.next();
-      if (answer.done) throw new SetupError('Setup canceled before all answers were entered.');
+      if (answer.done) {
+        if (optional) return fallback;
+        throw new SetupError('Setup canceled before all answers were entered.');
+      }
       const value = answer.value.trim() || fallback;
       try {
         validate(value);
@@ -263,8 +309,22 @@ async function prompt(directory) {
       validatePlayers,
     );
     const port = await ask('TCP port', String(config?.port ?? 25370), validatePort);
+    const game = await ask(
+      'Installed ZoneM Game folder (Enter for ' + (config?.simulationGame ? 'existing worker' : 'network-only') + ')',
+      '',
+      value => {
+        if (value) validateGame(value.replace(/^"(.*)"$/, '$1'), directory);
+      },
+      true,
+    );
+    const combat = game && await ask('Enable experimental shared NPC combat', 'no', value => {
+      if (!/^(yes|no)$/i.test(value)) throw new SetupError('Enter yes or no.');
+    });
     const bind = isIP(validateHost(host)) === 6 ? '::' : '0.0.0.0';
-    return { name, host, players, port, bind };
+    return { name, host, players, port, bind, ...(game && {
+      game: game.replace(/^"(.*)"$/, '$1'),
+      npcCombat: /^yes$/i.test(combat),
+    }) };
   } finally {
     terminal.close();
   }
@@ -285,20 +345,28 @@ async function main() {
           players: { type: 'string' },
           port: { type: 'string' },
           bind: { type: 'string' },
+          game: { type: 'string' },
+          'npc-combat': { type: 'boolean' },
         },
       });
       if (!values.name || !values.host || !values.players) throw Error();
       directory = resolve(values.directory ?? directory);
-      options = values;
+      options = { ...values, npcCombat: values['npc-combat'] };
     } catch {
       throw new SetupError(
-        'Usage: node.exe provision.mjs --name NAME --host IP_OR_DNS --players ID[,ID] [--port PORT] [--bind IP] [--directory PATH]',
+        'Usage: node.exe provision.mjs --name NAME --host IP_OR_DNS --players ID[,ID] [--port PORT] [--bind IP] [--directory PATH] [--game PATH [--npc-combat]]',
       );
     }
   } else {
     options = await prompt(directory);
   }
   const { invites, local } = provision(directory, options);
+  const { simulationGame, npcCombat } = loadConfig(directory);
+  if (simulationGame) {
+    console.log(npcCombat ? 'Mode: shared native simulation with experimental NPC combat.' : 'Mode: shared native simulation.');
+  } else {
+    console.log('Mode: network-only. No shared native AI worker is configured.');
+  }
   console.log(
     `Ready. Run start.bat in the server folder.\nPlayer invites: ${invites}\nHost-only invites: ${local}`,
   );
