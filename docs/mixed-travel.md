@@ -48,10 +48,16 @@ $env:ZONEM_MIXED_TRAVEL_GEOMETRY = '.local/geometry13/stock-surface/levels'
 node --test --test-concurrency=1 test/mixed-travel.test.mjs test/travel.test.mjs
 ```
 
-All six tests passed with the stock inputs. The TLS fixture admitted 32 saved characters, accepted movement from all of them, and completed two round trips on one TLS session. Both observers saw the traveller depart and return under a 20 m server interest radius. Each worker started once in the fixture. The stock test separately checked all lanes and both arrivals with the graph, static mesh, and standing capsule validator. The fixture uses synthetic peers and stub workers. Native client placement, two live worker processes, and repeated long-run travel remain for the disposable playtest.
+All six tests passed with the stock inputs. The TLS fixture admitted 32 saved characters, accepted movement from all of them, and completed two round trips on one TLS session. Both observers saw the traveller depart and return under a 20 m server interest radius. Each worker started once in the fixture. The stock test separately checked all lanes and both arrivals with the graph, static mesh, and standing capsule validator. The fixture uses synthetic peers and stub workers. See the native run below for the corresponding real-worker checks.
 
 ### Native run command
 
 Use `--worker CORDON --garbage GARBAGE --native --lag --background --mixed 32 --mixed-seconds 90 --mixed-restart --compact` on the private paired harness with two distinct, provisioned worker folders. The first outbound synthetic trial lost the connection after 15 seconds on a cold start. It had paused all traffic while waiting. The production bridge already pings every two seconds while changing maps. The synthetic client now keeps that heartbeat active while motion and scene requests pause. Every completed leg records the ping count. The dedicated authentication and idle timeouts are unchanged.
 
 CoP and pinned Monolith Level_network.cpp carry ping data in updates. xrRazom xrr_net_health.cpp tracks peer latency and xrr_net_level_change.cpp coordinates host-led level loads. ZoneM's per-player TLS travel flow needs its own client heartbeat throughout the destination wait.
+
+### Real clients and workers
+
+The 90-second Windows rehearsal passed all 27 checks with two DX11 clients, 30 synthetic players and the built-in Cordon and Garbage routes. Movement acknowledgements took 17 ms at p95 on each leg of the synthetic round trip. The cold destination took 19.19 seconds with nine heartbeats. The return took 560 ms. Two individual reconnects, a shared outage (4.19 seconds to recover) and a dedicated server and Cordon worker restart (30.23 seconds) completed. Both real games then travelled in sequence and checked peer disappearance and reappearance without a fresh login. The run recorded no rejected moves or excess worker starts. These are local results with simulated link conditions.
+
+Use `--mixed-trips 5 --mixed-seconds 7500` for four scheduled round trips at 25-minute intervals and a final round trip after the timed portion. The harness accepts 1–33 trips with both maps, splits the duration evenly and rejects trips scheduled exactly at the outage or restart. Cold travel can extend the wall time. Each trip checks the same connection, destination and interest views.

@@ -227,3 +227,16 @@ test('a stalled restart callback is aborted at the total recovery deadline', { t
   assert.equal(fixture.server.stats().online, 2);
   assert.ok(fixture.humans.every(({ dir }) => !existsSync(join(dir, 'crowd-token.txt'))));
 });
+
+test('scheduled travel returns to the steady phase and can be repeated after an outage', {timeout:15000}, async t=>{
+  const fixture=await makeFixture(t);
+  const input={...fixture,durationMs:3000,joinSpacingMs:25,sampleMs:100,churnEveryMs:0,
+    dropAtMs:[1400],outageMs:100,zoneLevels:[garbage,cordon]};
+  await assert.rejects(runMixedSoak({...input,zoneAtMs:[1400]}),/distinct increasing/);
+  const result=await runMixedSoak({...input,zoneAtMs:[350]});
+  assert.equal(result.bots[0].transfers,4);
+  const records=readFileSync(fixture.output,'utf8').trim().split('\n').map(line=>JSON.parse(line));
+  assert.deepEqual(records.filter(r=>r.type==='zone-end'||r.type==='drop-start').map(r=>r.target??r.type),
+    [garbage,cordon,'drop-start',garbage,cordon]);
+  assert.equal(records.find(r=>r.type==='drop-start').phase,'steady');
+});

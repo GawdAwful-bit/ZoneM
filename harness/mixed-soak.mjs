@@ -237,7 +237,7 @@ function openBot(bot, fail, timeoutMs, moveMs, sceneMs, restore = false) {
 export async function runMixedSoak({ plan, relay, server, localInvites, humans, output, disposable,
   signal, build = PLAYTEST, durationMs = 60_000, timeoutMs = 12_000, sampleMs = 1000,
   churnEveryMs = Math.min(15_000, Math.floor(durationMs / 4)), dropAtMs = [Math.floor(durationMs / 2)],
-  outageMs = 450, joinSpacingMs = 75, moveMs = 100, sceneMs = 165, zoneLevels = [], zoneTimeoutMs = 90_000,
+  outageMs = 450, joinSpacingMs = 75, moveMs = 100, sceneMs = 165, zoneLevels = [], zoneAtMs = [], zoneTimeoutMs = 90_000,
   restartServer, restartAtMs = restartServer ? Math.floor(durationMs * 2 / 3) : undefined,
   restartTimeoutMs = 30_000, maxHumanRetries = 6, p95Ms,
 } = {}) {
@@ -268,6 +268,10 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
     throw Error('Scripted drops must be increasing offsets within the steady load duration and spaced beyond the outage duration');
   if (!Array.isArray(zoneLevels) || zoneLevels.length > 8 || zoneLevels.some((level) =>
     typeof level !== 'string' || !levelPattern.test(level))) throw Error('Invalid zone itinerary');
+  if(!Array.isArray(zoneAtMs) || zoneAtMs.length>32 || zoneAtMs.some((at,i)=>
+    !zoneLevels.length || !Number.isSafeInteger(at) || at<100 || at>=durationMs ||
+    (i>0 && at<=zoneAtMs[i-1]) || dropAtMs.includes(at) || restartAtMs===at))
+    throw Error('Schedule zone round trips at distinct increasing offsets within the load phase');
   if (restartAtMs !== undefined || restartServer !== undefined) {
     if (typeof restartServer !== 'function') throw Error('A dedicated restart requires a restartServer callback');
     bounded(restartAtMs, 100, durationMs - 1, 'Restart offset');
@@ -463,7 +467,7 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
   }
 
   try {
-    write('start', { totalPlayers: plan.totalPlayers, durationMs, churnEveryMs, dropAtMs, zoneLevels,
+    write('start', { totalPlayers: plan.totalPlayers, durationMs, churnEveryMs, dropAtMs, zoneLevels, zoneAtMs,
       restartAtMs: restartAtMs ?? null, restartTimeoutMs, maxHumanRetries });
     for (const client of humans) observers.push(markObserver(client));
     await until('frame timing from both human clients', () => observers.every((observer) => observer.samples > 0));
@@ -474,13 +478,17 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
     const measured = performance.now();
     const events = dropAtMs.map((at) => ({ at, kind: 'drop' }));
     if (restartAtMs !== undefined) events.push({ at: restartAtMs, kind: 'restart' });
+    for (const at of zoneAtMs) events.push({at,kind:'zones'});
     events.sort((a, b) => a.at - b.at);
     let nextChurn = churnEveryMs ? churnEveryMs : Infinity, eventIndex = 0;
     for (;;) {
       const elapsed = performance.now() - measured;
       const event = events[eventIndex];
       if (event && elapsed >= event.at) {
-        await recover(event.kind);
+        if(event.kind==='zones') {
+          await zones();
+          phase='steady';
+        } else await recover(event.kind);
         eventIndex++;
         nextChurn = churnEveryMs ? performance.now() - measured + churnEveryMs : Infinity;
         continue;

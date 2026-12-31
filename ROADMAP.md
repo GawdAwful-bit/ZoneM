@@ -144,6 +144,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] [Run a 54-leg native tour](docs/portal-live.md) in one worker, reaching all 33 connected maps and returning to Cordon. Verify movement on each settled arrival.
 - [x] Verify [native level changer contact](docs/portal-contact.md) in both directions between Cordon and Garbage, including packet destinations and settled arrivals.
 - [x] Recover a three-member [squad handoff across two interrupted fixture processes](docs/squad-reconcile.md) and prevent shared membership across squads, including after database upgrade. Native integration remains open.
+- [x] [Check native squad ownership](docs/squad-roster-live.md) with two copies of a native checkpoint and an owner restart. Only the bound worker published the tracked squad in the harness.
 - [ ] Unify the underlying ALife worlds before relying on cross-map NPC identity, squad migration, story state or durable corpses. Verify native trigger contact on remaining routes, quest gates and paired travel beyond the enabled routes.
 - [x] Trace the pinned engine startup and [check native build prerequisites and graphics imports](docs/engine.md).
 - [x] Compile a [pinned Monolith DX11 baseline and measure live graphics dependencies](docs/native-engine.md).
@@ -239,6 +240,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Add a [bounded soak harness](docs/soak.md) for simulated movement, churn, stalled readers, mixed replication and telemetry.
 - [x] Complete a [two-hour local host run](docs/soak.md#two-hour-local-host-run) with 64 synthetic connections and one real simulation. Both hours finished with zero stream failures. Investigate 52 tick overruns.
 - [x] [Recover 32 connections](docs/mixed-soak.md#short-32-connection-test) from a shared outage and dedicated restart with two real clients in a 90-second run.
+- [x] [Rehearse mixed travel](docs/mixed-travel.md) with 32 connections, two real games, two native maps, a shared outage and a dedicated restart. All 27 checks passed.
 - [ ] Run [multi-hour soaks](docs/soak.md) with mixed real and synthetic clients, map churn, network degradation and recovery from server failure. Record builds, configuration and results for repeatability.
 - [x] Publish [0.4 Windows packages](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.4.0-playtest.1), [build instructions, compatibility and rollback](docs/releases.md). Verify fresh private provisioning, a staged legacy world upgrade, a signed 0.3 launcher update and two-client recovery with optional gameplay modules off.
 

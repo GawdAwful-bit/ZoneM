@@ -7,6 +7,7 @@ import { join } from 'node:path';
 
 for (const [options,reason] of [
   [['--stash-pair'],/Use --stash-pair/],
+  [['--mixed-trips','5'],/Use --mixed-trips/],
   [['--mixed-restart'],/Use --mixed 8/],
   [['--peer-light'],/Use --peer-light with --patrols/],
   [['--peer-light','--patrols','test','--internet'],/Use --patrols STOPPED_CHECKPOINT/],

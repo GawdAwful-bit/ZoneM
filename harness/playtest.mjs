@@ -40,6 +40,7 @@ const { values } = parseArgs({
     pacing: {type:'boolean',default:false},
     background: {type:'boolean',default:false},
     'mixed-restart': {type:'boolean',default:false},
+    'mixed-trips': {type:'string'},
     compact: {type:'boolean',default:false},
     lag: {type:'boolean',default:false},
     held: {type:'boolean',default:false},
@@ -124,6 +125,12 @@ if(values.mixed!==undefined || values['mixed-seconds']!==undefined || values['mi
       !Number.isInteger(mixedSeconds) || mixedSeconds<30 || mixedSeconds>28800)
     throw Error('Use --mixed 8..32 with --native --lag in private Cordon and --mixed-seconds 30..28800');
 }
+const trips=Number(values['mixed-trips']??1);
+if(values['mixed-trips']!==undefined && (!values.mixed || !values.garbage || !Number.isInteger(trips) || trips<1 || trips>33))
+  throw Error('Use --mixed-trips 1..33 with --mixed and --garbage');
+const zoneAtMs=Array.from({length:trips-1},(_,i)=>Math.floor((i+1)*mixedSeconds*1000/trips));
+if(zoneAtMs.some(ms=>ms===mixedSeconds*500 || (values['mixed-restart'] && ms===Math.floor(mixedSeconds*2000/3))))
+  throw Error('Travel coincides with an interruption. Choose a different trip count.');
 const mixed=values.mixed && (await import('./mixed-soak.mjs')).planMixedSoak(Number(values.mixed));
 const started = Date.now();
 const report = resolve('artifacts', 'playtest-' + started);
@@ -621,7 +628,7 @@ try {
     try {
       result.mixed=await runMixedSoak({plan:mixed,relay,server:host.server,localInvites:local,humans:clients,
         output:join(report,'mixed-soak.ndjson'),disposable:true,signal,durationMs:mixedSeconds*1000,restartServer,
-        ...(travelPlan && {zoneLevels:travelPlan.zoneLevels,zoneTimeoutMs:180000,restartTimeoutMs:150000,maxHumanRetries:10})});
+        ...(travelPlan && {zoneLevels:travelPlan.zoneLevels,zoneAtMs,zoneTimeoutMs:180000,restartTimeoutMs:150000,maxHumanRetries:10})});
     } finally {
       // A late start on timeout still belongs to this test. Let outer cleanup see it.
       await restarting?.catch(()=>{});
@@ -706,7 +713,12 @@ try {
     }
     await check('one worker per visited map per server lifetime', () => {
       const levels=[...logs.matchAll(/Anomaly ready in ([a-z0-9_]+)/g)].map(m=>m[1]).sort();
-      return levels.join(',')===(result.mixed?.restarts?'l01_escape,l01_escape,l02_garbage':'l01_escape,l02_garbage');
+      const expected=['l01_escape','l02_garbage'];
+      if(result.mixed?.restarts) {
+        expected.push('l01_escape');
+        if(zoneAtMs.some(at=>at<Math.floor(mixedSeconds*2000/3))) expected.push('l02_garbage');
+      }
+      return levels.join(',')===expected.sort().join(',');
     });
   } else {
     if (values.geometry)

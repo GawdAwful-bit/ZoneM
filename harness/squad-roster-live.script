@@ -1,0 +1,114 @@
+-- Loaded only by the disposable squad roster harness.
+local member_key = 'zonem_squad_roster_live_member'
+local group_key = 'zonem_squad_world_probe'
+local map = 'l01_escape'
+local sequence, last_update = 0, nil
+
+local function path(file)
+    return getFS():update_path('$app_data_root$', 'zonem/' .. file)
+end
+
+local function read(file, limit)
+    local input = io.open(path(file), 'rb')
+    if not input then return end
+    local data = input:read(limit + 1)
+    input:close()
+    if data and #data <= limit then return data end
+end
+
+local function tag(value)
+    return type(value) == 'string' and #value == 32 and value:match('^[a-f0-9]+$')
+end
+
+local function object_id(value)
+    return type(value) == 'number' and value > 0 and value < 65535 and value % 1 == 0
+end
+
+local function request(epoch)
+    local raw = read('squad-roster-live-control.txt', 512)
+    local mode, token, group, id, rest
+    if raw then mode, token, group, id, rest = raw:match('^(%a+) (%d+) ([a-f0-9]+) (%d+)([^\n]*)\n$') end
+    id = tonumber(id)
+    if token ~= epoch or not tag(group) or not object_id(id) then return end
+    if mode == 'restore' and rest == '' then return group, id end
+    if mode ~= 'assign' then return end
+    local first, second, third = rest:match('^ (%d+:[a-f0-9]+) (%d+:[a-f0-9]+) (%d+:[a-f0-9]+)$')
+    if not third then return end
+    local ids, tags = {}, {}
+    for _, row in ipairs({first, second, third}) do
+        local object, member_tag = row:match('^(%d+):([a-f0-9]+)$')
+        object = tonumber(object)
+        if not object_id(object) or object == id or not tag(member_tag) or member_tag == group or
+            ids[object] or tags[member_tag] then return end
+        ids[object], tags[member_tag] = member_tag, true
+    end
+    return group, id, ids
+end
+
+local function observe()
+    if not USE_MARSHAL or not db.actor or level.name() ~= map or read('worker-level.txt', 32) ~= map .. '\n' then return end
+    local epoch_file = read('worker-epoch.txt', 30)
+    local epoch = epoch_file and epoch_file:match('^(%d+)\n$')
+    if not epoch or #epoch ~= 29 then return end
+    local group, id, assignment = request(epoch)
+    if not group then return end
+    local sim = alife()
+    local squad = sim and sim:object(id)
+    if not squad or squad.id ~= id or squad:clsid() ~= clsid.online_offline_group_s or squad.online ~= true or
+        squad:npc_count() ~= 3 then return end
+    local identity = se_load_var(id, squad:name(), group_key)
+    if type(identity) ~= 'table' or identity.tag ~= group or identity.name ~= squad:name() or
+        identity.section ~= squad:section_name() then return end
+
+    local leader = squad:commander_id()
+    local members, seen, used_tags = {}, {}, {}
+    for pair in squad:squad_members() do
+        local member = object_id(pair.id) and sim:object(pair.id)
+        local online = member and level.object_by_id(pair.id)
+        if #members >= 3 or not member or not pair.object or pair.object.id ~= member.id or member.id ~= pair.id or
+            seen[pair.id] or member.group_id ~= id or not IsStalker(member) or not member:alive() or
+            member.online ~= true or not online or not online:alive() then return end
+        local name, section = member:name(), member:section_name()
+        if not section:match('^sim_default_stalker_[0-4]$') then return end
+        local existing = se_load_var(pair.id, name, member_key)
+        local wanted = assignment and assignment[pair.id]
+        if assignment and not wanted then return end
+        if existing ~= nil and (type(existing) ~= 'table' or existing.group ~= group or existing.name ~= name or
+            existing.section ~= section or (wanted and existing.tag ~= wanted)) then return end
+        local member_tag = existing and existing.tag or wanted
+        if not tag(member_tag) or member_tag == group or used_tags[member_tag] then return end
+        seen[pair.id], used_tags[member_tag] = true, true
+        members[#members + 1] = { id = pair.id, name = name, section = section, tag = member_tag, existing = existing }
+    end
+    if #members ~= 3 or not seen[leader] then return end
+    table.sort(members, function(a, b) return a.id < b.id end)
+    for _, member in ipairs(members) do
+        if member.existing == nil then
+            se_save_var(member.id, member.name, member_key,
+                { group = group, tag = member.tag, name = member.name, section = member.section })
+            local saved = se_load_var(member.id, member.name, member_key)
+            if type(saved) ~= 'table' or saved.tag ~= member.tag or saved.group ~= group then return end
+        end
+    end
+    sequence = sequence + 1
+    local lines = { table.concat({'squad-roster-live-v1', epoch, group, sequence, id, leader}, ' ') }
+    for _, member in ipairs(members) do
+        lines[#lines + 1] = table.concat({'m', member.id, member.tag}, ' ')
+    end
+    local output = io.open(path('squad-roster-live-out.txt'), 'wb')
+    if output then
+        output:write(table.concat(lines, '\n'), '\nEND\n')
+        output:close()
+    end
+end
+
+local function update()
+    local now = time_global()
+    if last_update and now >= last_update and now - last_update < 500 then return end
+    last_update = now
+    pcall(observe)
+end
+
+function on_game_start()
+    RegisterScriptCallback('actor_on_update', update)
+end
