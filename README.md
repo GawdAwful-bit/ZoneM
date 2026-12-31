@@ -4,7 +4,7 @@
 
 ZoneM is an experimental multiplayer server and mod framework for S.T.A.L.K.E.R. Anomaly. The network service runs headlessly. Shared NPCs and mutants require a separate Anomaly game process per active map on the server PC. Those workers still need Windows and DX11. Nobody has to host from a player character.
 
-**[Windows x64 playtest guide](docs/playtest.md)** · [Download ZoneM 0.6](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.6.0-playtest.1)
+**[Windows x64 playtest guide](docs/playtest.md)** · [Download ZoneM 0.6.1](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.6.1-playtest.1)
 
 Use matching clients and server. In an installed 0.3 or newer launcher, close Anomaly and choose **Refresh** then **Update**. For a fresh installation, extract the launcher ZIP and drop a clean Anomaly 1.5.3 executable or complete official archive onto the launcher. Import your own invite in **Private**, or select a listed game under **Internet**. Servers are private by default.
 

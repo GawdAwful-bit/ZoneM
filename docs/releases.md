@@ -1,5 +1,11 @@
 # ZoneM Windows playtests
 
+## [0.6.1 Windows startup fix](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.6.1-playtest.1)
+
+With Anomaly closed, choose **Refresh → Update**. Both 0.6 builds use the same protocol. The launcher fixes a cold-start DX11 shader compile failure using a verified local game archive. It keeps existing overrides and removes the temporary shader on exit if unchanged. Newly assigned NPC identities now distinguish workers starting in the same second.
+
+[Windows and Linux CI](https://github.com/GawdAwful-bit/ZoneM/actions/runs/52903954417) passed at 43654e0. Two fresh clients passed 19 startup and rendering checks and removed the shader. Two clients from the signed ZIPs and a patched Cordon worker passed 110 checks with simulated lag and reconnects. They both saw the lethal animation and selected the same ammunition. Only one received it. Both invite holders authenticated locally on a separate migrated host. Disposable copies of 0.3 and 0.6.0 upgraded through the public GitHub feed and retained the test profile, invite and save. The external connection remains unverified.
+
 ## [0.6 private co-op playtest](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.6.0-playtest.1)
 
 Use the same 0.6 client and server. The protocol changed. Back up the entire old server before migration. Extract the new server to a separate folder and use copies of its configuration, accounts, TLS keys and data. Check that absolute paths point into the new copy. Never share a worker directory or live world database between two hosts. An unchanged address, certificate and account keep the private invite valid.
