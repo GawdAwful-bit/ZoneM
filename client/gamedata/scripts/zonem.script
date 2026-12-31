@@ -1697,7 +1697,7 @@ local function load_medical(data)
     local ok,reason=restore_medical({medkit=number(a),medkit_army=number(b),medkit_scientic=number(c)})
     if read_file('test.flag',1024) then mark_receipt('medical-restore.txt',ok and 'ready' or tostring(reason)) end
     if ok then medical_ready=true end
-    return ok
+    return ok,reason
 end
 local pm_ready=false
 local function load_starting_stock(data)
@@ -1717,8 +1717,48 @@ local function load_starting_stock(data)
         mark_receipt('pm-restore.txt',ok and 'ready' or tostring(reason))
     end
     if ok then pm_ready=true end
-    return ok
+    return ok,reason
 end
+
+-- itms_manager.new_game_equippment randomizes wear and can reload the
+-- starting weapon after actor updates have already begun. Restore once
+-- that native pass finishes. Never retry an uncertain write during play.
+local stock_sync = { }
+local function sync_stock(data,now)
+    if stock_sync.done then return true end
+    local function status(reason)
+        if reason~=stock_sync.reason then
+            stock_sync.reason=reason
+            mark_receipt('sync-status.txt',reason)
+        end
+    end
+    local function attempt(fn)
+        local ok,ready,why=pcall(fn,data)
+        if not ok then return false,'inventory-error' end
+        return ready,why or 'pending'
+    end
+    if not stock_sync.start or now<stock_sync.start then stock_sync.start=now end
+    local reason
+    if data:find('\npm ',1,true) and type(has_alife_info)=='function'
+        and not has_alife_info('start_equippment_handled') then
+        reason='starting-equipment'
+    else
+        local gun,gwhy=attempt(load_starting_stock)
+        local kits,kwhy=attempt(load_medical)
+        stock_sync.kits=kits
+        if not gun then reason='pistol-'..gwhy
+        elseif not kits then reason='medical-'..kwhy end
+    end
+    if reason and now-stock_sync.start<10000 then
+        status('waiting-'..reason)
+        return false
+    end
+    stock_sync.done=true
+    stock_sync.limited=reason~=nil
+    status(reason and 'limited-'..reason or 'ready')
+    return true
+end
+
 
 -- Poll more often than the 250 ms worker tick so phase drift cannot skip a full step.
 local scene_interval = 165
@@ -1739,7 +1779,7 @@ local function native_step(lvl,now)
         strike_ack=0
         drops_start(scene_action)
     end
-    if not load_starting_stock(data) or not load_medical(data) then return end
+    if not sync_stock(data,now) then return end
     if not restored_vitals then
         local hp,down=data:match('\nv ([%d%.eE%+%-]+) (%d)\n')
         hp=tonumber(hp)
@@ -1840,7 +1880,7 @@ local function native_step(lvl,now)
             aiming=ok and zoomed or (not ok and axr_main.weapon_is_zoomed)
         end
     end
-    lines[1]=lines[1]..string.format(' %.6f %d %d %d',condition,aiming and 1 or 0,compatible,reloading and 1 or 0)..aid.counts()
+    lines[1]=lines[1]..string.format(' %.6f %d %d %d',condition,aiming and 1 or 0,compatible,reloading and 1 or 0)..(stock_sync.kits and aid.counts() or '')
     for _,a in ipairs(scene_actions) do lines[#lines+1]=string.format('a %d %s %s %d',a.seq,a.action,a.id,a.count)..a.coords end
     local outfit=db.actor:item_in_slot(7)
     if outfit then lines[#lines+1]='outfit '..outfit:section() end
@@ -1866,6 +1906,10 @@ end
 
 local function native_update(lvl,now)
     local ok,status=pcall(native_step,lvl,now)
+    if not ok and not stock_sync.error then
+        stock_sync.error=true
+        mark_receipt('sync-error.txt',tostring(status):sub(1,256))
+    end
     if (not ok or status) and read_file('test.flag',1024)~=nil then
         local f=io.open(path('native-test.txt'),'wb')
         if f then f:write(ok and status or 'ERR '..tostring(status)); f:close() end
@@ -1925,6 +1969,11 @@ local function show_nearest(pos, now)
         local static = ui:GetCustomStatic('cs_debug')
         if static then
             local text = nearest and string.format('ZoneM: %s (%.0f m)', nearest.label or nearest.id, distance) or ('ZoneM: '..message)
+            if status=='online' and stock_sync.limited then
+                text='ZoneM: Inventory sync incomplete. Rejoin before using saved gear.'
+            elseif status=='online' and stock_sync.start and not stock_sync.done then
+                text='ZoneM: Restoring equipment...'
+            end
             if nearest and nearest.flags>=4 then text=text..' [armed]' end
             if nearest and ally_hp[nearest.id] then
                 local hp=ally_hp[nearest.id]

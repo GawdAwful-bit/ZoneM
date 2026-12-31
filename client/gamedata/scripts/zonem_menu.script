@@ -180,12 +180,15 @@ function ZoneMOwnerWindow:Refresh()
                 local picked = users and self.user==r.id or not users and self.item==r.id
                 local caption=r.name
                 if users and r.name~=r.id then caption=caption..'  ('..r.id:sub(1,9)..')' end
-                if users and not r.supported then caption=caption..'  [update]' end
+                if users and not r.supported then caption=caption..'  [not ready]' end
                 set(btn,(picked and '>  ' or '')..caption)
             end
         end
     end
-    local feedback=self.message or (row and not row.supported and 'This player needs an updated client.' or '')
+    local feedback=self.message or ''
+    if row and not row.supported then
+        feedback='Waiting for player sync. If this persists, have the player rejoin.'
+    end
     set(self.feedback,feedback)
 end
 
@@ -197,7 +200,8 @@ function ZoneMOwnerWindow:Send(action)
     local row = fresh.players[self.user]
     local give = action=='give'
     local item = fresh.sections[self.item]
-    if not row or not row.supported then self.message='Select a connected player with a current client.'
+    if not row then self.message='Select a connected player.'
+    elseif not row.supported then self.message=nil
     elseif give and not item then self.message='Select an item first.'
     elseif action~='god' and action~='noclip' and not give then return
     elseif not give and self.state.players[row.id][action]~=row[action] then self.message='Player state changed. Check the current toggle.'

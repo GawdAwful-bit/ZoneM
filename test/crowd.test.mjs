@@ -95,3 +95,9 @@ test('NPC walk ignores warmup, records long stalls and requires a moving target'
   assert.deepEqual(measureWalk(frames), { movingFrames: 169, pausedFrames: 15, worstStallMs: 150 });
   assert.throws(() => measureWalk(frames.map(([time, x]) => [time, x, 0])), /movement/);
 });
+
+test('busy weapon injection requires the disposable owner menu test', () => {
+  const args = ['--game', '.', '--output', 'trace.json', '--disposable', '--busy-pm'];
+  assert.throws(() => parseCrowdArgs(args), /requires --owner-menu/);
+  assert.equal(parseCrowdArgs([...args,'--owner-menu']).busyPm,true);
+});

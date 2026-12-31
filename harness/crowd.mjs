@@ -127,7 +127,7 @@ export function measureWalk(frames) {
   return { movingFrames, pausedFrames, worstStallMs };
 }
 
-function disposableGame(root, _dir, npcWalk, powers, ownerMenu) {
+function disposableGame(root, _dir, npcWalk, powers, ownerMenu, busyPm) {
   if (process.platform !== 'win32') throw Error('Monolith crowd runs require Windows');
   const exe = join(root, 'bin', 'AnomalyDX11.exe');
   for (const path of [exe, join(root, 'fsgame.ltx'), join(root, 'gamedata', 'scripts', 'zonem.script'),
@@ -179,6 +179,7 @@ function disposableGame(root, _dir, npcWalk, powers, ownerMenu) {
     if (errors.length) throw new AggregateError(errors, 'Could not restore launcher test settings');
   }
   try {
+    if (busyPm) instrument(join(dirname(renderer), 'zonem.script'), './busy-pm.script');
     if (ownerMenu) instrument(join(dirname(renderer), 'zonem_menu.script'), './owner-menu.script');
     if (npcWalk) instrument(renderer, './npc-walk.script');
     if (powers) instrument(join(dirname(renderer), 'zonem_admin.script'), './owner-flight.script');
@@ -304,6 +305,11 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
 
   let observedKits;
   function event(msg) {
+    if (options.ownerMenu && msg.type === 'welcome') report.startingPm=msg.pm;
+    if (options.ownerMenu && msg.type === 'native') {
+      report.firstPm ??= msg.inventory.pm;
+      report.lastPm = msg.inventory.pm;
+    }
     if (msg.type === 'native') observedKits = msg.inventory.kits?.medkit;
     if (msg.type === 'actor') actor = msg;
     if (msg.type === 'retry' || msg.type === 'outside') fail(Error(`Game client left the crowd session (${msg.type})`));
@@ -396,12 +402,28 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
     mkdirSync(dir);
     mailboxOwned = true;
     writeFileSync(join(dir, tokenFile), token + '\n', { flag: 'wx' });
-    writeFileSync(join(dir, 'test.flag'), '', { flag: 'wx' });
+    if (!options.ownerMenu) writeFileSync(join(dir, 'test.flag'), '', { flag: 'wx' });
     writeFileSync(join(dir, 'replica.txt'), 'client', { flag: 'wx' });
 
     const adminItems = options.powers || options.ownerMenu ? JSON.parse(readFileSync(new URL('../dedicated/admin-items.json', import.meta.url), 'utf8')) : undefined;
-    server = await startServer({ adminItems, ...(options.npcWalk && { simulation: walkSimulation() }), host, port: 0, accounts, maxPlayers: cohort.length + 1, dbPath: ':memory:',
-      playtest: true, persistCharacters: false, maxVisible: cap });
+    // Returning characters restore their saved pistol before the first scene.
+    let dbPath = ':memory:';
+    if (options.ownerMenu) {
+      const { DatabaseSync } = await import('node:sqlite');
+      const { openWorld } = await import('../src/persistence.mjs');
+      dbPath = join(dir, 'fixture.sqlite');
+      const db = new DatabaseSync(dbPath);
+      try {
+        const world = openWorld(db);
+        const id = world.character(viewerId).id;
+        world.checkpoint([{characterId:id,pose:{id:viewerId,...cordonSpawn(0)}}]);
+        world.saveVitals(id,0.99);
+        world.ammunition(id);
+        db.prepare('UPDATE pm_loadouts SET condition = 0.76 WHERE character_id = ?').run(id);
+      } finally { db.close(); }
+    }
+    server = await startServer({ adminItems, ...(options.npcWalk && { simulation: walkSimulation() }), host, port: 0, accounts, maxPlayers: cohort.length + 1, dbPath,
+      playtest: true, persistCharacters: dbPath !== ':memory:', maxVisible: cap });
     bridge = startBridge(dir, { host, port: server.port, id: viewerId, token: accounts[viewerId],
       build: PLAYTEST, run: token }, { onEvent: event, onError: fail });
     if (options.ownerMenu) {
@@ -414,18 +436,37 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
       admin = startAdmin(local, {bannedFile:join(local,'banned.json'),onPlaytest:server.onPlaytest,getPlayers:server.getPlayers});
       panel = startOwnerUi(local);
     }
-    game = await launchGame(root, dir, options.npcWalk, options.powers, options.ownerMenu);
+    game = await launchGame(root, dir, options.npcWalk, options.powers, options.ownerMenu, options.busyPm);
     game.exited.then(({ code, signal, error }) => {
       if (!expectExit) fail(error ?? Error(`Disposable game exited during ${phase} (${code ?? signal})`));
     });
     stopCpu = startCpuSampling(game, sampleProcess, () => phase);
 
+    if (options.ownerMenu) {
+      const end = performance.now() + options.startupMs;
+      while (!viewer && performance.now()<end) {
+        check();
+        await sleep(100,undefined,{signal});
+      }
+      if (!viewer) throw Error('Missing viewer');
+      const deadline = performance.now()+18000;
+      while (performance.now()<deadline && !server.getPlayers()[0]?.god) {
+        check();
+        await sleep(100,undefined,{signal});
+      }
+      report.readyBeforeProbe = !!server.getPlayers()[0]?.supported;
+      writeFileSync(join(dir,'test.flag'), '', { flag:'wx' });
+    }
     await settle('baseline viewer telemetry', 0, () => actor?.level === map && !!viewer);
     if (options.ownerMenu) {
       const result = join(dir, 'menu-result.txt');
       const expires = performance.now() + 17000;
       do {
         poll();
+        for (const file of ['sync-status','sync-error','pm-restore','medical-restore','native-test']) {
+          const path = join(dir, file + '.txt');
+          if (existsSync(path)) report[file] = readFileSync(path,'utf8').slice(0,120);
+        }
         report.ownerMenu = existsSync(result) ? readFileSync(result, 'utf8').trim() : 'waiting';
         if (report.ownerMenu === 'ok' && server.getPlayers()[0]?.god) break;
         if (report.ownerMenu.startsWith('error') || performance.now() >= expires)
@@ -434,6 +475,15 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
       } while (true);
     }
     await measure('baseline', options.baselineSeconds, 0);
+    if (options.ownerMenu) {
+      const observed = [report.firstPm, report.lastPm];
+      const expected = options.busyPm
+        ? report['sync-status'] === 'limited-pistol-pm-busy' && observed.every(pm => pm?.ready === false)
+        : report['sync-status'] === 'ready' && observed.every(pm => pm?.ready &&
+            pm.loaded === report.startingPm.loaded && pm.condition === report.startingPm.condition);
+      if (!report.readyBeforeProbe || report['sync-error'] || !expected)
+        throw Error('Returning owner synchronization did not match the requested equipment scenario');
+    }
     if (options.powers) {
       phase = 'owner controls';
       const owner = () => server.getPlayers().find(p => p.id === viewerId);
@@ -553,7 +603,7 @@ export function parseCrowdArgs(args) {
   const settings = { peers: [24, 1, maxPeers], seconds: [15, 0.5, 900], 'baseline-seconds': [3, 0.5, 120],
     'startup-ms': [120000, 500, 300000], 'min-samples': [30, 1, 5000], 'p95-ms': [undefined, 1, 60000] };
   const { values } = parseArgs({ args, options: { game: { type: 'string' }, output: { type: 'string' },
-    disposable: { type: 'boolean' }, powers: { type: 'boolean' }, 'owner-menu': { type: 'boolean' }, 'npc-walk': { type: 'boolean' }, ...Object.fromEntries(Object.keys(settings).map((key) => [key, { type: 'string' }])) } });
+    disposable: { type: 'boolean' }, powers: { type: 'boolean' }, 'owner-menu': { type: 'boolean' }, 'busy-pm': { type: 'boolean' }, 'npc-walk': { type: 'boolean' }, ...Object.fromEntries(Object.keys(settings).map((key) => [key, { type: 'string' }])) } });
   if (!values.game || !values.output || !values.disposable)
     throw Error('Supply --game, --disposable, and a new --output report');
   const options = { game: resolve(values.game), output: resolve(values.output) };
@@ -569,6 +619,10 @@ export function parseCrowdArgs(args) {
     if (values.powers) throw Error('Run the power and UI probes separately');
     options.ownerMenu = true;
   }
+  if (values['busy-pm']) {
+    if (!options.ownerMenu) throw Error('--busy-pm requires --owner-menu');
+    options.busyPm = true;
+  }
   if (values['npc-walk']) {
     if (options.seconds + options.baselineSeconds > 30) throw Error('Use a short NPC walk of at most 30 seconds');
     options.npcWalk = true;
@@ -580,7 +634,7 @@ if (import.meta.main) {
   const args = process.argv.slice(2);
   if (args.includes('--help')) {
     console.log('Usage: node harness/crowd.mjs --game DIR --disposable --output REPORT [--peers N] [--seconds N] ' +
-      '[--npc-walk] [--powers | --owner-menu] [--baseline-seconds N] [--startup-ms N] [--min-samples N] [--p95-ms N]');
+      '[--npc-walk] [--powers | --owner-menu [--busy-pm]] [--baseline-seconds N] [--startup-ms N] [--min-samples N] [--p95-ms N]');
   } else {
     const control = new AbortController();
     const interrupt = () => control.abort(Error('Crowd run interrupted'));

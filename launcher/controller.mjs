@@ -424,7 +424,7 @@ export async function play(
       'scene.txt',
       'scene.txt.tmp',
       'native.txt',
-      'native-test.txt',
+      'native-test.txt', 'sync-status.txt', 'sync-error.txt',
       'weapon-test.txt',
       'sky-target.txt',
       'sky.txt',

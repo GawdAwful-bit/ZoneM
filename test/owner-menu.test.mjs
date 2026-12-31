@@ -78,6 +78,18 @@ test('native owner menu filters both lists, binds exact targets and closes on st
       now=5000; GUI:Update()
       assert(not GUI and not active)
       now=6000; snapshot(3,2);assert(key(66))
+      now=6300; snapshot(4,2)
+      files["zonem/ui-state.txt"]=files["zonem/ui-state.txt"]:gsub("0 0 1 Alex","0 0 0 Alex")
+      GUI:Update();buttons.users1()
+      local before=files["zonem/ui-command.txt"]
+      buttons.zm_god()
+      assert(files["zonem/ui-command.txt"]==before and GUI.feedback.caption:find("Waiting for player sync"))
+      assert(GUI.lists.users.buttons[1].caption:find("not ready"))
+      snapshot(5,2)
+      now=6600;GUI:Update()
+      assert(GUI.feedback.caption=="" and GUI.user=="zm_11")
+      buttons.zm_god()
+      assert(files["zonem/ui-command.txt"]=="ZMUI1 "..token.." 3 god zm_11 on 0\n")
       GUI:OnKeyboard(1,1)
       assert(not GUI and not active and not key(66))
     `);
