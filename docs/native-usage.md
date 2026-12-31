@@ -33,16 +33,16 @@ On the same disposable DX11 client, 30 moving peers added 126.91 MiB of private 
 
 To separate rendering from networking use `--attachment-seconds 20 --stationary-seconds 30 --seconds 30 --baseline-seconds 15 --after-seconds 15 --peers 30` on the standalone crowd command. The harness temporarily appends a script to a private, unshared copy of the renderer, then restores the original. The control uses visual-only roots without ALife objects. It calls the production carrier and body creation functions once. No synthetic peers join until after the control objects have been removed. Every transition requires a receipt and the normal crowd hierarchy check stays active.
 
-| Phase | Seconds | Change in private MiB |
-| --- | ---: | ---: |
-| Empty baseline | 15 | +3.26 |
-| 30 visible carriers | 20 | +6.32 |
-| Add animated bodies | 20 | +23.93 |
-| Same roots hidden | 20 | 0.00 |
-| Control objects removed | 20 | 0.00 |
-| 30 stationary peers | 30 | +37.39 |
-| 30 walking peers | 30 | +45.97 |
-| All peers gone | 15 | +0.14 |
+| Phase | Seconds | Original private MiB change | Packet ownership private MiB change |
+| --- | ---: | ---: | ---: |
+| Empty baseline | 15 | +3.26 | +5.20 |
+| 30 visible carriers | 20 | +6.32 | +1.49 |
+| Add animated bodies | 20 | +23.93 | +0.62 |
+| Same roots hidden | 20 | 0.00 | 0.00 |
+| Control objects removed | 20 | 0.00 | 0.00 |
+| 30 stationary peers | 30 | +37.39 | −0.08 |
+| 30 walking peers | 30 | +45.97 | +2.03 |
+| All peers gone | 15 | +0.14 | 0.00 |
 
 The pinned `Level.cpp` updates attachments every frame. `script_attachment::RenderAt` checks visibility before submitting a dynamic visual. The comparison narrows the growth to an active drawing path. It does not identify an allocator or prove which engine subsystem retained memory. The harness uses ZoneM pings while peers stand still to meet the existing 15-second input deadline. Rechecked CoP and Monolith ping handling in `Level_network_compressed_updates.cpp` and xrRazom's keepalive messages. All 20 targeted crowd, mixed session and sampler checks passed.
 
@@ -52,7 +52,11 @@ Paired test traces also collect Anomaly's raw satiety and water-deprivation valu
 
 In original CoP, `Layers/xrRender/r__dsgraph_build.cpp` stores the submitted matrix by value. Pinned xrRazom and Monolith both copy each non-game-object transform into `CDSGraphManager::owned_transforms` before multiple culling checks. The graph retains that list separately from the drawing queues. The visible attachment controls above fit this allocation pattern.
 
-The experimental visual build applies `native/attachment-transforms.mjs` after the visual-only patch. A submitted non-object transform is copied once and shared only by packets from that submission. Dropping a culled submission or the final packet releases the copy. Normal game objects keep their borrowed matrices. The separate 3D icon list and its cleanup stay in place. This avoids clearing a shared list while shadow, custom FOV or secondary queues still reference it. Rechecked the pinned packet constructor, sort paths, shader bus copies, `xr_vector::clear_not_free` and `RenderAt` before patching. The focused source test covers 28 insertion paths and refuses source drift. Compilation and live behavior must be confirmed separately.
+The experimental visual build applies `native/attachment-transforms.mjs` after the visual-only patch. A submitted non-object transform is copied once and shared only by packets from that submission. Dropping a culled submission or the final packet releases the copy. Normal game objects keep their borrowed matrices. The separate 3D icon list and its cleanup stay in place. This avoids clearing a shared list while shadow, custom FOV or secondary queues still reference it. Rechecked the pinned packet constructor, sort paths, shader bus copies, `xr_vector::clear_not_free` and `RenderAt` before patching. The focused source test covers 28 insertion paths and refuses source drift. All four [pinned builds](https://github.com/GawdAwful-bit/ZoneM/actions/runs/52960308408) passed. The visual artifact from `e239271` was verified against its archive digest, probed and staged only in disposable clients. The December 31 repeat of the same control phases above passed at a 95th-percentile game callback interval of at most 17 ms. Private bytes include allocator reuse and can decrease. This trial isolates the draw workload from ALife.
+
+## Extended moving crowd
+
+A second run used 45 seconds with no peers, 300 seconds with 30 moving peers, then 45 seconds after departure. The active phase produced 298 process samples over 299.39 s. Private bytes started at 5,088,817,152, peaked at 5,090,979,840 (+2.06 MiB) and finished at 5,075,423,232 (−12.77 MiB). The client averaged 0.74 CPU cores during that phase. The initial empty phase grew by 23.80 MiB and the final empty phase changed by −0.02 MiB. All 30 movers and their departure were verified. The 95th-percentile callback interval stayed at or below 17 ms. This is a single native game without a full ALife population. A mixed two-game endurance run is still required.
 
 ## References and limits
 
