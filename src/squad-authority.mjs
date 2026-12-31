@@ -1,0 +1,119 @@
+import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { surfaceLevels } from './maps.mjs';
+
+const hex = (value, length) => typeof value === 'string' && value.length === length && !/[^0-9a-f]/.test(value);
+const tag = (value) => hex(value, 32);
+const digest = (value) => hex(value, 64);
+const sameWorld = (a, b) => a?.level === b.level && a?.world === b.world;
+
+function checkedWorld(worker) {
+  if (!surfaceLevels.includes(worker?.level) || !tag(worker.world))
+    throw new TypeError('Expected a stable squad worker world identity');
+  return { level: worker.level, world: worker.world };
+}
+
+function checkedSquad(squad) {
+  const { id, commander, members } = squad ?? {};
+  if (!tag(id) || !tag(commander) || !Array.isArray(members) || members.length < 1 || members.length > 64)
+    throw new TypeError('Expected a tagged squad with a complete roster');
+  const roster = [...members];
+  if (!roster.every(tag) || new Set(roster).size !== roster.length || !roster.includes(commander))
+    throw new TypeError('Expected distinct tagged members and a commander in the roster');
+  return { id, commander, members: roster.sort() };
+}
+
+/** Server authority for an intact squad. Evidence must come from trusted worker adapters. */
+export function openSquadAuthority(path) {
+  const db = new DatabaseSync(path, { timeout: 250 });
+  try {
+    if (db.prepare('PRAGMA journal_mode = WAL').get().journal_mode !== 'wal')
+      throw Error('Squad authority requires durable SQLite WAL storage');
+    db.exec(`PRAGMA synchronous = FULL;
+      CREATE TABLE IF NOT EXISTS squad_authority (
+        id TEXT PRIMARY KEY, roster TEXT NOT NULL,
+        owner_level TEXT NOT NULL, owner_world TEXT NOT NULL,
+        revision INTEGER NOT NULL CHECK (revision BETWEEN 1 AND 9007199254740991),
+        lease TEXT UNIQUE, destination_level TEXT, destination_world TEXT, checkpoint TEXT,
+        CHECK ((lease IS NULL AND destination_level IS NULL AND destination_world IS NULL AND checkpoint IS NULL)
+          OR (lease IS NOT NULL AND destination_level IS NOT NULL AND destination_world IS NOT NULL
+            AND checkpoint IS NOT NULL AND destination_level <> owner_level AND destination_world <> owner_world))
+      ) STRICT`);
+    // Index the immutable roster so the same member cannot be registered
+    // under a second squad during a handoff. Backfill old fixtures atomically.
+    const indexed = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='squad_authority_members'");
+    if (!indexed.get()) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        if (!indexed.get()) db.exec(`
+          CREATE TABLE squad_authority_members (
+            member_id TEXT PRIMARY KEY, squad_id TEXT NOT NULL REFERENCES squad_authority(id)
+          ) STRICT;
+          INSERT INTO squad_authority_members
+            SELECT member.value, squad.id FROM squad_authority AS squad, json_each(squad.roster,'$.members') AS member;
+          CREATE TRIGGER index_squad_authority_members AFTER INSERT ON squad_authority BEGIN
+            INSERT INTO squad_authority_members SELECT value, NEW.id FROM json_each(NEW.roster,'$.members');
+          END;
+        `);
+        db.exec('COMMIT');
+      } catch (error) {
+        if(db.isTransaction) db.exec('ROLLBACK');
+        throw error;
+      }
+    }
+    const add = db.prepare('INSERT INTO squad_authority (id, roster, owner_level, owner_world, revision) VALUES (?, ?, ?, ?, 1)');
+    const lookup = db.prepare('SELECT * FROM squad_authority WHERE id = ?');
+    const begin = db.prepare(`UPDATE squad_authority SET lease = ?, destination_level = ?, destination_world = ?,
+      checkpoint = ?, revision = revision + 1 WHERE id = ? AND owner_level = ? AND owner_world = ?
+      AND revision = ? AND lease IS NULL AND revision < 9007199254740991`);
+    const commit = db.prepare(`UPDATE squad_authority SET owner_level = destination_level, owner_world = destination_world,
+      lease = NULL, destination_level = NULL, destination_world = NULL, checkpoint = NULL
+      WHERE id = ? AND lease = ?`);
+
+    function inspect(id) {
+      const row = lookup.get(id);
+      if (row) return {
+        squad: JSON.parse(row.roster), revision: row.revision,
+        owner: { level: row.owner_level, world: row.owner_world },
+        transfer: row.lease === null ? null : { lease: row.lease, checkpoint: row.checkpoint,
+          destination: { level: row.destination_level, world: row.destination_world } },
+      };
+    }
+
+    return {
+      close: () => db.close(),
+      register(squad, worker) {
+        const roster = checkedSquad(squad);
+        const { level, world } = checkedWorld(worker);
+        add.run(roster.id, JSON.stringify(roster), level, world);
+      },
+      inspect,
+      revision(id, worker) {
+        const current = inspect(id);
+        if (current && !current.transfer && sameWorld(worker, current.owner)) return current.revision;
+      },
+      begin(id, { source, expectedRevision, destination, checkpoint }) {
+        const from = checkedWorld(source), to = checkedWorld(destination);
+        if (!tag(id) || !digest(checkpoint) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1 ||
+            from.level === to.level || from.world === to.world) throw new TypeError('Invalid squad handoff');
+        const lease = randomUUID();
+        if (begin.run(lease, to.level, to.world, checkpoint, id, from.level, from.world, expectedRevision).changes === 1)
+          return lease;
+      },
+      reconcile(id, lease, { source, destination } = {}) {
+        const current = inspect(id);
+        if (!current?.transfer || current.transfer.lease !== lease) return false;
+        const { checkpoint, destination: target } = current.transfer;
+        const roster = JSON.stringify(current.squad);
+        const matches = (proof, worker, state) => proof?.state === state && proof.lease === lease &&
+          proof.checkpoint === checkpoint && sameWorld(proof.worker, worker) &&
+          JSON.stringify(checkedSquad(proof.squad)) === roster;
+        if (!matches(source, current.owner, 'retired') || !matches(destination, target, 'staged')) return false;
+        return commit.run(id, lease).changes === 1;
+      },
+    };
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}

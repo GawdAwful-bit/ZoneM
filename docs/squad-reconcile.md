@@ -1,0 +1,39 @@
+# Interrupted squad handoff between concurrent worker fixtures
+
+Run the isolated harness from the repository root.
+
+```powershell
+node harness/squad-reconcile.mjs --run
+node --test test/squad-reconcile.test.mjs test/squad-handoff.test.mjs test/migration.test.mjs
+```
+
+The opt-in harness starts two disposable Node worker processes and gives each its own SQLite world fixture. Each worker checks a shared SQLite authority database before publishing the squad. The run creates and removes its own temporary directory. It starts no game, opens no existing world, and accepts no installation path or endpoint.
+
+## Handoff and restart
+
+1. Register an intact squad roster, commander, and source world identity. The roster carries a stable squad tag and one stable tag per member. The Cordon worker can publish revision 1. Garbage stays fenced.
+2. Begin the handoff against the current revision. The lease names the two worker worlds and a checkpoint fingerprint. Neither worker can publish while the lease is pending. The fixture stages the incoming squad under different local IDs in Garbage and exits that child immediately after its SQLite commit. Reopen the authority database and restart Garbage. The staged copy persists and cannot publish. Cordon still holds its records at this point, so reconciliation refuses to commit.
+3. Retire the Cordon copy and restart Cordon to verify the retirement marker survives. Both proofs must name the same lease, checkpoint, complete roster and commander, and each must come from its assigned worker world. Cordon proves retirement and Garbage proves staging. Both remain fenced while these states are checked.
+4. Commit in a separate coordinator process and exit immediately after SQLite commits. After reopening the authority database, replaying the consumed lease has no effect. Garbage activates its staged copy under revision 2. Repeating retirement and activation with the same lease returns the existing fixture records. The final sample has one publishing owner, with the original three member tags and commander.
+
+The measured publishing maps were Cordon, neither, neither after destination restart, neither after source restart, neither after authority commit and before activation, and Garbage after activation. The focused tests passed all 15 cases. Additional cases reject advancing the wrong revision, using the wrong worker world on the same map, reusing a stale lease, staging the wrong checkpoint, and losing or changing a roster member or commander.
+
+## Integration boundary
+
+`openSquadAuthority(path)` provides `register`, `inspect`, `revision`, `begin`, `reconcile`, and `close`. `revision(squadId, worker)` is the publication and action gate. During a lease `inspect` retains the prior `owner` for reconciliation and `revision` authorizes neither world. `begin` requires the current owning world and revision, and `reconcile` consumes the same lease in one guarded SQLite update. Pending leases have no timer and this harness exercises forward recovery only. A caller that missed a successful commit reads `inspect` and resumes activation from the persisted destination.
+
+The dedicated story registry already supplies durable per-NPC leases for audited ALife and script aliases. Ordinary squad tags are outside that catalogue, and its lease carries no group roster or retirement proof. This step uses the same revision-and-lease pattern in a squad-specific table. The [story migration guide](migration.md) covers the production NPC publication gate. The [cold squad handoff](squad-handoff.md) moves a native checkpoint only after retiring the whole source world.
+
+The fixture hashes its serialized roster. A native adapter must establish stable member identity, verify complete imported state and a durable source retirement under the lease, and keep reserved copies inactive through worker reloads and stale checkpoints. The controller must fence replaced worker attachments so only one process can act for each worker world identity. It must also apply the authority gate to squad members and queued native actions. The harness has no native export, import, remapping, inventory, health, death, quest or scheduling evidence. Production live workers and the story ownership journal are unwired. A pending native lease with missing evidence would require reconciliation before either world could resume publication.
+
+## Reference decisions
+
+- CoP PvP's disconnect handler calls `PerformMigration` over one server entity table. The pinned function returns immediately, and the client handlers for `M_MIGRATE_ACTIVATE` and `M_MIGRATE_DEACTIVATE` are placeholders. Its ALife loader reconstructs one registry and reacquires saved object IDs. The harness makes the authority decision durable outside the workers because this match protocol supplies no reconciliation between two independent saves. [Disconnect](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/xrServer_CL_disconnect.cpp#L27-L49) · [Migration](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/xrServer_perform_migration.cpp) · [Client handlers](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/Level_network_messages.cpp#L262-L272)
+- xrRazom's `xrr_squad_rows` claims the host-supplied group ID before linking member mirrors and pins mirrors against saving and online/offline switching. Its level-change hook restores ID reservations after a local ALife load. The fixture follows the separation between staged member bindings and authority to publish, while requiring a complete roster and a persisted source retirement before a second world can acquire authority. [Squad mirrors](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom/sync/xrr_squad_rows.cpp#L135-L197) · [Restore hook](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom/net/xrr_net_level_change.cpp#L1017-L1041)
+- Pinned Monolith's ALife loader reacquires object IDs inside the world it loads and its group registry binds members by native ID. Its actor level-change path saves and moves within that same ALife world. A different world may already use the same local IDs, so the harness reconciles stable tags and verifies the destination can use different local IDs. [ALife load](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/alife_storage_manager.cpp#L137-L162) · [Group members](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/alife_online_offline_group.cpp#L105-L153) · [Change level](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/alife_update_manager.cpp#L175-L221)
+
+For each follow-up, recheck the pinned CoP, xrRazom, and Monolith implementations with `git grep HEAD` and `git show HEAD:path` in the local reference stores. Run the focused harness for the behavior being changed and record the evidence and remaining limits. [Repository workflow](../AGENTS.md) · [Pinned references](references.md)
+
+### Exclusive membership
+
+The authority also reserves each member's tag in a unique index for the entire registered lifetime, including the pending phase. A collision in a different squad rolls back the complete registration. An earlier database is indexed in one transaction on first open. A conflict during the backfill fails the open and leaves no partial index. The concurrent fixture recovered the three-member roster at revision 2. Focused tests cover both competing registrations and conflicting legacy rows. These are trusted worker fixtures. No live gameplay worker uses this registry yet.

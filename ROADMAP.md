@@ -142,6 +142,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] [Start each of 21 registered surface maps](docs/portal-live.md) in a fresh worker and check live population, static movement and shutdown.
 - [x] [Run a 54-leg native tour](docs/portal-live.md) in one worker, reaching all 33 connected maps and returning to Cordon. Verify movement on each settled arrival.
 - [x] Verify [native level changer contact](docs/portal-contact.md) in both directions between Cordon and Garbage, including packet destinations and settled arrivals.
+- [x] Recover a three-member [squad handoff across two interrupted fixture processes](docs/squad-reconcile.md) and prevent shared membership across squads, including after database upgrade. Native integration remains open.
 - [ ] Unify the underlying ALife worlds before relying on cross-map NPC identity, squad migration, story state or durable corpses. Verify native trigger contact on remaining routes, quest gates and paired travel beyond the enabled routes.
 - [x] Trace the pinned engine startup and [check native build prerequisites and graphics imports](docs/engine.md).
 - [x] Compile a [pinned Monolith DX11 baseline and measure live graphics dependencies](docs/native-engine.md).
