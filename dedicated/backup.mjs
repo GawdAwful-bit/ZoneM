@@ -25,7 +25,7 @@ import { loadConfig } from './server.mjs';
 const sidecars = ['-wal', '-shm', '-journal'];
 const restoreLock = '.restore-lock';
 const workerLock = '.zonem-host.lock';
-const levels = ['l01_escape', 'l02_garbage'];
+const levels = ['l01_escape','l02_garbage','l03_agroprom','k01_darkscape'];
 const maxWorkerSaveBytes = 512 * 1024 * 1024;
 
 function entry(path) {
@@ -335,7 +335,7 @@ async function copyWorkerSave(source, target, level, expectedManifest) {
 }
 
 function protectivePaths(directory, config) {
-  return [...privateFiles(directory, config), config.database, config.simulationGame, config.garbageGame];
+  return [...privateFiles(directory, config), config.database, config.simulationGame, config.garbageGame, config.agropromGame, config.darkscapeGame];
 }
 
 async function createBundle(destination, protectedRoots, populate) {
@@ -363,11 +363,11 @@ function bundledWorker(root, level) {
 export async function backupWorkerBundle(directory, destination) {
   if (!destination) throw Error('Specify the path to a new worker bundle folder.');
   const config = loadConfig(directory);
-  const workers = [[levels[0], config.simulationGame], [levels[1], config.garbageGame]]
+  const workers = [[levels[0], config.simulationGame], [levels[1], config.garbageGame],[levels[2],config.agropromGame],[levels[3],config.darkscapeGame]]
     .filter(([, root]) => root).map(([level, root]) => [level, canonical(root)]);
   if (!workers.length) throw Error('Configure a dedicated simulation worker before backing up worker saves.');
-  if (workers.length === 2 && protectedPath(workers[0][1], [workers[1][1]]))
-    throw Error('Cordon and Garbage must use separate worker folders.');
+  if (workers.some(([,path],i)=>protectedPath(path,workers.filter((_,j)=>j!==i).map(([,dir])=>dir))))
+    throw Error('Zones must use separate worker folders.');
   if (!statSync(config.database, { throwIfNoEntry: false })?.isFile())
     throw Error(`World database does not exist: ${config.database}`);
   const guard = await reserveListener(config, 'backing up worker saves');

@@ -42,6 +42,11 @@ passwordFile=
 simulationGame=
 # Optional second private worker directory for Cordon to Garbage travel.
 garbageGame=
+# Optional additional workers require both previous zones and the stock portalDir.
+agropromGame=
+darkscapeGame=
+agropromGeometryDir=
+darkscapeGeometryDir=
 # Save the worker's native world on a clean shutdown and resume it at next start.
 persistSimulation=false
 # Experimental native enemy targeting. Only use on disposable workers.

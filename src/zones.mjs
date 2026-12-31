@@ -1,6 +1,8 @@
-const levels = new Set(['l01_escape', 'l02_garbage']);
+const supported = new Set(['l01_escape','l02_garbage','k01_darkscape','l03_agroprom']);
 
-export function createZones({ start }) {
+export function createZones({ start, enabled=['l01_escape','l02_garbage'] }) {
+  if(!Array.isArray(enabled) || !enabled.length || enabled.some(level=>!supported.has(level))) throw Error('Unsupported zone configuration');
+  const levels=new Set(enabled);
   if (typeof start !== 'function') throw new TypeError('Zone starter must be a function');
   const zones = new Map();
   let stopping;
@@ -69,5 +71,5 @@ export function createZones({ start }) {
       return true;
     },
   };
-  return { ensure, stop, simulation };
+  return { ensure, stop, simulation, levels:Object.freeze([...levels]) };
 }

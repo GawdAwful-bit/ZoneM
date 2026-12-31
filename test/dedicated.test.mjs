@@ -377,3 +377,12 @@ test('native checkpoint hints are opt-in and follow only the authenticated chara
     assert.equal((await request('guest','4'.repeat(64),'check')).resume,undefined);
   }finally{await app.stop()}
 });
+
+test('extra maps need the base pair, stock portals and independent worker directories', async t => {
+  const dir=makeDir(t);
+  const file=join(dir,'server.cfg');
+  writeFileSync(file,'agropromGame=agr\n');
+  await assert.rejects(run(dir),/Additional workers require/);
+  writeFileSync(file,'simulationGame=c\ngarbageGame=g\nportalDir=routes\ndarkscapeGame=./g\n');
+  await assert.rejects(run(dir),/separate worker directory/);
+});

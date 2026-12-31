@@ -1,3 +1,4 @@
+import { createShotPolicy } from './shot-policy.mjs';
 import { randomUUID } from 'node:crypto';
 
 const finite = (n, max) => Number.isSafeInteger(n) && n >= 0 && n <= max;
@@ -31,7 +32,8 @@ export function createScene(cordonGeometry, simulation) {
     player.at = now;
     player.hp = inventory.hp;
     player.weapon = ['wpn_pm','wpn_ak74','wpn_bm16'].includes(inventory.weapon) ? inventory.weapon : undefined;
-    const grants = [];
+    const grants = [], pm=[];
+    player.confirm ??= createShotPolicy();
     for (const action of actions) {
       if (action.seq <= player.ack) continue;
       player.ack = action.seq;
@@ -51,8 +53,8 @@ export function createScene(cordonGeometry, simulation) {
       } else if (player.down) continue;
       else if (action.type === 'shot') {
         if (!action.id.startsWith('wpn_') || inventory.weapon !== action.id) continue;
-        if (action.id === 'wpn_pm') player.shots++;
-        simulation?.shoot(pose, action, now, geometry);
+        if (action.id === 'wpn_pm') pm.push(action);
+        else simulation?.shoot(pose, action, now, geometry);
       } else if (action.type === 'loot') {
         simulation?.loot(pose, action, now, geometry,recordLoot);
       } else if (action.type === 'drop') {
@@ -69,6 +71,11 @@ export function createScene(cordonGeometry, simulation) {
         drops.delete(drop.id);
         grants.push({ id: drop.id, count: drop.count });
       }
+    }
+    if (player.down) player.confirm.reset();
+    else for(const shot of player.confirm.update(pose,{seq:m.seq,inventory,actions:pm},now)){
+      player.shots++;
+      simulation?.shoot(shot.pose,shot.action,now,geometry);
     }
     sessions.set(id, player);
     const peers = [];

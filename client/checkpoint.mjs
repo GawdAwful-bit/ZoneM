@@ -50,7 +50,7 @@ export function playerCheckpoints(dir,resume,notify) {
     const {scope,worldId,characterId,level}=next;
     if(!/^[0-9a-f]{64}$/.test(scope)||!/^[0-9a-f]{32}$/.test(worldId)||
        !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(characterId)||
-       !['l01_escape','l02_garbage'].includes(level) || ![0,1].includes(next.slot) ||
+       !['l01_escape','l02_garbage','l03_agroprom','k01_darkscape'].includes(level) || ![0,1].includes(next.slot) ||
        worldId!==message.worldId || characterId!==message.characterId || level!==activeLevel)
       throw Error('Mismatched checkpoint identity');
     const base='zonem_player_'+worldId+'_'+characterId.replaceAll('-','');

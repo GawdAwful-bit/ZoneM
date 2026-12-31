@@ -106,3 +106,7 @@ Use Windows x64 with PowerShell 7, Node.js 24 and the matching Node distribution
 ```
 
 Each build creates a new directory under `artifacts/` and writes `artifacts/ZoneM-server-win-x64.zip`. It includes the runtime, its license, server code, built-in modules, default configuration, setup and startup scripts, and the optional firewall helper.
+
+### Additional simulation maps
+
+With separate Cordon and Garbage workers and verified portalDir data, set agropromGame or darkscapeGame to additional, independently provisioned host directories. Set agropromGeometryDir and darkscapeGeometryDir to the matching extracted level directories for static checks. Each enabled map needs a distinct game directory. Workers start on demand. Each still owns a separate ALife world. Cross-map NPC migration, story continuity and automatic rotation remain open.

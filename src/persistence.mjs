@@ -3,7 +3,7 @@ import { openLoot } from './loot.mjs';
 import { randomUUID } from 'node:crypto';
 import { validPosition, validYaw } from './world.mjs';
 
-const levels = new Set(['l01_escape', 'l02_garbage']);
+const levels = new Set(['l01_escape','l02_garbage','l03_agroprom','k01_darkscape']);
 
 // A character belongs to one authenticated principal on one server. Game
 // process IDs, session UUIDs and editable display names are never lookup keys.

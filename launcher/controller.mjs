@@ -31,7 +31,8 @@ const executable = join(game, 'bin', 'AnomalyDX11.exe');
 const scripts = ['client/gamedata/scripts/zonem.script', 'client/gamedata/scripts/zonem_render.script'];
 const maxNativeSaveBytes = 512 * 1024 * 1024;
 const maxResumeMetadataBytes = 4096;
-const resumeLevels = new Set(['l01_escape', 'l02_garbage']);
+const levelNames = {l01_escape:'Cordon',l02_garbage:'Garbage',l03_agroprom:'Agroprom',k01_darkscape:'Darkscape'};
+const resumeLevels = new Set(['l01_escape','l02_garbage','l03_agroprom','k01_darkscape']);
 const nativeLoadPlans = new WeakMap();
 const readOnly = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
 export const payloadFiles = [
@@ -649,7 +650,7 @@ export async function play(
             try { bridge.stop(); } finally { cancel(); }
             return;
           }
-          console.log('Connected as ' + (config.identity?.name ?? msg.id) + (msg.spawn?.level === 'l02_garbage' ? ' in Garbage.' : ' in Cordon.'));
+          console.log('Connected as ' + (config.identity?.name ?? msg.id) + ' in ' + (levelNames[msg.spawn?.level] ?? 'Cordon') + '.');
           try {
             personal.record(file);
           } catch {
@@ -658,7 +659,7 @@ export async function play(
         }
         if (msg.type === 'outside') console.log('Return to a supported map to reconnect.');
         if (msg.type === 'zone') console.log(msg.accepted
-          ? 'Entered ' + (msg.spawn.level === 'l02_garbage' ? 'Garbage.' : 'Cordon.')
+          ? 'Entered ' + (levelNames[msg.spawn.level] ?? 'unknown map') + '.'
           : 'Crossing unavailable. Returning to the last saved position.');
         if (msg.type === 'retry')
           console.log('Connection lost. Reconnecting in ' + Math.ceil(msg.delay / 1000) + ' s…');

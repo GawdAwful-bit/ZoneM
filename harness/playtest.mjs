@@ -369,7 +369,7 @@ try {
           if (m.type === 'native') {
             c.native = m;
             if (values.combat)
-              for (const x of m.actions) if (x.type === 'shot') console.log('shot ray', x.ray?.join(','));
+              for (const x of m.actions) if (x.type === 'shot') console.log('shot ray', x.ray?.join(','),x.count,m.inventory.loaded);
           }
           if (m.type === 'scene') {
             c.scene = m;

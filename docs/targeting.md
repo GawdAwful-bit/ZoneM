@@ -17,3 +17,7 @@ In Cordon several distant bandits could see and select a target while failing to
 Run `node harness/native-combat.mjs --game GAME --output NEW_DIR --enemy dog` to exercise real AI with a synthetic moving player and no visual client. The test aims a PM ray at an existing creature and requires an attack from that species. Use `--enemy bandit` to require a ballistic response from a bandit. The game chooses its own population. A Cordon run recorded a wound with 0.35 raw power from a brown dog after another dog in its group was hit. This isolates the host half of the damage path. The paired harness remains necessary to check final damage on a real actor.
 
 The paired `--ballistic --geometry CORDON_FOLDER` test on Windows observed the same wounded bandit fire back, a host projectile hit, and native health falling from 1 to 0.0394 on the exposed actor. Its distant teammate's health remained above 0.35 after a prior revive and that client received no hit reports. The test measures routing and actual health change. It does not establish damage parity with single player.
+
+## Live mutant attack
+
+In a two-client dog-pack run the host registered two melee strikes from different dogs. The targeted player fell from 1.000 to 0.68343 health. The distant teammate remained at roughly 0.35 with a slight recovery and received no strike. This checks recipient routing in one pack, with one exposed player.

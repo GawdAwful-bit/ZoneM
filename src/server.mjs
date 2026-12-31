@@ -35,7 +35,7 @@ export async function startServer({
   maxVisible = 47,
   banned = new Set(),
   onAudit = () => {},
-  geometry,garbageGeometry,portals,packs,
+  geometry,garbageGeometry,extraGeometry={},portals,packs,
   simulation,
   zones,
 } = {}) {
@@ -73,7 +73,8 @@ export async function startServer({
   const interval = 1000 / tickRate;
   const store = openStore(dbPath, enabled, playtest, moduleRegistry, moduleSettings);
   const world = store.world;
-  const geometryFor = (level)=>level==='l01_escape'?geometry:level==='l02_garbage'?garbageGeometry:undefined;
+  const available=zones?.levels??(zones?['l01_escape','l02_garbage']:['l01_escape']);
+  const geometryFor = (level)=>level==='l01_escape'?geometry:level==='l02_garbage'?garbageGeometry:extraGeometry[level];
   const scene = playtest ? createScene(geometryFor, zones?.simulation ?? simulation) : undefined;
   const players = new Map(),
     connections = new Set();
@@ -94,7 +95,7 @@ export async function startServer({
     modules: enabled.map((name) => ({ name, schema: store.manifest.modules[name].schemaVersion })),
   };
   const content = playtest
-    ? { build: PLAYTEST, map: 'Cordon', manifest, ...(zones && { levels: ['l01_escape', 'l02_garbage'] }) }
+    ? { build: PLAYTEST, map: 'Cordon', manifest, ...(zones && { levels:available }) }
     : {};
   const metrics = {
     moduleErrors: 0,
@@ -206,7 +207,7 @@ export async function startServer({
           return reject('INVALID_SPAWN', true);
         if (!validYaw(m)) return reject('INVALID_YAW', true);
         const { id, level, x, y, z } = m;
-        if (playtest && level !== 'l01_escape' && !(zones && level === 'l02_garbage'))
+        if (playtest && !available.includes(level))
           return reject('CORDON_ONLY', true);
         let spawn, slot, character, downUntil;
         if (playtest) {
@@ -226,7 +227,7 @@ export async function startServer({
             }
           }
           spawn = resumed ? recent.pose : (character?.spawn ?? cordonSpawn(slot));
-          if (spawn.level !== 'l01_escape' && !zones) return reject('ZONE_UNAVAILABLE', true);
+          if (!available.includes(spawn.level)) return reject('ZONE_UNAVAILABLE', true);
         }
         player = {
           pose: spawn
@@ -270,7 +271,7 @@ export async function startServer({
           ...(nativeCheckpoints && player.characterId && {resume:{worldId:world.worldId,characterId:player.characterId,level:spawn.level}}),
           restored: !!character?.spawn,
         });
-        if (zones && spawn?.level === 'l02_garbage') {
+        if (zones && spawn?.level && spawn.level!=='l01_escape') {
           zones.ensure(spawn.level).catch(() => {
             if (!ended && !socket.destroyed) reject('ZONE_UNAVAILABLE', true);
           });

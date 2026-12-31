@@ -69,11 +69,13 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [ ] Verify hit reactions across the remaining creatures, including lethal hits and late joins in real clients. Synchronize attacks, firing and transitions into death poses.
 - [x] Verify that a stock bandit can hit one player on the host and only that client takes native damage. [Experimental targeting](docs/targeting.md).
 - [x] Verify actual ranged return fire from a wounded bandit. Only the exposed game received a ballistic hit and lost health. [Targeting and limits](docs/targeting.md).
+- [x] Route a live dog pack’s melee damage to the attacked player only. [Two-client evidence](docs/targeting.md).
 - [ ] Expand individual player targeting to the full host population. Verify independent targeting, return fire, mutant attacks and damage received by the correct player. Preserve Anomaly's loot menu, tool requirements and item metadata.
 - [x] Preserve a native stalker corpse and its identity through a clean, full process restart using opt-in [native saves](docs/worker-saves.md). Reproduce with the [restart harness](harness/native-save.mjs).
 - [ ] Check all creature families, late joins, stale data, simultaneous looting, missing visuals, distant squads and recovery after a host restart. [Simulation limits](docs/simulation.md#current-limits)
 - [x] Keep player sessions connected across Cordon and Garbage. Reuse a shared process on arrival, isolate players on different maps, reunite them and return to the original Cordon session. [Two-map harness](docs/simulation.md#cordon-and-garbage)
 - [x] Verify [four stock routes and two live workers](docs/map-verification.md) with map-specific geometry, clean shutdown and continued simulation without players.
+- [x] Add optional Agroprom and Darkscape host directories. Start each map separately and verify a native population frame. [Zone lifecycle tests](test/zones.test.mjs)
 - [ ] Unify the underlying ALife worlds before relying on cross-map NPC identity, squad migration, story state or durable corpses. Extend portal coverage and geometry checks to the remaining maps.
 - [x] Trace the pinned engine startup and [check native build prerequisites and graphics imports](docs/engine.md).
 - [ ] Move the host simulation into a renderer-free runtime and support additional levels. The current host still runs a separate DX11 process.
@@ -90,6 +92,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Commit native corpse grants and persistent delivery receipts together. Test single ownership, [transactional pickups and transfers](docs/inventory.md) through separate database connections.
 - [x] Resume a matching [native player checkpoint](docs/launcher.md#optional-native-checkpoint-resume) after replacing a real game process. Verify looted buckshot in the loaded backpack without a second server grant.
 - [ ] Implement the remaining native inventory integration for equipment, containers, pickups, drops and transfers. Race two clients for the same item and test disconnects mid-transfer.
+- [x] Gate PM damage on matching magazine evidence and exercise delayed observations, replay rejection and reloads. [Shot policy](docs/shot-policy.md)
 - [ ] Validate weapon use, ammunition, damage, hazards, healing, death and corpse state on the server. Test simultaneous hits and latency compensation.
 - [ ] Synchronize world interactions, dialogue and baseline progression. Test conflicts and resynchronization after a client reload.
 

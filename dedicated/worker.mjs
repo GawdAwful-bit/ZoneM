@@ -16,9 +16,9 @@ const zoneFile = 'worker-level.txt';
 const savedFile = 'worker-saved.txt';
 const mailboxes = ['target-status.txt','targets.txt','attacks.txt','population-out.txt', 'commands.txt', 'quit.txt', 'inventory.txt', 'results.txt', 'worker-error.txt', zoneFile, savedFile];
 const executable = join('bin', 'AnomalyDX11.exe');
-const startLocations = new Map([['l01_escape', 'rookie_village'], ['l02_garbage', 'train_hangar']]);
+const startLocations = new Map([['l01_escape', 'rookie_village'], ['l02_garbage', 'train_hangar'], ['l03_agroprom','factory_complex'], ['k01_darkscape','dasc_sawwill']]);
 const maxSaveBytes = 512 * 1024 * 1024;
-const saveStem = /^zonem_(l01_escape|l02_garbage)_[0-9a-f]{32}$/;
+const saveStem = /^zonem_(l01_escape|l02_garbage|l03_agroprom|k01_darkscape)_[0-9a-f]{32}$/;
 const saveExtensions = ['.scop', '.scoc', '.dds'];
 
 const entry = (path) => lstatSync(path, { throwIfNoEntry: false });
@@ -267,7 +267,7 @@ function commitSave(saves, manifest, level, stem, dir, current) {
 
 export async function startWorker(root, { level = 'l01_escape', persist = false } = {}) {
   const location = startLocations.get(level);
-  if (!location) throw Error('Worker level must be l01_escape or l02_garbage.');
+  if (!location) throw Error('Unsupported worker level');
   if (typeof persist !== 'boolean') throw Error('Worker persist must be a boolean.');
   const game = realpathSync(resolve(root));
   requireFile(join(game, marker));

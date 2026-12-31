@@ -105,6 +105,7 @@ export function loadConfig(directory) {
     packManifest: '',
     simulationGame: '',
     garbageGame: '',
+    agropromGame:'',darkscapeGame:'',agropromGeometryDir:'',darkscapeGeometryDir:'',
     log: 'logs/server.log',
     tlsCert: '',
     tlsKey: '',
@@ -171,6 +172,7 @@ export function loadConfig(directory) {
     bannedFile: config.bannedFile && path(config.bannedFile),
     database: path(config.database),
     simulationGame: config.simulationGame && path(config.simulationGame),
+    ...Object.fromEntries(['agropromGame','darkscapeGame','agropromGeometryDir','darkscapeGeometryDir'].map(key=>[key,config[key] && path(config[key])])),
     garbageGame: config.garbageGame && path(config.garbageGame),
     geometryDir: config.geometryDir && path(config.geometryDir),
     garbageGeometryDir: config.garbageGeometryDir && path(config.garbageGeometryDir),
@@ -259,6 +261,17 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
       console.warn(`Audit ${type}${player} (could not write server log)`);
     }
   };
+  const workers={l01_escape:config.simulationGame,l02_garbage:config.garbageGame,
+    l03_agroprom:config.agropromGame,k01_darkscape:config.darkscapeGame};
+  const enabled=Object.keys(workers).filter(level=>workers[level]);
+  if((config.darkscapeGame||config.agropromGame)&&(!config.portalDir||!config.garbageGame||!config.simulationGame))
+    throw Error('Additional workers require portalDir and a configured Cordon/Garbage pair');
+  if(enabled.length>2 && new Set(enabled.map(level=>workers[level].toLowerCase())).size!==enabled.length)
+    throw Error('Each zone requires a separate worker directory');
+  const extraGeometry={};
+  for(const [level,dir] of [['l03_agroprom',config.agropromGeometryDir],['k01_darkscape',config.darkscapeGeometryDir]]){
+    if(dir)extraGeometry[level]=(await import('../src/geometry.mjs')).loadGeometry(dir,level);
+  }
   let packs,portals;
   if(config.packManifest) {
     if(lstatSync(config.packManifest).size>65536) throw Error('Pack manifest file is too large');
@@ -272,7 +285,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     portals=loadPortals({
       spawnPath:resolve(config.portalDir,'spawns/all.spawn'),
       sectionsPath:resolve(config.portalDir,'configs/sr_teleport_sections.ltx'),
-      levels:['l01_escape','l02_garbage'],
+      levels:zones?.levels??enabled,
     });
     if(!portals.routes.some(r=>r.from==='l01_escape') || !portals.routes.some(r=>r.from==='l02_garbage'))
       throw Error('Missing stock Cordon or Garbage routes');
@@ -294,9 +307,9 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     const { startWorker } = await import('./worker.mjs');
     const { connectSimulation } = await import('../src/simulation.mjs');
     const { createZones } = await import('../src/zones.mjs');
-    managed = createZones({
+    managed = createZones({enabled,
       async start(level) {
-        const path = level === 'l01_escape' ? config.simulationGame : config.garbageGame;
+        const path = workers[level];
         if (!path) throw Error('No worker installed for ' + level);
         const worker = await startWorker(path, { level,persist:config.persistSimulation });
         const instance = connectSimulation(worker.dir, level, {npcCombat:config.npcCombat});
@@ -350,7 +363,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
   const server = await startServer({
     simulation,
     zones,
-    geometry,garbageGeometry,portals,packs,
+    geometry,garbageGeometry,extraGeometry,portals,packs,
     nativeCheckpoints:config.nativeCheckpoints,
     playtest: true,
     profiles: config.allowProfiles,

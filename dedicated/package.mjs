@@ -56,6 +56,7 @@ for (const file of [
   'portals.mjs',
   'simulation.mjs',
   'scene.mjs',
+  'shot-policy.mjs',
   'geometry.mjs',
 ])
   cpSync(resolve(root, 'src', file), resolve(out, 'src', file));

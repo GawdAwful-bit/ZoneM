@@ -148,7 +148,7 @@ export function startBridge(directory, config, { resume,onEvent = () => {}, onEr
     nativeSeq = -1;
   let receiptScope;
   let serverLevel,
-    levels = ['l01_escape'],
+    levels = resume?.loaded?.level ? ['l01_escape',resume.loaded.level] : ['l01_escape'],
     pendingTravel,
     loading,
     lastPing = 0;
@@ -252,7 +252,7 @@ export function startBridge(directory, config, { resume,onEvent = () => {}, onEr
   function receive(msg) {
     if (msg.type === 'welcome' && controlled && msg.build !== PLAYTEST) throw Error('INCOMPATIBLE');
     if (controlled && msg.type === 'welcome')
-      levels = msg.levels?.includes('l02_garbage') ? ['l01_escape', 'l02_garbage'] : ['l01_escape'];
+      levels = ['l01_escape',...['l02_garbage','l03_agroprom','k01_darkscape'].filter(l=>Array.isArray(msg.levels) && msg.levels.includes(l))];
     if (pendingTravel && ['state', 'scene', 'correction'].includes(msg.type)) return;
     if (msg.type === 'correction' || (controlled && ['welcome', 'zone'].includes(msg.type))) {
       const p = msg.type === 'correction' ? msg.pose : msg.spawn;

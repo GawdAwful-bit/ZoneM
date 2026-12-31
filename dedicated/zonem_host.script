@@ -22,6 +22,8 @@ local function worker_in_zone()
         local assigned = read_file('worker-level.txt', 32)
         if assigned == 'l01_escape\n' then worker_level = 'l01_escape'
         elseif assigned == 'l02_garbage\n' then worker_level = 'l02_garbage'
+        elseif assigned == 'l03_agroprom\n' then worker_level = 'l03_agroprom'
+        elseif assigned == 'k01_darkscape\n' then worker_level = 'k01_darkscape'
         else return false end
     end
     return db and db.actor and level and level.name and level.name() == worker_level

@@ -121,7 +121,7 @@ test('startup releases its own lock when the mailbox directory cannot be created
 
 test('startup rejects unsupported levels before touching the destination', async (t) => {
   const { destination } = fixture(t);
-  await assert.rejects(startWorker(destination, { level: 'l03_agroprom' }), /l01_escape or l02_garbage/);
+  await assert.rejects(startWorker(destination, { level: 'unknown' }), /Unsupported worker level/);
   assert.equal(existsSync(destination), false);
 });
 

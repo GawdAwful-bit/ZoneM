@@ -192,3 +192,20 @@ test('shutdown continues across worker stop failures and ignores rejected starts
   pending.reject(new Error('start failed'));
   await Promise.all([failedStart, stopping]);
 });
+
+test('enabled expansions share exactly one worker per level and shut down together', async () => {
+  const enabled = [cordon, garbage, 'k01_darkscape', 'l03_agroprom'];
+  const hosts = [];
+  const manager = createZones({enabled, start(level) {
+    const host = fixture(level);
+    hosts.push(host);
+    return host;
+  }});
+  assert.deepEqual(manager.levels, enabled);
+  await Promise.all([...enabled,...enabled].map(manager.ensure));
+  assert.equal(hosts.length,4);
+  for(const level of enabled) assert.deepEqual(manager.simulation.view({level},0),[level]);
+  await manager.stop();
+  for(const host of hosts) assert.deepEqual(host.calls.at(-1),['stop']);
+  assert.throws(()=>createZones({enabled:['unknown'],start:fixture}),/Unsupported zone/);
+});

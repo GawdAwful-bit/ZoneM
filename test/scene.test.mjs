@@ -8,7 +8,13 @@ const b = { ...cordonSpawn(1), id: 'b' };
 const message = (actions = [], reserve = 32, hp = 1, rows = []) => ({
   actions, rows, inventory: { weapon: 'wpn_pm', loaded: 7, reserve, hp },
 });
-const action = (seq, type, id, count = 0) => ({ seq, type, id, count });
+const action = (seq, type, id, count = 0) => ({ seq, type, id, count, ...(type==='shot' && {ray:[a.x,a.y+1.4,a.z,0,0,1]}) });
+function magazine(seq,loaded,actions=[]){
+  const sample=message(actions);
+  sample.seq=seq;
+  sample.inventory.loaded=loaded;
+  return sample;
+}
 
 test('native drops require an observed reserve decrease and one nearby claimant', () => {
   const scene = createScene();
@@ -36,10 +42,10 @@ test('death, proximity revival, cooldown and local firing notifications stay per
   const revive = (seq) => action(seq, 'revive', 'a');
   assert.equal(scene.update(a, message([down(1)]), 0).down, false);
   assert.ok(scene.update(a, message([down(2)], 32, 0.05), 100).down);
-  const peer = scene.update({ ...b, x: b.x - 6 }, message([revive(1)]), 200);
+  const peer = scene.update({ ...b, x: b.x - 6 }, magazine(1,8,[revive(1)]), 200);
   assert.equal(peer.peers[0].hp, 0);
   assert.ok(scene.down('a'));
-  scene.update(b, message([revive(2), action(3, 'shot', 'wpn_pm', 8)]), 300);
+  scene.update(b, magazine(2,7,[revive(2), action(3, 'shot', 'wpn_pm', 8)]), 300);
   const alive = scene.update(a, message(), 400);
   assert.equal(alive.down, false);
   assert.equal(alive.revives, 1);
@@ -93,10 +99,11 @@ test('a shot or a corpse request is dispatched only once and only while standing
   };
   const scene=createScene(null,simulation);
   const events=[action(1,'shot','wpn_pm',7),action(2,'loot','corpse')];
-  scene.update(a,message(events),10);
-  scene.update(a,message(events),20);
+  scene.update(a,magazine(1,8),0);
+  scene.update(a,magazine(2,7,events),10);
+  scene.update(a,magazine(3,7,events),20);
   scene.update(a,message([action(3,'down','actor'),action(4,'shot','wpn_pm',6),action(5,'loot','corpse')],32,0.05),30);
-  assert.deepEqual(intents,[['a','shot'],['a','loot']]);
+  assert.deepEqual(intents,[['a','loot'],['a','shot']]);
 });
 
 test('overlapping coordinates on different maps never share drops, shots or revival', () => {

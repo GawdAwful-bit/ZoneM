@@ -10,6 +10,8 @@ local verbs = {idle=true, probe=true, screenshot=true, quit=true, step=true, wal
 -- Stock portal 1 reject paths, on the map side of the change trigger.
 local travel_points = {
     l01_escape = {x=27.576677, y=16.519125, z=681.452881, lvid=338146, gvid=369},
+    k01_darkscape = {x=-602.018494, y=-2.273104, z=-399.335175, lvid=1519, gvid=1385},
+    l03_agroprom = {x=250.076263, y=2.321783, z=-252.185150, lvid=405211, gvid=881},
     l02_garbage = {x=30.3444023, y=0.488276, z=-326.264557, lvid=188618, gvid=764},
 }
 local function supported_level(name)
