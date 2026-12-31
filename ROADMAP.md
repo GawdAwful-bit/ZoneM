@@ -4,6 +4,12 @@ The release goal is a persistent, server-authoritative multiplayer world that ca
 
 Update this file in the same change as each milestone. Link the test or report that demonstrates progress, and keep unresolved limitations visible. A single machine's bot count is a benchmark, never a published player capacity.
 
+## Release scope
+
+- **Private playtest available.** The signed [0.6.1 packages](docs/releases.md) cover the current two-player test. Use disposable characters. The forwarded connection still needs verification from an outside network.
+- **Limited public alpha candidate.** Keep the initial scope to two players in Cordon and Garbage. Test independent PCs, launcher updates, different zones, repeatable combat and revives, item ownership through interrupted transfers, and reconnects after a server restart. Publish supported and unsupported actions with the build. Avoid promising shared progression or larger groups until verified.
+- **Full core release.** The remaining gates include a single persistent NPC world across active maps, general inventory and progression, renderer-free hosting, and a supported player count established under real load.
+
 ## 0. Foundations · baseline verified
 
 - [x] Run a standalone server with credentials, optional TLS, spatial replication, delta updates and persistent transactions. [Protocol](docs/protocol.md)
@@ -88,6 +94,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Run the [stock dead-stalker first search](docs/loot.md#first-search-of-a-dead-stalker) on the worker. With network delay, both clients saw the same six eligible rows and only one received the contested faction patch.
 - [x] Replay two distant stock firefights in a [native worker](docs/active-objects.md) from a verified checkpoint using simulated player targets.
 - [x] Compare [multiplayer active-object updates](docs/active-objects.md#multiplayer-workload-comparison) against the original list in the same native build. Neither setting reliably fixed return fire.
+- [x] Pass [92 paired checks](docs/active-objects.md#two-client-patrol-result) with two real games in separate bandit and military firefights about 394 metres apart on the experimental worker.
 - [ ] Resolve inconsistent return fire across distant engagements and verify it repeatedly with real clients.
 - [ ] Expand individual player targeting to the full host population. Verify independent targeting, return fire, mutant attacks and damage received by the correct player. Preserve Anomaly's loot menu, tool requirements and item metadata.
 - [x] Preserve a native stalker corpse and its identity through a clean, full process restart using automatic [server world snapshots](docs/worker-saves.md). Reproduce with the [restart harness](harness/native-save.mjs).
