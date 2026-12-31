@@ -88,6 +88,53 @@ aid.hint(700)
 assert(not hint)
 `));
 
+test('corpse hint uses stock search text, live Use key and the same target as opening the panel',()=>check(
+'aid=(function()', 'local strike_ack',`
+local scene_key,refreshed,downed=true,0,false
+local peers,ally_hp={},{}
+local nearest_body,object,opened,hint,free='body',nil,nil,nil,true
+local loot_request,loot_queue,loot_ui
+function time_global()return 200 end
+db={actor={position=function()return {} end}}
+function device() return {} end
+level={get_target_obj=function()return object end}
+actor_menu={is_hud_free=function()return free end,set_msg=function(t,msg)assert(t==1);hint=msg end}
+function GetARGB()return 0 end
+key_bindings={kUSE=1}
+function bind_to_dik()return 20 end
+function dik_to_keyname(k)assert(k==20);return 'T' end
+function dik_to_bind(k)return k==20 and 1 or 0 end
+game={translate_string=function(k)assert(k=='dead_character_use');return 'Search body ($$ACTION_USE$$)' end}
+function read_file() return nil end
+function loot_current(id) return id=='body' and not downed end
+function loot_nearest()opened=nearest_body end
+`,`
+aid.hint(100)
+assert(hint=='Search body (T)')
+aid.use(20)
+assert(opened=='body')
+hint,opened=nil,nil
+object={}
+aid.hint(200)
+aid.use(20)
+assert(not hint and not opened)
+object,downed=nil,true
+aid.hint(300)
+assert(not hint)
+downed,free=false,false
+aid.hint(400)
+assert(not hint)
+free,loot_request=true,{}
+aid.hint(500)
+assert(not hint)
+loot_request,loot_ui=nil,{is_open=function()return true end}
+aid.hint(600)
+assert(not hint)
+loot_ui,nearest_body=nil,nil
+aid.hint(700)
+assert(not hint)
+`));
+
 test('confirmed remote shots play verified weapon samples at each visible peer without replay',()=>check(
 'local shot_sound_files =', 'local function before_death(', String.raw`
 local alpha={id='alpha',x=3,y=2,z=1}

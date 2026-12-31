@@ -1243,17 +1243,27 @@ aid=(function()
     local function hint(now)
         if last_hint and now>=last_hint and now-last_hint<80 then return end
         last_hint=now
-        local p=not dialog and not (pending and now-pending.at<5000) and actor_menu.is_hud_free()
-            and not (level.get_target_obj and level.get_target_obj()) and target()
-        if not p then
+        local free=not dialog and not (pending and now-pending.at<5000) and actor_menu.is_hud_free()
+            and not (level.get_target_obj and level.get_target_obj())
+        local p=free and target()
+        local search=free and not p and nearest_body and loot_current(nearest_body)
+            and not loot_request and not loot_queue and not (loot_ui and loot_ui.is_open())
+        if not p and not search then
             if visible_hint and read_file('test.flag',1024) then mark_receipt('aid-hint.txt','hidden') end
             visible_hint=nil
             return
         end
-        local name=p.label or p.id
         local key=dik_to_keyname(bind_to_dik(key_bindings.kUSE),true) or 'Use'
-        local text=dialogs.actor_have_medkit(db.actor) and ('Give first aid to '..name..' ('..key..')')
-            or ('First aid kit required to help '..name)
+        local text
+        if search then
+            text=game.translate_string('dead_character_use')
+            if not text or text=='dead_character_use' then text='Search body ($$ACTION_USE$$)' end
+            text=text:gsub('%$%$ACTION_USE%$%$',function() return key end)
+        else
+            local name=p.label or p.id
+            text=dialogs.actor_have_medkit(db.actor) and ('Give first aid to '..name..' ('..key..')')
+                or ('First aid kit required to help '..name)
+        end
         actor_menu.set_msg(1,text,0.16,GetARGB(255,225,225,250))
         if visible_hint~=text and read_file('test.flag',1024) then mark_receipt('aid-hint.txt',text) end
         visible_hint=text
@@ -2012,7 +2022,6 @@ local function show_nearest(pos, now)
             end
             if nearest and nearest.flags>=4 then text=text..' [armed]' end
             if nearest and ally_hp[nearest.id]==0 then text=text..'  Down' end
-            if not focused and nearest_body and not downed then text=text..'  |  Use to loot' end
             if downed then text=text..(recover>0 and ('  |  Down  '..recover..'s') or '  |  Z recover') end
             static:wnd():TextControl():SetText(text)
             hud_active = true

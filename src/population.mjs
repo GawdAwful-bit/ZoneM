@@ -68,6 +68,22 @@ export function createPopulation(level = populationLevel, { project, isCurrent }
     }
     for (const row of observed.values()) if (!hasTarget(row, observed)) return false;
 
+    // The worker sends an awake ragdoll's root even after it is resting.
+    // Anchor small shifts before projection so every viewer and loot check
+    // uses one pose. A fall, relocation or new lifetime gets a fresh root.
+    const resting = new Map();
+    for (const row of observed.values()) {
+      if (row.hp !== 0) continue;
+      const prior = current && now - current.at < staleMs && current.resting.get(row.id);
+      if (prior && prior.kind === row.kind && prior.section === row.section && prior.model === row.model &&
+          prior.nativeStoryId === row.nativeStoryId && prior.scriptStoryId === row.scriptStoryId &&
+          Math.abs(row.y - prior.y) <= 0.5 && Math.hypot(row.x - prior.x, row.y - prior.y, row.z - prior.z) <= 1) {
+        const { x, y, z, yaw } = prior;
+        observed.set(row.id, Object.freeze({ ...row, x, y, z, yaw }));
+      }
+      resting.set(row.id, observed.get(row.id));
+    }
+
     let byId = observed;
     if (project) {
       const projected = project(Object.freeze([...observed.values()]));
@@ -90,7 +106,7 @@ export function createPopulation(level = populationLevel, { project, isCurrent }
       cells.get(key).push(row);
     }
 
-    current = { seq, at: now, byId, cells };
+    current = { seq, at: now, byId, cells, resting };
     return true;
   }
 

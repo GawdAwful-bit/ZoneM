@@ -22,6 +22,28 @@ const taggedFrame = (seq, ...lines) => [seq, ...lines, 'END', ''].join('\n');
 const wolf = { ...stalker, section: 'esc_2_12_stalker_wolf' };
 const fanatic = { ...stalker, id: 'fanatic', section: 'esc_2_12_stalker_fanat' };
 
+test('resting corpse pose is shared across views and loot, and resets on relocation, falling, revival or removal', () => {
+  const pop = createPopulation();
+  const body = { ...stalker, hp: 0 };
+  const moved = { ...body, x: body.x + 0.61, yaw: body.yaw + 0.28, y: 0.05 };
+  const see = (seq, pose, expected) => {
+    assert.equal(pop.ingest(frame(seq, pose), seq * 100), true);
+    assert.deepEqual(pop.get(pose.id, seq * 100), expected);
+    for (const x of [-20, 30]) assert.deepEqual(pop.view({...cordon,x}, seq * 100), [expected]);
+  };
+  see(1, body, body);
+  see(2, moved, body);
+  const fall = { ...moved, y: -0.65 };
+  see(3, fall, fall);
+  see(4, {...fall,x:12}, {...fall,x:12});
+  see(5, stalker, stalker);
+  see(6, moved, moved);
+  assert.equal(pop.ingest(frame(7), 700), true);
+  see(8, body, body);
+  see(9, {...moved,section:'other'}, {...moved,section:'other'});
+  see(60, moved, moved);
+});
+
 test('late Cordon viewers see the current host snapshot and get returns its exact row', () => {
   const pop = createPopulation();
   assert.equal(pop.ready(100), false);

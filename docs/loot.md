@@ -20,7 +20,15 @@ Durability starts at the SQLite commit. A host that removes loot before committi
 
 ## Inspecting an existing body
 
-Use the normal interaction key within 2.5 m of a dead replica, away from an engine interaction target. The host lists eligible stock items and assigns a token to each individual entry, including separate tokens for identical items. A list expires after 15 seconds. The client uses the stock mutant loot XML and icon grid for both stalkers and mutants. The rendered human has no native inventory owner for the two-pane trade screen.
+Use the normal interaction key within 2.5 m of a dead replica, away from an engine interaction target. The host lists eligible stock items and assigns a token to each individual entry, including separate tokens for identical items. A list expires after 15 seconds. The client uses the stock mutant loot XML and icon grid for both stalkers and mutants. Both species intentionally share the panel. The rendered human has no native inventory owner for the two-pane trade screen.
+
+### Search prompt and corpse position
+
+CoP and Monolith `ActorInput.cpp` route a body search to `CUIGameSP::StartCarBody` with a native inventory owner. The PvP match has no counterpart for a server-owned model attachment. Anomaly's `UIInventory:LMode_ResetInventories` expects a real partner when parsing the corpse inventory. xrRazom requests the container from the host in `xrr_container_sync.cpp` and mirrors objects. Its `xrr_corpse_sync.cpp` sends a settled frame when the physics shell sleeps. ZoneM shares the stock `ui_mutant_loot.xml` grid and keeps host approval for each token. The stock `dead_character_use` string appears via `actor_menu.set_msg` with the player's Use binding. A native interaction or targeted revive takes priority.
+
+A dead stalker's root shifted 0.61 m in 300 live samples over roughly 30 seconds. The worker exports a position with no sleep flag or per-bone pose. The server keeps the first reported pose for continuous observations of the same corpse within one metre of that point and half a metre vertically. Larger movements, fresh identities, stale frames, revival and removal release the anchor. This keeps late viewers and loot checks aligned. Smaller genuine movements may be hidden. Native ragdoll replication and dragging remain open.
+
+The DX11 `--powers` fixture reported “Search body (F)” from the stock notification path with a synthetic corpse. The client test verifies a rebound key, native object priority, pending requests and an open panel. The population test checks two viewpoints and the authority lookup against the measured drift and tests resets. A repeat of the original internet encounter is still needed.
 
 The server checks distance, death, level, downed state and optional static geometry again when dispatching a claim. Only one claim can reserve an item token. The host checks ownership again before removing the item. Other viewers lose the same token. Food, attachable items and ammo that can be reconstructed with their original metadata are eligible. Quest items, guns and unsupported item classes stay in the world. An empty list does not generate items.
 

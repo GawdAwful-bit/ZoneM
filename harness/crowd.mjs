@@ -92,16 +92,23 @@ function inside(parent, path) {
 }
 
 
-function walkSimulation() {
-  let first;
+function walkSimulation(walk, search) {
+  let first, body;
   return {
     collect: () => [],
     leave() {},
-    view(_pose, now) {
+    view(pose, now) {
       first ??= now;
       const distance = Math.floor((now - first) / 250) * 0.25;
-      return [{ id: 'cadence_probe', section: 'sim_default_bandit_0', model: 'actors/stalker_bandit/stalker_bandit1a',
-        target: '-', kind: 's', x: -230 + distance, y: -19.94, z: -164, yaw: 0, hp: 1 }];
+      const rows = [];
+      if (walk) rows.push({ id: 'cadence_probe', section: 'sim_default_bandit_0', model: 'actors/stalker_bandit/stalker_bandit1a',
+        target: '-', kind: 's', x: -230 + distance, y: -19.94, z: -164, yaw: 0, hp: 1 });
+      if (search) {
+        body ??= {id:'search_probe',section:'sim_default_bandit_0',model:'actors/stalker_bandit/stalker_bandit1a',
+          target:'-',kind:'s',x:pose.x+1,y:pose.y,z:pose.z,yaw:0,hp:0};
+        rows.push(body);
+      }
+      return rows;
     },
   };
 }
@@ -427,7 +434,7 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
         db.prepare('UPDATE pm_loadouts SET condition = 0.76 WHERE character_id = ?').run(id);
       } finally { db.close(); }
     }
-    server = await startServer({ adminItems, ...(options.npcWalk && { simulation: walkSimulation() }), host, port: 0, accounts, maxPlayers: cohort.length + 1, dbPath,
+    server = await startServer({ adminItems, ...((options.npcWalk || options.powers) && { simulation: walkSimulation(options.npcWalk, options.powers) }), host, port: 0, accounts, maxPlayers: cohort.length + 1, dbPath,
       playtest: true, persistCharacters: dbPath !== ':memory:', maxVisible: cap });
     bridge = startBridge(dir, { host, port: server.port, id: viewerId, token: accounts[viewerId],
       build: PLAYTEST, run: token }, { onEvent: event, onError: fail });
@@ -510,6 +517,10 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
         return {guns, ammo, elapsed, beforeHit, hp, torch, flashlight, drainElapsed, drainedHp};
       };
       await waitFor('native owner probe', nativeResult);
+      const hintFile=join(dir,'aid-hint.txt');
+      await waitFor('corpse search prompt',()=>existsSync(hintFile) && /^Search body \([^)]+\)/i.test(readFileSync(hintFile,'utf8')));
+      report.searchPrompt=readFileSync(hintFile,'utf8').trim();
+      if(report.searchPrompt.includes('ACTION_USE')) throw Error('Unresolved interaction binding');
       const initial = nativeResult();
       const groundY = viewer.y;
       report.powers = { before: observedKits, steps: [] };

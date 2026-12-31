@@ -109,7 +109,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Verify [stock navigation vertex placement](docs/targeting.md#checking-native-navigation-and-enemy-selection) at two separate player locations in a real Cordon worker. Servers with pinned portal data derive both IDs on the host.
 - [x] Run the [per-player scheduler](docs/targeting.md#peer-scheduling-and-firearm-contacts) in two real games. Test stock firearm type and impulse on a separate isolated native worker. Repeated paired validation after the damage change and checked the [peer bone pass](docs/peer-bones.md#isolated-worker-results). One of two paired runs and neither skeleton trial recorded hits on both players.
 - [ ] Resolve inconsistent return fire across distant engagements and verify it repeatedly with real clients.
-- [ ] Expand individual player targeting to the full host population. Verify independent targeting, return fire, mutant attacks and damage received by the correct player. Preserve Anomaly's loot menu, tool requirements and item metadata.
+- [ ] Expand individual player targeting to the full host population. Verify independent targeting, return fire, mutant attacks and damage received by the correct player. Use Anomaly's shared mutant loot panel for both humans and mutants. Preserve tool requirements and item metadata.
 - [x] Preserve a native stalker corpse and its identity through a clean, full process restart using automatic [server world snapshots](docs/worker-saves.md). Reproduce with the [restart harness](harness/native-save.mjs).
 - [x] Drain temporary combat targets before a native save and restore the same corpse after a host restart. [Host save test](docs/targeting.md#shutdown-and-restoration)
 - [ ] Check all creature families, late joins, stale data, simultaneous looting, missing visuals, distant squads and recovery after a host restart. [Simulation limits](docs/simulation.md#current-limits)
@@ -163,6 +163,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Deduct a [native medkit use](docs/medical.md) and restore the remaining dose after server and game restarts. Verify that the recipient retains zero kits.
 - [ ] Reconcile use, loss and consumption of all native gear against server ownership. Keep personal game saves out of the multiplayer lifecycle.
 - [x] Inspect real corpse contents and contest one selected stock item in two games with a single acknowledged receipt. [Loot checks](docs/loot.md)
+- [x] Share the stock panel across corpse types, show the bound Search body prompt and stabilize small corpse movements for viewers and loot checks. [Evidence and limits](docs/loot.md#search-prompt-and-corpse-position)
 - [x] Exercise transactional storage and withdrawal of owned items against an [isolated container ledger](docs/containers.md). Native stash interactions remain unwired.
 - [x] Test the [stash request adapter](docs/stash-world.md) with trusted sessions and a verified backpack. The player menu and server wiring remain open.
 - [x] Exercise an isolated [pending receipt journal](docs/receipt-journal.md) across process exit and commit retries. Worker recovery and native save coordination remain open.
