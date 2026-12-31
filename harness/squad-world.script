@@ -6,6 +6,12 @@ local selected
 local last_update
 local sequence = 0
 local max_members = 24
+local garbage = 'l02_garbage'
+-- Stock all.spawn graph edge Cordon 366 <-> Garbage 763.
+local travel_legs = {
+    [level_name] = { leg = 1, destination = garbage, vertex = 763 },
+    [garbage] = { leg = 2, destination = level_name, vertex = 366 },
+}
 local common_sections = {
     simulation_stalker = true,
     stalker_sim_squad_novice = true,
@@ -46,11 +52,15 @@ local function read_control()
     if not request then return end
     local tag = request:match('^select ([a-f0-9]+)\n$')
     if tag and #tag == 32 then return { mode = 'selected', tag = tag } end
-    local id
+    local id, travel
     tag, id = request:match('^restore ([a-f0-9]+) ([1-9]%d*)\n$')
+    if not tag then
+        tag, id = request:match('^restore ([a-f0-9]+) ([1-9]%d*) travel\n$')
+        travel = true
+    end
     id = tonumber(id)
     if tag and #tag == 32 and engine_id(id) then
-        return { mode = 'restored', tag = tag, id = id }
+        return { mode = 'restored', tag = tag, id = id, travel = travel }
     end
 end
 
@@ -119,9 +129,9 @@ local function find_candidate(sim)
     return best
 end
 
-local function publish(status, sample)
+local function publish(status, actor_level, sample)
     sequence = sequence + 1
-    local rows = { table.concat({ 'squad-world-v1', control.tag, sequence, status }, ' ') }
+    local rows = { table.concat({ 'squad-world-v1', control.tag, sequence, status, actor_level }, ' ') }
     if sample then
         rows[#rows + 1] = table.concat({
             's', sample.id, sample.name, sample.section, sample.leader, #sample.members,
@@ -140,10 +150,58 @@ local function publish(status, sample)
     output:close()
 end
 
+local function write_receipt(file)
+    local output = io.open(path(file), 'wb')
+    if not output then return false end
+    local wrote = output:write(control.tag, '\n')
+    return output:close() and wrote
+end
+
+local function travel(sim, actor_level)
+    if not control.travel then return end
+    local route = travel_legs[actor_level]
+    local prefix = 'squad-world-leg-' .. route.leg
+    local expected = control.tag .. '\n'
+    if read(prefix .. '.txt', 33) ~= expected or read(prefix .. '-sent.txt', 33) == expected then return end
+    if route.leg == 2 and read('squad-world-leg-1-sent.txt', 33) ~= expected then return end
+    if not db.actor:alive() then return end
+
+    local graph = game_graph()
+    local destination = graph:valid_vertex_id(route.vertex) and graph:vertex(route.vertex)
+    local lvid = destination and destination:level_vertex_id()
+    if type(change_level_now) ~= 'function' or not destination or
+        sim:level_name(destination:level_id()) ~= route.destination or not vertex(lvid, 4294967295) then
+        publish('travel-unavailable', actor_level)
+        return
+    end
+    if not write_receipt(prefix .. '-sent.txt') then return end
+    -- Stock _g.script sends M_CHANGE_LEVEL. It may tear down this Lua VM.
+    change_level_now(destination:level_point(), lvid, route.vertex, vector():set(0, 0, 0))
+end
+
 local function observe()
-    if not control then control = read_control() end
-    if not control or not db.actor or level.name() ~= level_name then return end
-    if not USE_MARSHAL then publish('marshal-required'); return end
+    if not control then
+        control = read_control()
+        if control then
+            -- Native reconnect restarts Lua. Continue the mailbox sequence from the last complete frame.
+            local old = read('squad-world-out.txt', 8192)
+            if old and old:sub(-5) == '\nEND\n' then
+                local tag, seq = old:match('^squad%-world%-v1 ([a-f0-9]+) (%d+) ')
+                seq = tonumber(seq)
+                if tag == control.tag and vertex(seq, 9007199254740991) then sequence = seq end
+            end
+        end
+    end
+    if not control or not db.actor then return end
+    local actor_level = level.name()
+    if actor_level ~= level_name and not (control.travel and actor_level == garbage) then return end
+    if control.travel and actor_level == garbage and read('squad-world-abort.txt', 33) == control.tag .. '\n' then
+        -- The stock worker's save/quit mailbox is deliberately pinned to Cordon.
+        -- Leave the last committed Cordon checkpoint intact on an interrupted trip.
+        get_console():execute('quit')
+        return
+    end
+    if not USE_MARSHAL then publish('marshal-required', actor_level); return end
 
     local sim = alife()
     if not sim then return end
@@ -151,17 +209,18 @@ local function observe()
     if id then
         local squad = sim:object(id)
         local sample = squad_sample(sim, squad)
-        if not sample then publish('roster-unavailable'); return end
-        if not tag_matches(sample) then publish('tag-missing'); return end
-        publish(control.mode, sample)
+        if not sample then publish('roster-unavailable', actor_level); return end
+        if not tag_matches(sample) then publish('tag-missing', actor_level); return end
+        publish(control.mode, actor_level, sample)
+        travel(sim, actor_level)
         return
     end
 
     local sample = find_candidate(sim)
-    if not sample then publish('waiting'); return end
+    if not sample then publish('waiting', actor_level); return end
     se_save_var(sample.id, sample.name, key, { tag = control.tag, name = sample.name, section = sample.section })
     selected = sample.id
-    if tag_matches(sample) then publish('selected', sample) else publish('tag-missing') end
+    if tag_matches(sample) then publish('selected', actor_level, sample) else publish('tag-missing', actor_level) end
 end
 
 local function update()
@@ -170,7 +229,10 @@ local function update()
     last_update = now
     -- Leave the stock actor callback usable even if an object disappears while probing it.
     local ok = pcall(observe)
-    if not ok and control then publish('probe-error') end
+    if not ok and control then
+        local actor_level = level and level.name()
+        if travel_legs[actor_level] then publish('probe-error', actor_level) end
+    end
 end
 
 function on_game_start()

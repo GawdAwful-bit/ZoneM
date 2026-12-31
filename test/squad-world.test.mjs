@@ -17,11 +17,12 @@ test('stock Lua methods select and tag the existing ordinary squad and restore w
     await lua.doString(String.raw`
       local files, callbacks, objects, tags = {}, {}, {}, {}
       local now, writes, calls = 0, 0, 0
+      local loaded, jumps, quits = 'l01_escape', {}, 0
       local section = 'stalker_sim_squad_novice'
       USE_MARSHAL = true
       clsid = { online_offline_group_s = 123 }
-      db = { actor = {} }
-      level = { name = function() return 'l01_escape' end }
+      db = { actor = { alive = function() return true end } }
+      level = { name = function() return loaded end }
       function getFS()
         return { update_path = function(_, root, leaf)
           assert(root == '$app_data_root$')
@@ -47,15 +48,22 @@ test('stock Lua methods select and tag the existing ordinary squad and restore w
           if not files[path] then return nil end
           return { read = function() return files[path] end, close = function() end }
         end
-        assert(mode == 'wb' and path == 'zonem/squad-world-out.txt')
-        return { write = function(_, ...) files[path] = table.concat({...}) end, close = function() end }
+        assert(mode == 'wb' and (path == 'zonem/squad-world-out.txt' or path:find('-sent.txt', 1, true)))
+        return {
+          write = function(_, ...) files[path] = table.concat({...}); return true end,
+          close = function() return true end,
+        }
       end
       local all = { squads = {} }
       sim_board = { get_sim_board = function() return all end }
       function game_graph()
         return {
           valid_vertex_id = function(_, id) return id == 366 or id == 763 end,
-          vertex = function(_, id) return { level_id = function() return id == 366 and 1 or 2 end } end
+          vertex = function(_, id) return {
+            level_id = function() return id == 366 and 1 or 2 end,
+            level_vertex_id = function() return id == 366 and 21 or 35 end,
+            level_point = function() return { x = id } end,
+          } end
         }
       end
       local sim = {
@@ -64,6 +72,21 @@ test('stock Lua methods select and tag the existing ordinary squad and restore w
         level_name = function(_, id) return id == 1 and 'l01_escape' or 'l02_garbage' end,
       }
       function alife() return sim end
+      function vector()
+        return { set = function(_, x, y, z) return { x = x, y = y, z = z } end }
+      end
+      function get_console()
+        return { execute = function(_, command)
+          assert(command == 'quit')
+          quits = quits + 1
+        end }
+      end
+      function change_level_now(pos, lvid, gvid, angle)
+        assert(pos.x == gvid and angle.x == 0 and angle.y == 0 and angle.z == 0)
+        assert((gvid == 763 and lvid == 35 and loaded == 'l01_escape') or
+               (gvid == 366 and lvid == 21 and loaded == 'l02_garbage'))
+        jumps[#jumps + 1] = gvid
+      end
 
       local function member(id, squad)
         local object = {
@@ -127,11 +150,44 @@ test('stock Lua methods select and tag the existing ordinary squad and restore w
       existing.m_game_vertex_id = 763
       existing.m_level_vertex_id = 188617
       load_probe()
+      files['zonem/squad-world-leg-1.txt'] = tag .. '\n'
       restored = update()
-      assert(writes == 1)
+      assert(writes == 1 and #jumps == 0, 'baseline restore must not perform travel')
+      local saved_tag = tags[12]
       tags[12] = nil
       assert(update():find('tag-missing', 1, true) and writes == 1)
       assert(not tags[8], 'restore never selects or tags another living squad')
+
+      tags[12] = saved_tag
+      existing.m_game_vertex_id = 366
+      files['zonem/squad-world-control.txt'] = 'restore ' .. tag .. ' 12 travel\n'
+      load_probe()
+      travel_cordon = update()
+      assert(#jumps == 1 and jumps[1] == 763)
+      assert(files['zonem/squad-world-leg-1-sent.txt'] == tag .. '\n')
+      update()
+      assert(#jumps == 1, 'outbound request accepted only once')
+      loaded = 'l02_garbage'
+      load_probe()
+      travel_garbage = update()
+      assert(#jumps == 1 and writes == 1, 'native reconnect leaves the squad tag alone')
+      files['zonem/squad-world-leg-2.txt'] = 'wrong tag\n'
+      update()
+      assert(#jumps == 1)
+      files['zonem/squad-world-leg-2.txt'] = tag .. '\n'
+      update()
+      assert(#jumps == 2 and jumps[2] == 366)
+      loaded = 'l01_escape'
+      load_probe()
+      travel_return = update()
+      assert(#jumps == 2 and writes == 1, 'return cannot replay the outbound request')
+      files['zonem/squad-world-abort.txt'] = tag .. '\n'
+      update()
+      assert(quits == 0, 'leave ordinary Cordon shutdown to the worker')
+      loaded = 'l02_garbage'
+      load_probe()
+      update()
+      assert(quits == 1 and #jumps == 2, 'interrupted Garbage leg can quit without another move')
     `);
     const before = parseSquadFrame(lua.ctx.before, tag);
     const restored = parseSquadFrame(lua.ctx.restored, tag);
@@ -145,6 +201,17 @@ test('stock Lua methods select and tag the existing ordinary squad and restore w
     assert.equal(restored.gameVertex, 763);
     assert.equal(sameSquad(before, restored), true);
     assert.equal(sameSquad(before, { ...restored, leaderId: 50 }), false);
+    const cordon = parseSquadFrame(lua.ctx.travel_cordon, tag);
+    const garbage = parseSquadFrame(lua.ctx.travel_garbage, tag);
+    const returned = parseSquadFrame(lua.ctx.travel_return, tag);
+    assert.deepEqual([cordon.actorLevel, garbage.actorLevel, returned.actorLevel],
+      ['l01_escape', 'l02_garbage', 'l01_escape']);
+    assert.ok(cordon.sequence < garbage.sequence && garbage.sequence < returned.sequence);
+    assert.equal(garbage.level, 'l01_escape');
+    assert.equal(garbage.online, false);
+    assert.ok(garbage.members.every(member => !member.online));
+    assert.equal(sameSquad(before, garbage), true);
+    assert.equal(sameSquad(before, returned), true);
   } finally {
     lua.global.close();
   }

@@ -8,6 +8,7 @@ import { parseArgs } from 'node:util';
 import { provisionWorker, startWorker } from '../dedicated/worker.mjs';
 
 const level = 'l01_escape';
+const garbage = 'l02_garbage';
 const stamp = /^[a-f0-9]{32}$/;
 const identity = /^[A-Za-z0-9_.-]{1,96}$/;
 const commonSquad = /^(?:simulation_stalker|stalker_sim_squad_(?:novice|advanced|veteran)(?:_3_4)?)$/;
@@ -43,11 +44,13 @@ function number(value, min, max) {
 export function parseSquadFrame(text, tag) {
   if (typeof text !== 'string' || text.length > 8192 || !text.endsWith('\nEND\n')) return;
   const [header, ...rows] = text.slice(0, -5).split('\n');
-  const [version, actual, rawSeq, status, extra] = header.split(' ');
+  const [version, actual, rawSeq, status, actorLevel, extra] = header.split(' ');
   const sequence = number(rawSeq, 1, Number.MAX_SAFE_INTEGER);
   if (version !== 'squad-world-v1' || !stamp.test(actual) || tag !== actual || !sequence || extra !== undefined) return;
-  if (['waiting', 'marshal-required', 'roster-unavailable', 'tag-missing', 'probe-error'].includes(status))
-    return rows.length === 0 ? { sequence, status } : undefined;
+  if (actorLevel !== undefined && ![level, garbage].includes(actorLevel)) return;
+  const loaded = actorLevel === undefined ? {} : { actorLevel };
+  if (['waiting', 'marshal-required', 'roster-unavailable', 'tag-missing', 'probe-error', 'travel-unavailable'].includes(status))
+    return rows.length === 0 ? { sequence, status, ...loaded } : undefined;
   if (!['selected', 'restored'].includes(status) || rows.length < 2 || rows.length > 25) return;
 
   const [group, ...memberRows] = rows;
@@ -76,7 +79,7 @@ export function parseSquadFrame(text, tag) {
     members.push({ id: member, name: memberName, section: memberSection, online: bound === '1', health });
   }
   if (!members.some(member => member.id === leaderId)) return;
-  return { sequence, status, tag, id, name, section, leaderId, online: online === '1',
+  return { sequence, status, ...loaded, tag, id, name, section, leaderId, online: online === '1',
     level: map, gameVertex, levelVertex, members };
 }
 
@@ -91,8 +94,8 @@ export function sameSquad(reference, sample) {
 
 function squadReader(host, tag, signal, mapChanges, boot) {
   let highest = 0;
-  let lastLevel;
-  return async mode => {
+  let lastLevel, lastActorLevel;
+  return async (mode, { actorLevel, accept = () => true } = {}) => {
     let lastStatus = 'no complete probe frame';
     const until = performance.now() + lifespan;
     do {
@@ -106,17 +109,21 @@ function squadReader(host, tag, signal, mapChanges, boot) {
         highest = frame.sequence;
         lastStatus = frame.status;
         if (frame.status === 'marshal-required') throw Error('Stock Marshal support is required for the persistent tag.');
+        if (frame.status === 'travel-unavailable') throw Error('The native level-change binding or stock destination graph vertex is unavailable.');
         if (frame.status === mode) {
-          if (frame.level !== lastLevel) {
-            mapChanges.push({ boot, sequence: frame.sequence, level: frame.level, gameVertex: frame.gameVertex });
+          if (frame.level !== lastLevel || frame.actorLevel !== lastActorLevel) {
+            mapChanges.push({ boot, sequence: frame.sequence, actorLevel: frame.actorLevel,
+              level: frame.level, gameVertex: frame.gameVertex });
             lastLevel = frame.level;
+            lastActorLevel = frame.actorLevel;
           }
-          return frame;
+          if ((!actorLevel || frame.actorLevel === actorLevel) && accept(frame)) return frame;
         }
       }
       await delay(100, undefined, { signal });
     } while (performance.now() < until);
-    throw Error('Timed out waiting for ' + mode + ' squad evidence (' + lastStatus + ')');
+    throw Error('Timed out waiting for ' + mode + ' squad evidence' +
+      (actorLevel ? ' with the actor in ' + actorLevel : '') + ' (' + lastStatus + ')');
   };
 }
 
@@ -162,12 +169,34 @@ function allocate(source, root) {
   return { source, root };
 }
 
-export async function runSquadWorld({ source, root, signal = new AbortController().signal }) {
+async function roundTrip(host, next, selected, start, travel) {
+  requireEvidence(start.actorLevel === level, 'The restored actor was not loaded in Cordon before travel.');
+  travel.cordon = start;
+  for (const [leg, destination] of [[1, garbage], [2, level]]) {
+    const request = 'squad-world-leg-' + leg;
+    writeFileSync(join(host.dir, request + '.txt'), selected.tag + '\n', { flag: 'wx' });
+    const arrival = await next('restored', { actorLevel: destination });
+    requireEvidence(readWorkerFile(join(host.dir, request + '-sent.txt'), 33) === selected.tag + '\n',
+      'Missing native travel request receipt for ' + destination);
+    travel[destination] = { arrival };
+    requireEvidence(sameSquad(selected, arrival), 'The tagged stock squad or roster changed in transit to ' + destination);
+    const advancing = await next('restored', { actorLevel: destination, accept: frame => {
+      requireEvidence(sameSquad(selected, frame), 'The tagged stock squad or roster changed in ' + destination);
+      if (destination !== garbage) return true;
+      return frame.level !== destination && !frame.online && frame.members.every(member => !member.online);
+    } });
+    travel[destination].advancing = advancing;
+    console.log('Verified native actor travel to ' + destination + ' in the same saved ALife world.');
+  }
+}
+
+export async function runSquadWorld({ source, root, travel = false, signal = new AbortController().signal }) {
   signal.throwIfAborted();
   ({ source, root } = allocate(source, root));
   const worker = join(root, 'worker');
   const tag = randomBytes(16).toString('hex');
   const report = { passed: false, tag, frames: {}, checkpoints: {}, graphLevels: [] };
+  if (travel) report.travel = {};
   let boot = 0;
   async function withWorker(control, examine) {
     signal.throwIfAborted();
@@ -184,8 +213,13 @@ export async function runSquadWorld({ source, root, signal = new AbortController
       throw error;
     } finally {
       try {
-        await host.stop();
-        requireEvidence(!entry(join(worker, lockName)), 'The private worker lock survived shutdown.');
+        try {
+          if (failure && travel && boot === 2)
+            writeFileSync(join(host.dir, 'squad-world-abort.txt'), tag + '\n', { flag: 'wx' });
+        } finally {
+          await host.stop();
+          requireEvidence(!entry(join(worker, lockName)), 'The private worker lock survived shutdown.');
+        }
       } catch (error) {
         if (!failure) throw error;
         report.shutdownError = error.message;
@@ -216,13 +250,14 @@ export async function runSquadWorld({ source, root, signal = new AbortController
     report.checkpoints.shutdown = await verifySave(worker, { previous: report.checkpoints.live });
 
     const selected = report.frames.selected;
-    await withWorker('restore ' + tag + ' ' + selected.id, async (_host, next) => {
+    await withWorker('restore ' + tag + ' ' + selected.id + (travel ? ' travel' : ''), async (host, next) => {
       const restored = await next('restored');
       const advancing = await next('restored');
       requireEvidence(sameSquad(selected, restored) && sameSquad(selected, advancing),
         'The restored native squad, commander or roster differs from the original.');
       report.frames.restored = restored;
       report.frames.afterRestore = advancing;
+      if (travel) await roundTrip(host, next, selected, advancing, report.travel);
     });
     report.checkpoints.afterRestore = await verifySave(worker, { previous: report.checkpoints.shutdown });
     report.passed = true;
@@ -240,10 +275,11 @@ export async function runSquadWorld({ source, root, signal = new AbortController
 
 async function main() {
   const { values } = parseArgs({ options: {
-    live: { type: 'boolean' }, source: { type: 'string' }, root: { type: 'string' }, help: { type: 'boolean' },
+    live: { type: 'boolean' }, travel: { type: 'boolean' },
+    source: { type: 'string' }, root: { type: 'string' }, help: { type: 'boolean' },
   } });
   if (values.help) {
-    console.log('Usage: node harness/squad-world.mjs --live --source DIR --root NEW_DIR');
+    console.log('Usage: node harness/squad-world.mjs --live --source DIR --root NEW_DIR [--travel]');
     return;
   }
   requireEvidence(values.live && values.source && values.root, 'Specify --live, --source and --root to run the disposable worker.');
