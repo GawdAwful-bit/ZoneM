@@ -48,6 +48,12 @@ The pinned `Level.cpp` updates attachments every frame. `script_attachment::Rend
 
 Paired test traces also collect Anomaly's raw satiety and water-deprivation values, radiation, bleeding, stamina and time when available. The test observer reads the same `actor_status.get_satienty(false)` and `actor_status_thirst.get_water_deprivation(false)` values as the stock scripts. It does not modify survival conditions. CoP and Monolith update satiety through ActorCondition and xrRazom's player bridge accounts for early-outs in UpdateCondition. No cause can be assigned to the previous downing from a later run.
 
+## Experimental packet ownership
+
+In original CoP, `Layers/xrRender/r__dsgraph_build.cpp` stores the submitted matrix by value. Pinned xrRazom and Monolith both copy each non-game-object transform into `CDSGraphManager::owned_transforms` before multiple culling checks. The graph retains that list separately from the drawing queues. The visible attachment controls above fit this allocation pattern.
+
+The experimental visual build applies `native/attachment-transforms.mjs` after the visual-only patch. A submitted non-object transform is copied once and shared only by packets from that submission. Dropping a culled submission or the final packet releases the copy. Normal game objects keep their borrowed matrices. The separate 3D icon list and its cleanup stay in place. This avoids clearing a shared list while shadow, custom FOV or secondary queues still reference it. Rechecked the pinned packet constructor, sort paths, shader bus copies, `xr_vector::clear_not_free` and `RenderAt` before patching. The focused source test covers 28 insertion paths and refuses source drift. Compilation and live behavior must be confirmed separately.
+
 ## References and limits
 
 CoP draws frame and renderer statistics in `xrEngine/Stats.cpp`. Its level loop advances Lua collection. xrRazom's `net/xrr_perf_probe.cpp` reports windowed frame time and stutters. Both xrRazom and pinned Monolith run the collector in `src/xrGame/Level.cpp`. These paths do not supply a continuous comparison across independent game processes that exit and restart. ZoneM retains the in-game frame samples, reads the Lua counter without advancing the collector, and uses Windows process counters for native private memory. See [source revisions](references.md) and [mixed run](mixed-soak.md).

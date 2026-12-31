@@ -54,6 +54,9 @@ jobs:
       - name: Apply visual attachment changes to the experimental client only
         if: matrix.mode == 'visual'
         run: node native/visual-only.mjs engine --apply
+      - name: Scope attachment transforms to active draw packets
+        if: matrix.mode == 'visual'
+        run: node native/attachment-transforms.mjs engine --apply
       - name: Compile the pinned DX11 engine
         working-directory: engine
         shell: pwsh
