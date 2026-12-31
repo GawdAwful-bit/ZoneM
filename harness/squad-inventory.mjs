@@ -16,13 +16,13 @@ const stalkerSection = /^sim_default_stalker_[0-4]$/;
 const maxFrame = 192 * 1024;
 const conditionTolerance = 1e-6;
 const issues = new Set([
-  'waiting', 'marshal-required', 'roster-unavailable', 'tag-missing', 'member-online', 'online-list', 'item-limit',
+  'waiting', 'offline-weapon-unavailable', 'marshal-required', 'roster-unavailable', 'tag-missing', 'member-online', 'online-list', 'item-limit',
   'invalid-child-id', 'alife-missing', 'alife-id', 'alife-parent', 'child-not-in-inventory', 'inventory-not-in-children', 'registry-not-in-children',
   'invalid-item', 'item-online', 'online-parent', 'nested-child', 'invalid-item-class', 'item-class-mismatch',
   'invalid-condition', 'invalid-rounds', 'probe-error',
 ]);
 const transient = new Set([
-  'waiting', 'roster-unavailable', 'member-online', 'online-list', 'alife-missing', 'alife-id', 'alife-parent', 'child-not-in-inventory',
+  'waiting', 'offline-weapon-unavailable', 'roster-unavailable', 'member-online', 'online-list', 'alife-missing', 'alife-id', 'alife-parent', 'child-not-in-inventory',
   'inventory-not-in-children', 'registry-not-in-children', 'item-online', 'online-parent',
 ]);
 
@@ -161,7 +161,7 @@ export function inventoryCoverage(frame) {
 }
 
 export function compareInventory(before, after) {
-  const changes = [], unknownRounds = [], sourceChanges = [];
+  const changes = [], unknownRounds = [], sourceChanges = [], matchingOfflineWeapons = [];
   const difference = (scope, left, right, fields) => {
     for (const field of fields) {
       if (left[field] !== right[field]) changes.push({ scope, id: left.id, field, before: left[field], after: right[field] });
@@ -194,8 +194,13 @@ export function compareInventory(before, after) {
     if ((left.kind === 'box' || right.kind === 'box') && (left.rounds === null || right.rounds === null))
       unknownRounds.push(left.id);
     else difference('item', left, right, ['rounds']);
+    if (left.kind === 'weapon' && right.kind === 'weapon' && !left.online && !right.online &&
+        left.parentId === right.parentId && left.name === right.name && left.section === right.section &&
+        left.rounds === right.rounds && left.rounds !== null) {
+      matchingOfflineWeapons.push({ id: left.id, rounds: left.rounds });
+    }
   });
-  return { match: changes.length === 0, changes, unknownRounds, sourceChanges };
+  return { match: changes.length === 0, changes, unknownRounds, sourceChanges, matchingOfflineWeapons };
 }
 
 const entry = path => lstatSync(path, { throwIfNoEntry: false });
@@ -257,7 +262,7 @@ function checkpoint(worker, { stem, previous, live = false } = {}) {
   return current;
 }
 
-export async function runSquadInventory({ source, root, signal = new AbortController().signal }) {
+export async function runSquadInventory({ source, root, requireOfflineWeapon = false, signal = new AbortController().signal }) {
   signal.throwIfAborted();
   source = realpathSync(source);
   const target = resolve(root);
@@ -271,12 +276,15 @@ export async function runSquadInventory({ source, root, signal = new AbortContro
   const worker = join(root, 'worker');
   const dir = join(worker, 'appdata', 'zonem');
   const tag = randomBytes(16).toString('hex');
-  const report = { outcome: 'failed', tag, frames: {}, coverage: {}, comparisons: {}, checkpoints: {}, probeIssues: {} };
+  const report = {
+    outcome: 'failed', tag, requireOfflineWeapon, frames: {}, coverage: {}, comparisons: {}, checkpoints: {}, probeIssues: {},
+  };
 
   async function withWorker(mode, selected, work) {
     signal.throwIfAborted();
     rmSync(join(dir, output), { force: true });
-    const command = selected ? 'restore ' + tag + ' ' + selected : 'select ' + tag;
+    const select = requireOfflineWeapon ? 'select-offline-weapon ' : 'select ';
+    const command = selected ? 'restore ' + tag + ' ' + selected : select + tag;
     writeFileSync(join(dir, control), command + '\n');
     const host = await startWorker(worker, { level, persist: true });
     let failure;
@@ -327,9 +335,16 @@ export async function runSquadInventory({ source, root, signal = new AbortContro
       report.comparisons.settled = compareInventory(after, await next('afterRestartSettled'));
     });
     report.checkpoints.afterRestart = checkpoint(worker, { previous: report.checkpoints.shutdown.stem });
+    const { live, restart, settled } = report.comparisons;
+    const restarted = new Set(restart.matchingOfflineWeapons.map(weapon => weapon.id));
+    const settledIds = new Set(settled.matchingOfflineWeapons.map(weapon => weapon.id));
+    report.offlineWeaponsAcrossRestart = live.matchingOfflineWeapons
+      .filter(weapon => restarted.has(weapon.id) && settledIds.has(weapon.id));
 
     requireEvidence(Object.values(report.comparisons).every(comparison => comparison.match),
       'The stock inventory or roster changed during the run. See report comparisons');
+    requireEvidence(!requireOfflineWeapon || report.offlineWeaponsAcrossRestart.length > 0,
+      'No weapon had matching offline round counts in the checkpoint and restart observations');
     report.outcome = Object.values(report.comparisons).some(comparison => comparison.unknownRounds.length) ? 'partial' : 'passed';
     return report;
   } catch (error) {
@@ -345,9 +360,10 @@ export async function runSquadInventory({ source, root, signal = new AbortContro
 async function main() {
   const { values } = parseArgs({ options: {
     live: { type: 'boolean' }, source: { type: 'string' }, root: { type: 'string' }, help: { type: 'boolean' },
+    'require-offline-weapon': { type: 'boolean' },
   } });
   if (values.help) {
-    console.log('Usage: node harness/squad-inventory.mjs --live --source DIR --root NEW_DIR');
+    console.log('Usage: node harness/squad-inventory.mjs --live --source DIR --root NEW_DIR [--require-offline-weapon]');
     return;
   }
   requireEvidence(values.live && values.source && values.root, 'Specify --live, --source and --root to run the disposable worker');
@@ -356,7 +372,9 @@ async function main() {
   process.on('SIGINT', cancel);
   process.on('SIGTERM', cancel);
   try {
-    const { outcome } = await runSquadInventory({ ...values, signal: abort.signal });
+    const { outcome } = await runSquadInventory({
+      source: values.source, root: values.root, requireOfflineWeapon: values['require-offline-weapon'], signal: abort.signal,
+    });
     console.log(outcome === 'passed' ? 'Verified stock squad inventory across checkpoint and restart.' :
       'Verified item identities and measured fields. Offline ammo-box round coverage is partial.');
     if (outcome === 'partial') process.exitCode = 2;

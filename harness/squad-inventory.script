@@ -37,6 +37,8 @@ local function read_request()
     if not value then return end
     local tag = value:match('^select ([a-f0-9]+)\n$')
     if tag and #tag == 32 then return { mode = 'selected', tag = tag } end
+    tag = value:match('^select%-offline%-weapon ([a-f0-9]+)\n$')
+    if tag and #tag == 32 then return { mode = 'selected', tag = tag, offline_weapon = true } end
     local id
     tag, id = value:match('^restore ([a-f0-9]+) ([1-9]%d*)\n$')
     id = tonumber(id)
@@ -75,18 +77,6 @@ local function roster(sim, squad)
     if #members ~= count or not seen[leader] then return end
     table.sort(members, function(a, b) return a.id < b.id end)
     return { id = squad.id, name = name, section = section, map = map, leader = leader, members = members }
-end
-
-local function candidate(sim)
-    local best
-    for id in pairs(sim_board.get_sim_board().squads) do
-        local group = roster(sim, sim:object(id))
-        if group and group.map == level_name and not se_load_var(id, group.name, tag_key) and
-            (not best or #group.members > #best.members or (#group.members == #best.members and id < best.id)) then
-            best = group
-        end
-    end
-    return best
 end
 
 local function condition(value)
@@ -151,6 +141,8 @@ local function item_row(sim, item, owner, live)
         if live then rounds = live:ammo_get_count() end
     elseif weapon then
         kind = 'weapon'
+        -- The pinned CSE_ALifeItemWeapon binding returns the persisted u16
+        -- a_elapsed field. Prefer the live count only for a verified online item.
         server_rounds = item:get_ammo_elapsed()
         if not integer(server_rounds, 0, 65535) then return nil, 'invalid-rounds' end
         rounds = server_rounds
@@ -164,6 +156,40 @@ local function item_row(sim, item, owner, live)
     end
     return table.concat({ 'i', id, owner.id, name, section, item.online and 1 or 0, kind,
         string.format('%.9g', observed_condition), string.format('%.9g', item.condition), rounds, server_rounds }, ' ')
+end
+
+local function has_offline_weapon(sim, group)
+    for _, owner in ipairs(group.members) do
+        if owner.online == false and not level.object_by_id(owner.id) then
+            local count = 0
+            for id in sim:get_children(owner) do
+                count = count + 1
+                if count > 128 then break end
+                local item = integer(id, 1, 65534) and sim:object(id)
+                if item and item.id == id and item.parent_id == owner.id and item.online == false and
+                    IsWeapon(item) == true and not level.object_by_id(id) and item_row(sim, item, owner, nil) then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function candidate(sim, offline_weapon)
+    local best
+    for id in pairs(sim_board.get_sim_board().squads) do
+        local group = roster(sim, sim:object(id))
+        -- A Cordon object can be offline only briefly during loading. Pick a
+        -- foreign level so the private Cordon actor cannot activate the squad.
+        local on_map = group and group.map == level_name
+        if group and ((offline_weapon and not on_map) or (not offline_weapon and on_map)) and not se_load_var(id, group.name, tag_key) and
+            (not best or #group.members > #best.members or (#group.members == #best.members and id < best.id)) and
+            (not offline_weapon or has_offline_weapon(sim, group)) then
+            best = group
+        end
+    end
+    return best
 end
 
 local function capture(sim, group)
@@ -271,8 +297,11 @@ local function observe()
         group = roster(sim, sim:object(id))
         if not group then publish('issue', { 'd roster-unavailable 0 0' }); return end
     else
-        group = candidate(sim)
-        if not group then publish('issue', { 'd waiting 0 0' }); return end
+        group = candidate(sim, request.offline_weapon)
+        if not group then
+            publish('issue', { request.offline_weapon and 'd offline-weapon-unavailable 0 0' or 'd waiting 0 0' })
+            return
+        end
         se_save_var(group.id, group.name, tag_key, { tag = request.tag, name = group.name, section = group.section })
         selected = group.id
     end

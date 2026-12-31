@@ -68,6 +68,23 @@ test('comparison detects item movement and differing measured values and reports
   assert.equal(compareInventory(before, before).match, true);
 });
 
+test('checkpoint evidence identifies only matching offline weapon rounds, including zero', () => {
+  const text = frameText.replace('0 1\ni 62', '0 2\ni 62')
+    .replace('END\n', 'i 63 51 rifle_63 wpn_svt40 0 weapon 1 1 0 0\nEND\n');
+  const before = parseInventoryFrame(text, tag);
+  assert.deepEqual(compareInventory(before, before).matchingOfflineWeapons, [{ id: 63, rounds: 0 }]);
+  assert.equal(parseInventoryFrame(text.replace('weapon 1 1 0 0', 'weapon 1 1 0 1'), tag), undefined);
+
+  const changed = parseInventoryFrame(text.replace('weapon 1 1 0 0', 'weapon 1 1 3 3'), tag);
+  const comparison = compareInventory(before, changed);
+  assert.deepEqual(comparison.matchingOfflineWeapons, []);
+  assert.deepEqual(comparison.changes, [{ scope: 'item', id: 63, field: 'rounds', before: 0, after: 3 }]);
+
+  const online = parseInventoryFrame(text.replace('stalker_51 sim_default_stalker_0 0', 'stalker_51 sim_default_stalker_0 1')
+    .replace('0 box 1 1 - -', '1 box 1 1 0 -').replace('0 weapon 1 1 0 0', '1 weapon 1 1 0 0'), tag);
+  assert.deepEqual(compareInventory(before, online).matchingOfflineWeapons, []);
+});
+
 test('Lua export observes native ownership and rejects ambiguous, unsupported, and replacement entities', async () => {
   const lua = await Lua.create();
   try {
@@ -142,7 +159,10 @@ test('Lua export observes native ownership and rejects ambiguous, unsupported, a
       clsid = { online_offline_group_s = 123, obj_bolt = 225 }
       db = { actor = {} }
       level = { name = function() return 'l01_escape' end, object_by_id = function(id) return online[id] end }
-      local classes = { ammo_vog25 = 'S_VOG25', wpn_pm = 'WP_PM', ammo_12x70_buck = 'AMMO_S', bread = 'II_FOOD', bolt = 'II_BOLT' }
+      local classes = {
+        ammo_vog25 = 'S_VOG25', wpn_pm = 'WP_PM', wpn_svt40 = 'WP_SVD',
+        ammo_12x70_buck = 'AMMO_S', bread = 'II_FOOD', bolt = 'II_BOLT',
+      }
       ini_sys = { section_exist = function(_, section) return classes[section] ~= nil end,
         r_string_ex = function(_, section, key) assert(key == 'class'); return classes[section] end }
       function getFS() return { update_path = function(_, _, leaf) return leaf end } end
@@ -162,11 +182,12 @@ test('Lua export observes native ownership and rejects ambiguous, unsupported, a
         return { valid_vertex_id = function(_, id) return id == 15 end,
           vertex = function() return { level_id = function() return 1 end } end }
       end
+      local squad_map = 'l01_escape'
       local sim = {
         object = function(_, id) return server[id] end,
         get_children = function(_, object) return iter(children[object.id]) end,
         iterate_objects = function(_, visit) for _, obj in pairs(server) do if visit(obj) then return end end end,
-        has_info = function() return false end, level_name = function() return 'l01_escape' end,
+        has_info = function() return false end, level_name = function() return squad_map end,
       }
       function alife() return sim end
       io.open = function(path, mode)
@@ -191,8 +212,23 @@ test('Lua export observes native ownership and rejects ambiguous, unsupported, a
       load_probe()
       assert(update() == nil and writes == 0)
       files['zonem/worker-level.txt'] = 'l01_escape\n'
+      files['zonem/squad-inventory-control.txt'] = 'select-offline-weapon ' .. tag .. '\n'
+      load_probe()
+      missing_offline_weapon = update()
+      assert(writes == 0)
+      local offline_rounds = 10
+      native(74, 'rifle_74', 'wpn_svt40', {
+        parent_id = 51, online = false, condition = 0.9, kind = 'weapon',
+        get_ammo_elapsed = function() return offline_rounds end,
+      })
+      children[51][3] = 74
+      assert(update():find('offline-weapon-unavailable', 1, true) and writes == 0)
+      squad_map = 'l02_garbage'
       initial = update()
       assert(writes == 1)
+      offline_rounds = 65536
+      invalid_offline_rounds = update()
+      offline_rounds = 10
       bolt_class = 226
       unknown_runtime = update()
       bolt_class, bolt_parent = 225, 51
@@ -209,9 +245,9 @@ test('Lua export observes native ownership and rejects ambiguous, unsupported, a
       shell.parent_id = 50
       bad_parent = update()
       shell.parent_id = 51
-      children[51] = { 63 }
+      children[51] = { 63, 74 }
       missing_child = update()
-      children[51] = { 63, 61 }
+      children[51] = { 63, 61, 74 }
       grenade.online = false
       mismatched_online = update()
       grenade.online = true
@@ -228,6 +264,12 @@ test('Lua export observes native ownership and rejects ambiguous, unsupported, a
       tags[12] = nil
       untagged = update()
       assert(writes == 1)
+      server[74], children[74], children[51][3] = nil, nil, nil
+      files['zonem/squad-inventory-control.txt'] = 'select ' .. tag .. '\n'
+      load_probe()
+      squad_map = 'l01_escape'
+      ordinary_selection = update()
+      assert(writes == 2)
     `);
     const before = parseInventoryFrame(lua.ctx.initial, tag);
     const restored = parseInventoryFrame(lua.ctx.restored, tag);
@@ -235,13 +277,18 @@ test('Lua export observes native ownership and rejects ambiguous, unsupported, a
     assert.equal(restored.status, 'restored');
     assert.equal(before.squad.leaderId, 51);
     assert.deepEqual(before.members.map(member => member.items.map(item => [item.id, item.rounds])),
-      [[[60, 7], [62, 0]], [[61, null], [63, null]]]);
+      [[[60, 7], [62, 0]], [[61, null], [63, null], [74, 10]]]);
+    assert.equal(before.members[1].items[2].serverRounds, 10);
+    assert.deepEqual(compareInventory(before, restored).matchingOfflineWeapons, [{ id: 74, rounds: 10 }]);
+    assert.equal(parseInventoryFrame(lua.ctx.ordinary_selection, tag).status, 'selected');
     assert.equal(before.runtimeBolts[0].id, 73);
     assert.equal(before.runtimeBolts[0].inInventory, true);
     assert.equal(restored.runtimeBolts.length, 0);
     assert.equal(parseInventoryFrame(lua.ctx.bolt_only_child, tag).runtimeBolts[0].inInventory, false);
     assert.equal(compareInventory(before, restored).match, true);
     for (const [field, code, owner, item] of [
+      ['missing_offline_weapon', 'offline-weapon-unavailable', null, null],
+      ['invalid_offline_rounds', 'invalid-rounds', 51, 74],
       ['bad_parent', 'alife-parent', 51, 61], ['missing_child', 'registry-not-in-children', 51, 61],
       ['mismatched_online', 'item-online', 50, 62], ['nested', 'nested-child', 51, 63],
       ['invalid_value', 'invalid-item', 51, 63], ['untagged', 'tag-missing', null, null],

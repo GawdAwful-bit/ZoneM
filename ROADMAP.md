@@ -98,7 +98,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Trace native [offline squad movement](docs/alife-audit.md) and [visual replication](docs/proxy-audit.md) through Monolith. Native ALife tracks offscreen groups in one world. Each map process currently has its own registry.
 - [x] Track an existing [three-member stalker squad](docs/squad-world.md#live-result) through a live save and cold worker restart. Confirm the same members, commander and persistent tag.
 - [x] Follow an existing [offscreen squad](docs/squad-world.md#native-actor-travel) while one real actor changes maps and returns in a single saved ALife world. Verify its tag, roster and offline state.
-- [x] Verify [squad inventory](docs/squad-inventory.md#live-result) through a native checkpoint and restart for two stock stalkers with loaded weapons.
+- [x] Verify [squad inventory](docs/squad-inventory.md#live-result) through a native checkpoint and restart for two stock stalkers with loaded weapons. Repeat with an offline three-stalker squad in Rostok and verify each magazine count.
 - [x] [Relocate a tagged stock squad](docs/squad-world.md#activating-a-relocated-squad) in one native world. Verify offline in Garbage, live when the actor follows and offline again when the actor returns to Cordon.
 - [x] Compare [independent Cordon populations](docs/world-diff.md#independent-cordon-captures) by verified story identity and report ambiguous claims without pairing ordinary NPCs by local ID.
 - [ ] Unify the underlying ALife worlds before relying on cross-map NPC identity, squad migration, story state or durable corpses. Extend portal coverage and geometry checks to the remaining maps.
