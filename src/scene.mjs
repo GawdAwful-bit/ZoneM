@@ -18,7 +18,7 @@ export function createScene(cordonGeometry, simulation) {
         !finite(inventory.reserve, 100000) || !Number.isFinite(inventory.hp) ||
         inventory.hp < 0 || inventory.hp > 1 || !Array.isArray(actions) || actions.length > 6 ||
         !actions.every((a) => a && finite(a.seq, 10000000) && validId(a.id) &&
-          ['drop', 'take', 'shot', 'loot', 'down', 'revive'].includes(a.type) && finite(a.count, 4096))) return;
+          ['drop', 'take', 'shot', 'loot', 'claim', 'down', 'revive'].includes(a.type) && (a.type!=='claim' || validId(a.token)) && finite(a.count, 4096))) return;
     if (m.rows !== undefined && (!Array.isArray(m.rows) || m.rows.length)) return;
     const id = pose.id;
     const player = sessions.get(id) ?? { ack: 0, spent: 0, shots: 0 };
@@ -31,6 +31,7 @@ export function createScene(cordonGeometry, simulation) {
     player.pose = pose;
     player.at = now;
     player.hp = inventory.hp;
+    player.aim=inventory.aim===true;
     player.weapon = ['wpn_pm','wpn_ak74','wpn_bm16'].includes(inventory.weapon) ? inventory.weapon : undefined;
     const grants = [], pm=[];
     player.confirm ??= createShotPolicy();
@@ -55,8 +56,8 @@ export function createScene(cordonGeometry, simulation) {
         if (!action.id.startsWith('wpn_') || inventory.weapon !== action.id) continue;
         if (action.id === 'wpn_pm') pm.push(action);
         else simulation?.shoot(pose, action, now, geometry);
-      } else if (action.type === 'loot') {
-        simulation?.loot(pose, action, now, geometry,recordLoot);
+      } else if (action.type === 'loot' || action.type==='claim') {
+        simulation?.loot(pose, action, now, geometry,recordLoot,inventory);
       } else if (action.type === 'drop') {
         if (count < 1 || count > 16 || count > player.spent || drops.size >= 128) continue;
         const pos = action.position;
@@ -81,7 +82,7 @@ export function createScene(cordonGeometry, simulation) {
     const peers = [];
     for (const [peer, remote] of sessions) {
       if (id !== peer && remote.pose?.level === pose.level && now - remote.at <= 3000 && distance(pose, remote.pose) <= 100)
-        peers.push({ id: peer, hp: remote.down ? 0 : remote.hp, shots: remote.shots, weapon: remote.down ? undefined : remote.weapon });
+        peers.push({ id: peer, hp: remote.down ? 0 : remote.hp, shots: remote.shots, ...(remote.aim && {aim:true}), weapon: remote.down ? undefined : remote.weapon });
       if (peers.length >= 47) break;
     }
     const nearby = [], own = [];
@@ -91,7 +92,8 @@ export function createScene(cordonGeometry, simulation) {
       (owner === id ? own : nearby).push({ ...item, source: owner === id ? source : '-' });
     }
     const strikes=simulation?.defend?.(pose,now,player.down,m.strikeAck);
-    return { type: 'scene', ...(strikes?.length && {strikes}), ack: player.ack, rows: simulation?.view(pose, now) ?? [], rewards: simulation?.collect(id, pose.level) ?? [], peers, drops: own.concat(nearby).slice(0, 16), grants,
+    const body=simulation?.inspectState?.(pose,now,player.down,geometry,inventory);
+    return { type: 'scene', ...(body && {body}), ...(strikes?.length && {strikes}), ack: player.ack, rows: simulation?.view(pose, now) ?? [], rewards: simulation?.collect(id, pose.level) ?? [], peers, drops: own.concat(nearby).slice(0, 16), grants,
       down: !!player.down, revives: player.revives ?? 0,
       recover: player.down ? Math.max(0, Math.ceil((player.recoverAt - now) / 1000)) : 0 };
   }

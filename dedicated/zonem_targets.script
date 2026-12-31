@@ -1,6 +1,7 @@
 -- Host-only player targets for the pinned Anomaly DX11 / Monolith build.
 local target_section = "sim_default_stalker_0"
 local target_limit, target_radius = 8, 2000
+local retry_ms, settle_ms = 250, 100
 local target_running
 local function target_no_enemy() return false end
 
@@ -23,43 +24,155 @@ function start(host_active)
     local sim = alife()
     if not actor or not actor:alive() or not sim then return nil, "world_unavailable" end
     local actor_id, world = actor:id(), level.name()
-    local by_player, by_engine, loose = {}, {}, {}
+    local by_player, by_engine, items = {}, {}, {}
     local hits, hit_seq, overflow = {}, 0, 0
-    local closed = false
+    local closing, closed, quiet, spawn_uncertain = false, false, false, false
 
-    local function server_for(record)
+    local function matching_server(record)
         if not record.engine then return end
         local server = sim:object(record.engine)
-        if server and server:section_name() == target_section and server:name() == record.name then return server end
+        if server and server:section_name() == record.section and server:name() == record.name then return server end
+    end
+
+    local function server_for(record)
+        if not record.unregistered then return matching_server(record) end
+    end
+
+    local function matches_client(npc, record)
+        return npc:name() == record.name and npc:section() == record.section
+    end
+
+    local function client_present(record)
+        local function present(npc)
+            if not npc then return false end
+            local ok, same = pcall(matches_client, npc, record)
+            -- A stale binder that cannot be inspected is not safe to save through.
+            return not ok or same
+        end
+        local storage = db.storage and db.storage[record.engine]
+        return present(level.object_by_id(record.engine)) or present(storage and storage.object)
     end
 
     local function record_for(npc)
         local record = npc and by_engine[npc:id()]
-        if record and server_for(record) then return record end
+        if record and matches_client(npc, record) then return record end
     end
 
-    local function strip(server)
+    local function due(last, now)
+        return not last or now < last or now - last >= retry_ms
+    end
+
+    local function settled(record, now)
+        if client_present(record) then record.empty_since = nil; return false end
+        if not record.empty_since or now < record.empty_since then record.empty_since = now end
+        return now - record.empty_since >= settle_ms
+    end
+
+    local function remember_item(id, name, section, owner)
+        local item = items[id]
+        if not item or item.name ~= name or item.section ~= section then
+            item = { engine = id, name = name, section = section, owner = owner }
+            items[id] = item
+        end
+        return item
+    end
+
+    local function remember_tree(server, owner, seen)
+        if seen[server.id] then return end
+        seen[server.id] = true
+        local item = remember_item(server.id, server:name(), server:section_name(), owner)
+        -- Native release can also remove descendants. Keep their live game
+        -- objects in the save gate even if the parent release does all the work.
+        for id in sim:get_children(server) do
+            local child = sim:object(id)
+            if child and child.parent_id == server.id then remember_tree(child, item, seen) end
+        end
+        return item
+    end
+
+    local function still_owned(item, server)
+        if server.parent_id == 65535 then return true end
+        local owner = server_for(item.owner)
+        if not owner or server.parent_id ~= owner.id then return false end
+        if item.owner.owner and item.owner.releasing then return false end
+        return not item.owner.owner or still_owned(item.owner, owner)
+    end
+
+    local function release_item(item, now)
+        local server = matching_server(item)
+        if not server then
+            if settled(item, now) then items[item.engine] = nil end
+            return
+        end
+        item.empty_since = nil
+        if item.releasing or item.unregistered or not due(item.last_attempt, now) then return end
+        -- Do not touch an item now held by a different native entity. Keep it
+        -- tracked so a save cannot accidentally preserve that proxy's equipment.
+        if not still_owned(item, server) then return end
+        item.last_attempt = now
+        local ok, accepted = pcall(alife_release, server)
+        item.releasing = ok and accepted == true
+    end
+
+    local function strip(server, record, now)
         local children = {}
         for id in sim:get_children(server) do children[#children + 1] = id end
+        local attached, seen = false, {}
         for _, id in ipairs(children) do
             local child = sim:object(id)
-            if child and child.parent_id == server.id then alife_release(child) end
+            if child and child.parent_id == server.id then
+                attached = true
+                local item = remember_tree(child, record, seen)
+                if item then release_item(item, now) end
+            end
         end
+        return attached
     end
 
-    local function release(record)
+    local function release(record, now)
         record.ready, record.retiring = false, true
-        local server = server_for(record)
-        if server and not record.releasing then
-            strip(server)
-            -- Stock alife_release returns false for an unsquadded stalker.
-            alife_record(server, false)
-            sim:release(server, true)
-            record.releasing = true
+        if not record.engine then return end
+        local server = matching_server(record)
+        if not server then
+            if record.registration_uncertain or not settled(record, now) then return end
+            if record.releasing and not record.accounted then
+                record.accounted = true
+                alife_record(nil, false)
+            end
+            if by_engine[record.engine] == record then by_engine[record.engine] = nil end
+            return
         end
-        if record.engine and not server_for(record) and by_engine[record.engine] == record then
-            by_engine[record.engine] = nil
+        record.empty_since = nil
+        record.registration_uncertain = false
+        if record.unregistered or record.releasing then return end
+        local attached = strip(server, record, now)
+        if not record.offline_requested or server.online == true then
+            if not due(record.last_offline, now) then return end
+            record.last_offline = now
+            record.offline_requested = false
+            sim:set_switch_online(record.engine, false)
+            sim:set_switch_offline(record.engine, true)
+            if server.online == true then server:switch_offline() end
+            record.offline_requested = true
+            -- The native switch can enqueue game-object and binder destruction.
+            return
         end
+        if server.online ~= false or client_present(record) or attached or not due(record.last_release, now) then return end
+        record.last_release = now
+        -- Stock alife_release refuses an unsquadded stalker. Wait for the same
+        -- offline/binder condition as stock safe_release_manager, then release.
+        if sim:release(server, true) ~= false then record.releasing = true end
+    end
+
+    local function progress(now)
+        local ok = true
+        for _, record in pairs(by_engine) do
+            if record.retiring and not pcall(release, record, now) then ok = false end
+        end
+        for _, item in pairs(items) do
+            if not pcall(release_item, item, now) then ok = false end
+        end
+        return ok
     end
 
     local function configure(npc, record)
@@ -82,7 +195,7 @@ function start(host_active)
             local server = server_for(record)
             if server then
                 server:brain():can_choose_alife_tasks(false)
-                strip(server)
+                strip(server, record, time_global())
             end
         end)
         record.configured = ok
@@ -103,23 +216,23 @@ function start(host_active)
     end
 
     local function on_item_drop(npc, item)
-        if not item or not record_for(npc) then return end
-        local server = sim:object(item:id())
+        local record = item and record_for(npc)
+        if not record then return end
+        local id = item:id()
+        local server = sim:object(id)
         if server then
-            loose[server.id] = { name = server:name(), section = server:section_name(), expires = time_global() + 700 }
+            remember_tree(server, record, {})
+        else
+            -- Drop callbacks can precede the server's inventory update.
+            remember_item(id, item:name(), item:section(), record)
         end
     end
 
-    local function clean_loose()
-        for id, item in pairs(loose) do
-            local server = sim:object(id)
-            if not server or server:name() ~= item.name or server:section_name() ~= item.section then
-                loose[id] = nil
-            elseif server.parent_id == 65535 then
-                alife_release(server)
-                loose[id] = nil
-            elseif time_global() >= item.expires then
-                loose[id] = nil
+    local function on_unregister(server)
+        for _, map in ipairs({ by_engine, items }) do
+            local record = map[server.id]
+            if record and server:name() == record.name and server:section_name() == record.section then
+                record.unregistered = true
             end
         end
     end
@@ -162,32 +275,58 @@ function start(host_active)
 
     local function spawn(record, pos, lvid, gvid, now)
         -- Track the unregistered native entity before the binder can report its online spawn.
-        local server = alife_create(target_section, pos, lvid, gvid, 65535, false)
+        local created, server = pcall(alife_create, target_section, pos, lvid, gvid, 65535, false)
+        if not created then spawn_uncertain = true; record.failed = "spawn_failed"; return end
         if not server then record.failed = "spawn_failed"; return end
-        record.engine, record.name, record.deadline = server.id, server:name(), now + 3500
+        local identified, id, name = pcall(function() return server.id, server:name() end)
+        if not identified or type(id) ~= "number" or id < 1 or id >= 65535 or type(name) ~= "string" then
+            spawn_uncertain = true
+            record.failed = "spawn_failed"
+            return
+        end
+        record.engine, record.name, record.section, record.deadline = id, name, target_section, now + 3500
         by_engine[record.engine] = record
-        sim:register(server)
-        sim:set_switch_offline(record.engine, false)
-        sim:set_switch_online(record.engine, true)
+        record.registration_uncertain = true
+        local ok = pcall(function()
+            sim:register(server)
+            record.registration_uncertain = false
+            sim:set_switch_offline(record.engine, false)
+            sim:set_switch_online(record.engine, true)
+        end)
+        if not ok then record.failed = "spawn_failed" end
     end
 
-    local function clear()
-        if closed then return end
-        closed = true
-        for _, record in pairs(by_player) do release(record) end
-        for _, record in pairs(by_engine) do release(record) end
-        clean_loose()
+    local function clear(now)
+        if closed then return true end
+        if not closing then
+            closing = true
+            for _, record in pairs(by_engine) do record.ready, record.retiring = false, true end
+            by_player, hits, overflow = {}, {}, 0
+        end
+        if next(by_engine) or next(items) then
+            if not alife() or not db or db.actor ~= actor or level.name() ~= world then
+                return false, "world_unavailable"
+            end
+            if not progress(now or time_global()) then return false, "cleanup_retry" end
+        end
+        if next(by_engine) or next(items) then return false, "cleanup_pending" end
+        if spawn_uncertain then return false, "spawn_unconfirmed" end
+        if not quiet then
+            quiet = true
+            return false, "cleanup_pending"
+        end
         UnregisterScriptCallback("npc_on_net_spawn", on_spawn)
         UnregisterScriptCallback("npc_on_net_destroy", on_destroy)
         UnregisterScriptCallback("npc_on_item_drop", on_item_drop)
         UnregisterScriptCallback("npc_on_before_hit", on_before_hit)
+        UnregisterScriptCallback("server_entity_on_unregister", on_unregister)
         if CAI_Stalker__BeforeHitCallback == before_hit then CAI_Stalker__BeforeHitCallback = stock_before_hit end
-        by_player, by_engine, hits = {}, {}, {}
-        target_running = false
+        closed, target_running = true, false
+        return true
     end
 
     local function update(rows, now)
-        if closed then return {}, 0 end
+        if closing then clear(now); return {}, 0 end
         if host_active() ~= true or db.actor ~= actor or not actor:alive() or level.name() ~= world then
             clear()
             return {}, 0
@@ -215,11 +354,18 @@ function start(host_active)
                 if #selected == target_limit then break end
             end
         end
-        clean_loose()
         for id, record in pairs(by_player) do
-            if not desired[id] then release(record); by_player[id] = nil end
+            if not desired[id] then
+                record.ready, record.retiring = false, true
+                by_player[id] = nil
+            end
         end
-        for _, record in pairs(by_engine) do if record.retiring then release(record) end end
+        progress(now)
+        local occupied, retiring = 0, false
+        for _, record in pairs(by_engine) do
+            occupied = occupied + 1
+            retiring = retiring or record.retiring
+        end
         for _, row in ipairs(selected) do
             local pos = vector():set(row.x, row.y, row.z)
             local vertex = level.vertex_id(pos)
@@ -227,8 +373,11 @@ function start(host_active)
             if not record then record = { player = row.id }; by_player[row.id] = record end
             record.ready = false
             if type(vertex) == "number" and vertex >= 0 and vertex < 4294967295 and not record.failed then
-                if not record.engine then
+                -- Let retiring identities drain before asking ALife for IDs
+                -- that it could already have reclaimed from those records.
+                if not record.engine and not retiring and occupied < target_limit then
                     spawn(record, pos, vertex, actor:game_vertex_id(), now)
+                    if record.engine then occupied = occupied + 1 end
                 end
                 local npc = server_for(record) and level.object_by_id(record.engine)
                 if npc and npc:alive() then
@@ -245,7 +394,7 @@ function start(host_active)
             elseif record.engine and not record.failed then
                 record.failed = "invalid_vertex"
             end
-            if record.failed and record.engine then release(record) end
+            if record.failed and record.engine then record.ready, record.retiring = false, true end
         end
         local batch, skipped = hits, overflow
         hits, overflow = {}, 0
@@ -271,7 +420,9 @@ function start(host_active)
     RegisterScriptCallback("npc_on_net_destroy", on_destroy)
     RegisterScriptCallback("npc_on_item_drop", on_item_drop)
     RegisterScriptCallback("npc_on_before_hit", on_before_hit)
+    RegisterScriptCallback("server_entity_on_unregister", on_unregister)
     CAI_Stalker__BeforeHitCallback = before_hit
     target_running = true
-    return { owns = function(id) return by_engine[id] ~= nil end, update = update, object = object_for, status = status, clear = clear }
+    return { owns = function(id) return by_engine[id] ~= nil end, update = update, object = object_for,
+        status = status, clear = clear, safe_to_save = function() return closed and not target_running end }
 end

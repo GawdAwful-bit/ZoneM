@@ -297,7 +297,6 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     ? await (await import('../src/geometry.mjs')).loadGeometry(config.geometryDir)
     : undefined;
   if(config.nativeCheckpoints && !config.persistCharacters) throw Error("Player checkpoints require persistent characters");
-  if(config.npcCombat && config.persistSimulation) throw Error('Experimental NPC combat requires disposable native worlds');
   if (config.garbageGame && (!config.simulationGame || config.garbageGame === config.simulationGame))
     throw Error('Garbage requires a separate worker directory alongside simulationGame');
   let managed,

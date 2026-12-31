@@ -152,7 +152,7 @@ public partial class MainWindow : Window
     void DetectGame()
     {
         installed = new[] { "bin/AnomalyDX11.exe", "fsgame.ltx", "db/mods/00_modded_exes_gamedata.db0",
-            "gamedata/scripts/zonem.script", "gamedata/scripts/zonem_render.script" }
+            "gamedata/scripts/zonem.script", "gamedata/scripts/zonem_render.script", "gamedata/scripts/zonem_loot.script" }
             .All(file => File.Exists(Path.Combine(Root, "Game", file)));
 
         var versionPath = Path.Combine(Root, "payload", "version.txt");

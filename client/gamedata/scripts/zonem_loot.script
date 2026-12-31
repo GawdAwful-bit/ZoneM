@@ -1,0 +1,354 @@
+-- Stock Anomaly widgets for a server-owned corpse snapshot.
+local ui_name, ui_path = "ZoneMCorpseLoot", "zonem_loot"
+local max_rows = 64
+local max_revision = 9007199254740991
+local running
+local request = 0
+
+local function key(value, limit)
+    return type(value) == "string" and #value <= limit and value:match("^[A-Za-z0-9_-]+$") ~= nil
+end
+
+local function integer(value, limit)
+    return type(value) == "number" and value >= 0 and value <= limit and value % 1 == 0
+end
+
+local function known_section(section)
+    return type(section) == "string" and #section <= 120 and section:match("^[A-Za-z0-9_.-]+$")
+        and ini_sys:section_exist(section)
+end
+
+local function body_kind(kind)
+    return kind == "stalker" or kind == "mutant"
+end
+
+local function valid_body(body)
+    return type(body) == "table" and key(body.id, 64) and integer(body.revision, max_revision)
+        and body_kind(body.kind) and known_section(body.section)
+end
+
+function check_tool(body)
+    if type(body) ~= "table" or not body_kind(body.kind) or not known_section(body.section) then
+        return nil, "invalid_body"
+    end
+    local actor = db and db.actor
+    if not actor or not actor:alive() then return nil, "actor_unavailable" end
+    if body.kind == "stalker" then return {} end
+    if not item_knife.is_equipped() then return nil, "knife_needed" end
+    local condition = item_knife.get_condition()
+    if type(condition) ~= "number" or not (condition >= 0.15 and condition <= 1) then
+        return nil, "knife_condition"
+    end
+    if not item_knife.can_loot(body.section) then return nil, "knife_tier" end
+    local knife = actor:active_item()
+    if not knife then return nil, "knife_needed" end
+
+    local equipped_only = ui_options.get("gameplay/general/need_equipped_hkit")
+    local kit = equipped_only and actor:item_in_slot(13) or (not equipped_only and actor:object("kit_hunt"))
+    return { knifeSection=knife:section(), knifeCondition=condition,
+        huntKit=not not (kit and kit:section() == "kit_hunt") }
+end
+
+local tool_notes = {
+    knife_needed="st_body_knife_needed",
+    knife_condition="st_body_knife_bad",
+    knife_tier="st_body_knife_weak",
+}
+
+local function parse_rows(rows)
+    if type(rows) ~= "table" or #rows > max_rows then return end
+    local count = #rows
+    for index in pairs(rows) do
+        if not integer(index, count) or index == 0 then return end
+    end
+    local clean, seen = {}, {}
+    for i=1,count do
+        local row = rows[i]
+        if type(row) ~= "table" or not key(row.token, 96) or seen[row.token]
+            or not known_section(row.section) or not ini_sys:line_exist(row.section, "inv_weight")
+            or not integer(row.count, 4096) or row.count == 0 then return end
+        if row.ammo ~= nil and not integer(row.ammo, 2147483647) then return end
+        if row.condition ~= nil and (type(row.condition) ~= "number"
+            or not (row.condition >= 0 and row.condition <= 1)) then return end
+        seen[row.token] = true
+        clean[i] = { token=row.token, section=row.section, count=row.count,
+            ammo=row.ammo, condition=row.condition }
+    end
+    return clean
+end
+
+local function same_rows(a, b)
+    if not a or #a ~= #b then return false end
+    for i, old in ipairs(a) do
+        local new = b[i]
+        if old.token ~= new.token or old.section ~= new.section or old.count ~= new.count
+            or old.ammo ~= new.ammo or old.condition ~= new.condition then return false end
+    end
+    return true
+end
+
+class "ZoneMCorpseLootWindow" (CUIScriptWnd)
+
+function ZoneMCorpseLootWindow:__init(controller)
+    super()
+    self.controller = controller
+    self.slots = {}
+    self:SetWndRect(Frect():set(0, 0, 1024, 768))
+    self:SetAutoDelete(true)
+
+    self.xml = CScriptXmlInit()
+    self.xml:ParseFile("ui_mutant_loot.xml")
+    local xml, root = self.xml, "mutant_loot:"
+    local panel = xml:InitStatic(root .. "background", self)
+    local title = xml:InitStatic(root .. "caption", panel)
+    title:SetWndPos(vector2():set(12, 78))
+    title:SetWndSize(vector2():set(panel:GetWidth()-24, 30))
+    title:TextControl():SetText("Corpse loot")
+    self.caption = xml:InitStatic(root .. "caption", panel)
+    self.caption:SetWndPos(vector2():set(12, 155))
+    self.caption:SetWndSize(vector2():set(panel:GetWidth()-24, 47))
+    xml:InitStatic(root .. "frame", panel)
+
+    self.cells = utils_ui.UICellContainer("zonem_corpse_slots", self, nil, root .. "cont_loot", panel)
+    self.cells.showcase = true
+    self.cells.disable_drag = true
+    self.cells.disable_stack = true
+    self.cells:SetGridSpecs(35, 2)
+    self.info = utils_ui.UIInfoItem(self, 1000)
+    for _, control in ipairs({
+        {"btn_loot", "claim_selected", self.ClaimSelected},
+        {"btn_loot_all", "claim_all", self.ClaimAll},
+        {"btn_cancel", "exit", self.Close},
+    }) do
+        local button = xml:Init3tButton(root .. control[1], panel)
+        self:Register(button, control[2])
+        self:AddCallback(control[2], ui_events.BUTTON_CLICKED, control[3], self)
+    end
+end
+
+function ZoneMCorpseLootWindow:Refresh(rows)
+    local scroll = self.cells.scroll_pos
+    self.cells:Reset()
+    self.slots = {}
+    self.cells.ignore_scroll = true
+    for _, row in ipairs(rows) do
+        local index = self.cells:AddItem(nil, row.section)
+        if index then self.slots[index] = row end
+    end
+    self.cells.ignore_scroll = false
+    self.cells:Scroll_Reinit()
+    if scroll and scroll > 0 then self.cells:Scroll_SetPos(scroll, true) end
+end
+
+function ZoneMCorpseLootWindow:Status(text)
+    self.caption:TextControl():SetText(text)
+end
+
+function ZoneMCorpseLootWindow:On_CC_Mouse1(_, index)
+    local row = self.slots[index]
+    if row then self.controller.select(row) end
+end
+
+function ZoneMCorpseLootWindow:Update()
+    if not self.controller.update() then return end
+    CUIScriptWnd.Update(self)
+    for index, row in pairs(self.slots) do
+        local cell = self.cells.cell[index]
+        if cell and not cell:IsCursorOverWindow() then
+            local selected = self.controller.selected(row.token)
+            cell:Highlight(selected, selected and "green" or nil)
+        end
+    end
+    if not self.cells:Update(self.info) then self.info:Update() end
+end
+
+function ZoneMCorpseLootWindow:OnKeyboard(key_code, action)
+    if key_code == DIK_keys.DIK_ESCAPE and action == ui_events.WINDOW_KEY_PRESSED then
+        self:Close()
+        return true
+    end
+    local handled = CUIScriptWnd.OnKeyboard(self, key_code, action)
+    if not handled then self.cells:OnKeyboard(key_code, action) end
+    return handled
+end
+
+function ZoneMCorpseLootWindow:ClaimSelected()
+    self.controller.claim(false, self.slots)
+end
+
+function ZoneMCorpseLootWindow:ClaimAll()
+    self.controller.claim(true, self.slots)
+end
+
+function ZoneMCorpseLootWindow:Close()
+    self.controller.close()
+end
+
+function start(is_current, send)
+    if running then return nil, "already_running" end
+    if type(is_current) ~= "function" or type(send) ~= "function" then return nil, "missing_callbacks" end
+
+    local window, body, actor, rows, displayed
+    local selected, pending, settled = {}, {}, {}
+    local registered, stopped = false, false
+    local controls = {}
+
+    local function eligible(id)
+        local ok, result = pcall(is_current, id)
+        return ok and result == true
+    end
+
+    local function close()
+        local old, owned, was_registered = window, GUI == window, registered
+        window, body, actor, rows, displayed = nil, nil, nil, nil, nil
+        selected, pending, settled = {}, {}, {}
+        registered = false
+        if old and owned then
+            GUI = nil
+            pcall(old.HideDialog, old)
+        end
+        if was_registered then Unregister_UI(ui_name) end
+    end
+    controls.close = close
+
+    local function current()
+        return not stopped and window ~= nil and GUI == window and db and db.actor == actor
+            and actor:alive() and eligible(body.id)
+    end
+
+    local function update()
+        if current() then return true end
+        if window then close() end
+        return false
+    end
+    controls.update = update
+
+    local function redraw()
+        local display, present = {}, {}
+        for _, row in ipairs(rows) do
+            if not settled[row.token] then
+                display[#display + 1] = row
+                present[row.token] = true
+            end
+        end
+        local changed = not same_rows(displayed, display)
+        if changed then
+            local ok = pcall(window.Refresh, window, display)
+            if not ok then close(); return false end
+            displayed = display
+        end
+        for token in pairs(selected) do
+            if not present[token] then selected[token] = nil end
+        end
+        return true, changed
+    end
+
+    local function prompt()
+        if next(pending) then return "Waiting for server" end
+        if next(window.slots) then return "Select loot" end
+        return game.translate_string("st_body_useless")
+    end
+
+    local function open(snapshot, items)
+        if stopped or window or GUI or Check_UI() then return false, "ui_busy" end
+        if not valid_body(snapshot) or not eligible(snapshot.id) then return false, "stale_corpse" end
+        local tool, reason = check_tool(snapshot)
+        if not tool then return false, reason end
+        local clean = parse_rows(items)
+        if not clean then return false, "invalid_rows" end
+
+        local ok, created = pcall(function() return ZoneMCorpseLootWindow(controls) end)
+        if not ok or not created then return false, "ui_unavailable" end
+        window, GUI, actor, rows = created, created, db.actor, clean
+        body = {id=snapshot.id, kind=snapshot.kind, section=snapshot.section, revision=snapshot.revision}
+        if not redraw() then return false, "ui_unavailable" end
+
+        ok = pcall(function()
+            window:Status(prompt())
+            window:ShowDialog(true)
+            if window ~= created then return end
+            registered = true
+            Register_UI(ui_name, ui_path)
+        end)
+        if not ok then close(); return false, "ui_unavailable" end
+        if not update() then return false, "stale_corpse" end
+        return true
+    end
+
+    local function refresh(snapshot, items)
+        if not update() then return false, "stale_corpse" end
+        if not valid_body(snapshot) or snapshot.id ~= body.id or snapshot.kind ~= body.kind
+            or snapshot.section ~= body.section or snapshot.revision < body.revision then
+            return false, "stale_snapshot"
+        end
+        local clean = parse_rows(items)
+        if not clean then return false, "invalid_rows" end
+        body.revision, rows = snapshot.revision, clean
+        local ok, changed = redraw()
+        if not ok then return false, "ui_unavailable" end
+        if changed then window:Status(prompt()) end
+        return true
+    end
+
+    function controls.select(row)
+        if not update() or pending[row.token] or settled[row.token] then return end
+        selected[row.token] = not selected[row.token] and true or nil
+        local name = ini_sys:r_string_ex(row.section, "inv_name") or row.section
+        local details = {game.translate_string(name) .. " x" .. row.count}
+        if row.ammo ~= nil then details[#details + 1] = row.ammo .. " rounds" end
+        if row.condition ~= nil then details[#details + 1] = string.format("%.0f%% condition", row.condition * 100) end
+        window:Status(table.concat(details, " | "))
+    end
+
+    function controls.selected(token)
+        return selected[token] == true
+    end
+
+    function controls.claim(all, slots)
+        if not update() or next(pending) then return end
+        local tokens = {}
+        for _, row in pairs(slots) do
+            if (all or selected[row.token]) and not settled[row.token] then tokens[#tokens + 1] = row.token end
+        end
+        if #tokens == 0 then return end
+
+        local tool, reason = check_tool(body)
+        if not tool then
+            window:Status(tool_notes[reason] and game.translate_string(tool_notes[reason]) or "Loot unavailable")
+            return
+        end
+        table.sort(tokens)
+        request = request + 1
+        local claim_id, claim_window = request, window
+        for _, token in ipairs(tokens) do pending[token] = claim_id end
+        window:Status("Waiting for server")
+        local ok, queued = pcall(send, body.id, body.revision, tokens, tool, claim_id)
+        if (not ok or queued ~= true) and window == claim_window then
+            for token, waiting in pairs(pending) do
+                if waiting == claim_id then pending[token] = nil end
+            end
+            window:Status("Loot request was not queued")
+        end
+    end
+
+    local function resolved(id, request_id, token, accepted)
+        if not current() or body.id ~= id or type(token) ~= "string" or pending[token] == nil
+            or pending[token] ~= request_id or type(accepted) ~= "boolean" then return false end
+        pending[token] = nil
+        if accepted then
+            selected[token], settled[token] = nil, true
+            if not redraw() then return true end
+        end
+        window:Status(next(pending) and "Waiting for server" or (accepted and "Loot confirmed" or "Loot unavailable"))
+        return true
+    end
+
+    local function stop()
+        if stopped then return end
+        stopped, running = true, false
+        close()
+    end
+
+    running = true
+    return {open=open, refresh=refresh, resolved=resolved, update=update, close=close, stop=stop, is_open=current}
+end

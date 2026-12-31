@@ -28,7 +28,7 @@ const game = join(home, 'Game');
 const invites = join(home, 'Servers');
 const payload = join(home, 'payload');
 const executable = join(game, 'bin', 'AnomalyDX11.exe');
-const scripts = ['client/gamedata/scripts/zonem.script', 'client/gamedata/scripts/zonem_render.script'];
+const scripts = ['client/gamedata/scripts/zonem.script', 'client/gamedata/scripts/zonem_render.script', 'client/gamedata/scripts/zonem_loot.script'];
 const maxNativeSaveBytes = 512 * 1024 * 1024;
 const maxResumeMetadataBytes = 4096;
 const levelNames = {l01_escape:'Cordon',l02_garbage:'Garbage',l03_agroprom:'Agroprom',k01_darkscape:'Darkscape'};
@@ -592,6 +592,13 @@ export async function play(
   const { packManifest } = checked;
   const packTools = packManifest === undefined ? null : await loadPacks();
   for (const script of scripts) {
+    // Pre-0.6 updaters replace only scripts already present in Game.
+    const destination=join(game,script.slice(7));
+    if(script.endsWith('/zonem_loot.script') && !existsSync(destination)) {
+      const directory=join(game,'gamedata/scripts');
+      if(realpathSync(directory)!==join(realpathSync(game),'gamedata/scripts')) throw Error('Unexpected scripts directory.');
+      writeFileSync(destination,readFileSync(join(payload,script)),{flag:'wx'});
+    }
     if (!readFileSync(join(payload, script)).equals(readFileSync(join(game, script.slice(7)))))
       throw Error('Installed ZoneM scripts do not match this build. Restore them from the launcher payload.');
   }

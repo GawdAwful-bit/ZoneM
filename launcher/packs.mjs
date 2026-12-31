@@ -274,18 +274,22 @@ async function directory(path) {
   return info;
 }
 
-async function walk(root, parts) {
+async function walk(root, parts, prepared) {
   if (!sameIdentity(root.info, await directory(root.path))) throw new Error('Game directory changed.');
   let path = root.path;
+  let relative = '';
   for (const part of parts) {
+    relative += relative ? '/' + part : part;
     path = join(path, part);
-    await directory(path);
+    const info = await directory(path);
+    const original = prepared?.get(relative);
+    if (original && !sameIdentity(original, info)) throw new Error('Pack parent directory was replaced.');
   }
   return path;
 }
 
-async function createDirectory(root, parts, journal, exclusive = false) {
-  const parent = await walk(root, parts.slice(0, -1));
+async function createDirectory(root, parts, prepared, journal, exclusive = false) {
+  const parent = await walk(root, parts.slice(0, -1), prepared);
   const path = join(parent, parts.at(-1));
   let created = false;
   try {
@@ -297,21 +301,24 @@ async function createDirectory(root, parts, journal, exclusive = false) {
   }
   const info = await directory(path);
   if (created) journal.push({ parts, info });
+  prepared.set(parts.join('/'), info);
 }
 
-async function writeAsset(root, parts, bytes, descriptor, journal) {
-  const parent = await walk(root, parts.slice(0, -1));
+async function writeAsset(root, parts, bytes, descriptor, prepared, journal) {
+  const parents = parts.slice(0, -1);
+  const parent = await walk(root, parents, prepared);
   const path = join(parent, parts.at(-1));
   const file = await open(path, 'wx');
   try {
     const info = await file.stat({ bigint: true });
-    if (!info.isFile() || info.ino === 0n) throw new Error('Could not identify newly created pack asset.');
-    const entry = { parts, info, descriptor, complete: false };
+    if (!info.isFile() || info.ino === 0n || info.nlink !== 1n)
+      throw new Error('Could not identify newly created pack asset.');
+    const entry = { parts, info, descriptor, partial: bytes };
     journal.push(entry);
-    await walk(root, parts.slice(0, -1));
+    await walk(root, parents, prepared);
     if (!sameIdentity(info, await stats(path))) throw new Error('Pack asset path changed during installation.');
     await file.writeFile(bytes);
-    entry.complete = true;
+    entry.partial = undefined;
   } finally {
     await file.close();
   }
@@ -328,60 +335,67 @@ async function readExact(file, length) {
   return bytes;
 }
 
-async function removeAsset(root, entry) {
-  const parent = await walk(root, entry.parts.slice(0, -1));
+const sameFileState = (a, b) => sameIdentity(a, b) && a.nlink === b.nlink
+  && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+
+async function removeAsset(root, entry, prepared) {
+  const parents = entry.parts.slice(0, -1);
+  const parent = await walk(root, parents, prepared);
   const path = join(parent, entry.parts.at(-1));
   const info = await stats(path);
-  if (!info.isFile() || !sameIdentity(entry.info, info)) throw new Error('Pack asset was replaced. Kept the replacement.');
-  if (entry.complete) {
-    const file = await open(path, 'r');
-    try {
-      const current = await file.stat({ bigint: true });
-      if (!sameIdentity(info, current) || current.size !== BigInt(entry.descriptor.bytes))
-        throw new Error('Pack asset changed. Kept the existing file.');
-      const bytes = await readExact(file, entry.descriptor.bytes);
-      if (!bytes || sha256(bytes) !== entry.descriptor.sha256
-        || (await file.stat({ bigint: true })).size !== current.size)
-        throw new Error('Pack asset changed. Kept the existing file.');
-    } finally {
-      await file.close();
-    }
+  if (!info.isFile() || !sameIdentity(entry.info, info)) throw new Error('Pack asset was replaced.');
+  const expected = BigInt(entry.descriptor.bytes);
+  if (info.nlink !== 1n || (entry.partial ? info.size > expected : info.size !== expected))
+    throw new Error('Pack asset changed.');
+  const file = await open(path, 'r');
+  try {
+    if (!sameFileState(info, await file.stat({ bigint: true }))) throw new Error('Pack asset changed.');
+    const size = Number(info.size);
+    const bytes = await readExact(file, size);
+    const matching = bytes && (entry.partial ? bytes.equals(entry.partial.subarray(0, size))
+      : sha256(bytes) === entry.descriptor.sha256);
+    if (!matching || !sameFileState(info, await file.stat({ bigint: true }))) throw new Error('Pack asset changed.');
+  } finally {
+    await file.close();
   }
-  const after = await stats(path);
-  if (!sameIdentity(info, after) || info.size !== after.size || info.mtimeNs !== after.mtimeNs
-    || info.ctimeNs !== after.ctimeNs) throw new Error('Pack asset changed. Kept the existing file.');
+  await walk(root, parents, prepared);
+  if (!sameFileState(info, await stats(path))) throw new Error('Pack asset changed.');
   await unlink(path);
 }
 
-async function removeDirectories(root, entries, errors) {
+function cleanupProblem(entry, cause) {
+  return new Error(`Could not remove Game/${entry.parts.join('/')}: ${cause.message}`, { cause });
+}
+
+async function removeDirectories(root, entries, prepared, errors) {
   for (let index = entries.length - 1; index >= 0; index--) {
     const entry = entries[index];
     try {
-      const parent = await walk(root, entry.parts.slice(0, -1));
+      const parent = await walk(root, entry.parts.slice(0, -1), prepared);
       const path = join(parent, entry.parts.at(-1));
       if (!sameIdentity(entry.info, await directory(path))) throw new Error('Pack directory was replaced.');
       await rmdir(path);
       entries.splice(index, 1);
     } catch (error) {
       if (error.code === 'ENOENT') entries.splice(index, 1);
-      else if (error.code !== 'ENOTEMPTY' && error.code !== 'EEXIST') errors.push(error);
+      else if (error.code !== 'ENOTEMPTY' && error.code !== 'EEXIST') errors.push(cleanupProblem(entry, error));
     }
   }
 }
 
-async function removeOwned(root, files, directories) {
+async function removeOwned(root, files, directories, prepared) {
   const errors = [];
   for (let index = files.length - 1; index >= 0; index--) {
     try {
-      await removeAsset(root, files[index]);
+      await removeAsset(root, files[index], prepared);
       files.splice(index, 1);
     } catch (error) {
       if (error.code === 'ENOENT') files.splice(index, 1);
-      else errors.push(error);
+      else errors.push(cleanupProblem(files[index], error));
     }
   }
-  await removeDirectories(root, directories, errors);
-  if (errors.length) throw new AggregateError(errors, 'Some pack files or directories could not be cleaned up safely.');
+  await removeDirectories(root, directories, prepared, errors);
+  if (errors.length) throw new AggregateError(errors, errors[0].message);
 }
 
 /**
@@ -410,10 +424,10 @@ export async function installPacks(gameRoot, manifest, readAsset) {
 
   const files = [];
   const directories = [];
-  const prepared = new Set();
+  const prepared = new Map();
   let activeCleanup;
   function cleanup() {
-    activeCleanup ??= removeOwned(root, files, directories).finally(() => { activeCleanup = undefined; });
+    activeCleanup ??= removeOwned(root, files, directories, prepared).finally(() => { activeCleanup = undefined; });
     return activeCleanup;
   }
   try {
@@ -423,16 +437,15 @@ export async function installPacks(gameRoot, manifest, readAsset) {
         const parent = destination.slice(0, length);
         const key = parent.join('/');
         if (prepared.has(key)) continue;
-        await createDirectory(root, parent, directories, length === dirs.length);
-        prepared.add(key);
+        await createDirectory(root, parent, prepared, directories, length === dirs.length);
       }
-      await writeAsset(root, destination, bytes, descriptor, files);
+      await writeAsset(root, destination, bytes, descriptor, prepared, files);
     }
   } catch (error) {
     try {
       await cleanup();
     } catch (cleanupError) {
-      throw new AggregateError([error, cleanupError], 'Pack install failed and safe cleanup was incomplete.');
+      throw new AggregateError([error, cleanupError], `Pack install failed: ${error.message}. ${cleanupError.message}`);
     }
     throw error;
   }

@@ -1,3 +1,4 @@
+import { createCorpseAuthority } from './corpses.mjs';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
@@ -5,7 +6,7 @@ import { createPopulation, populationLevel } from './population.mjs';
 
 const distance = (a, b) => Math.hypot(a.x-b.x, a.y-b.y, a.z-b.z);
 const id = /^[a-zA-Z0-9_-]{1,64}$/;
-const section = /^[a-zA-Z0-9_.-]{1,96}$/;
+
 
 // Use a capsule around the current host pose. Clients report their muzzle ray,
 // never a victim, damage value, NPC pose, loot section or quantity.
@@ -36,6 +37,28 @@ export function trace(pose, ray, rows, geometry) {
 export function connectSimulation(dir,level = populationLevel,{npcCombat=false}={}) {
   const population = createPopulation(level);
   const pending = [], rewards = new Map();
+  const viewers = new Map();
+  const corpses=createCorpseAuthority({
+    level, getBody:(id,now)=>population.get(id,now),
+    getSession:(session,now)=>now-session.at<=1500 ? session : undefined,
+    geometry:{allows:(pose,body)=>{
+      const v=viewers.get(pose.id);
+      if(!v || v.pose!==pose || (v.geometry && !v.geometry.allows(pose,body))) return false;
+      if(body.kind!=='m')return true;
+      const tool=v.inventory?.weapon;
+      return /^wpn_(?:knife[2-5]?|axe[23]?)$/.test(tool) && v.inventory.condition>=0.15 &&
+        v.inventory.condition<=1 && !(/boar|chimera|gigant/.test(body.section) && /^wpn_knife2?$/.test(tool));
+    }},
+  });
+  function observe(pose,now,down,geometry,inventory) {
+    const v=viewers.get(pose.id)??{};
+    Object.assign(v,{pose,down,geometry,inventory,at:now});
+    viewers.set(pose.id,v);
+    return v;
+  }
+  function settle(op,accepted) {
+    if(op.verb==='claim') op.viewer.outcome={seq:op.action,token:op.weapon,accepted};
+  }
   let seq = 0, active, lastRead = -Infinity;
   function read(name) {
     try { return readFileSync(join(dir, name), 'utf8'); }
@@ -90,33 +113,42 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false}=
       const result = read('results.txt');
       const fields = result.trim().split(' ');
       if (result.endsWith('\n') && +fields[0] === active.seq) {
-        const [,kind,sku,count,condition,ammo] = fields;
-        if (active.verb === 'loot' && kind === 'item' && fields.length === 6 && section.test(sku) &&
-            Number.isInteger(+count) && +count>0 && +count<=16 && +condition>=0 && +condition<=1 &&
-            Number.isInteger(+ammo) && +ammo>=0 && +ammo<=100) {
-          const grant={section:sku,count:+count,condition:+condition,ammo:+ammo};
-          if (active.recordLoot) active.recordLoot({id:active.receipt,...grant});
-          else {
-            const items = rewards.get(active.player) ?? [];
-            items.push({seq:active.seq,...grant});
-            rewards.set(active.player,items);
+        if(active.ticket) {
+          const reply=corpses.complete(active.ticket,result,now);
+          if(reply?.kind==='item') {
+            const {section,count,condition,ammo}=reply;
+            const grant={section,count,condition,ammo};
+            if (active.recordLoot) active.recordLoot({id:active.receipt,...grant});
+            else if(viewers.get(active.player)===active.viewer){
+              const items = rewards.get(active.player) ?? [];
+              items.push({seq:active.seq,...grant});
+              rewards.set(active.player,items);
+            }
           }
+          settle(active,reply?.kind==='item');
         }
         active = undefined;
       } else if (now - active.sentAt > 5000) {
+        settle(active,false);
         active = undefined;
       }
     }
     while (!active && pending.length) {
       const item = pending.shift();
-      if (now - item.at > 1500) continue;
+      if (now - item.at > 1500) {settle(item,false); continue;}
       const row = population.get(item.target,now);
-      if (!row || (row.hp === 0) !== (item.verb === 'loot')) continue;
+      if (!row || (row.hp === 0) !== !!item.ticket) {settle(item,false); continue;}
       const file = join(dir,'commands.txt');
       const next = seq+1;
       try {
-        writeFileSync(file+'.tmp',[next,item.verb,item.target,item.weapon,...(item.ray ?? []),...(item.key?[item.key]:[])].join(' ')+'\n');
-        renameSync(file+'.tmp',file);
+        const send=()=>{
+          writeFileSync(file+'.tmp',[next,item.verb,item.target,item.weapon,...(item.ray ?? []),...(item.key?[item.key]:[])].join(' ')+'\n');
+          renameSync(file+'.tmp',file);
+          return true;
+        };
+        if(item.ticket){
+          if(corpses.dispatch(item.ticket,next,now,send)!=='sent'){ settle(item,false); continue; }
+        } else send();
       } catch (error) {
         if (!['EBUSY','EPERM','EACCES'].includes(error.code)) throw error;
         // Windows can briefly lock the file while Monolith is reading it.
@@ -157,12 +189,22 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false}=
       const target = trace(pose,action.ray,population.view(pose,now),geometry);
       if (target) pending.push({verb:'hit',key:targets.get(pose.id)?.key,weapon:action.id,ray:action.ray.slice(3).map(v=>v.toFixed(6)),target:target.id,player:pose.id,at:now});
     },
-    loot(pose,action,now,geometry,recordLoot) {
-      if (pose.level !== level || !id.test(action.id) || pending.length >= 64 || pending.some((p)=>p.target===action.id) ||
-          active?.target===action.id) return;
-      const corpse = population.get(action.id,now);
-      if (!corpse || corpse.hp !== 0 || distance(corpse,pose)>3 || (geometry && !geometry.allows(pose,corpse))) return;
-      pending.push({verb:'loot',weapon:'-',recordLoot,receipt:randomUUID(),target:corpse.id,player:pose.id,at:now});
+    inspectState(pose,now,down,geometry,inventory) {
+      const viewer=observe(pose,now,down,geometry,inventory);
+      const list=corpses.snapshot(viewer,now);
+      if(list || viewer.outcome) return {...(list && {target:list.target,revision:list.revision,request:viewer.request,rows:list.rows}),outcome:viewer.outcome};
+    },
+    loot(pose,action,now,geometry,recordLoot,inventory) {
+      if(pose.level!==level || !id.test(action.id)) return;
+      const viewer=observe(pose,now,false,geometry,inventory);
+      const claim=action.type==='claim';
+      const op={verb:claim?'claim':'inspect',weapon:claim?action.token:'-',action:action.seq,viewer,
+        recordLoot,receipt:randomUUID(),target:action.id,player:pose.id,at:now};
+      if(pending.length<64) op.ticket=claim
+        ? corpses.requestClaim(viewer,action.id,action.token,now)
+        : corpses.requestList(viewer,action.id,now);
+      if(op.ticket) {if(!claim)viewer.request=action.seq; pending.push(op);}
+      else settle(op,false);
     },
     collect(player) {
       const items = rewards.get(player) ?? [];
@@ -170,6 +212,8 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false}=
       return items;
     },
     leave(player) {
+      corpses.leave(viewers.get(player));
+      viewers.delete(player);
       targets.delete(player);
       rewards.delete(player);
       for (let i=pending.length-1;i>=0;i--) if (pending[i].player===player) pending.splice(i,1);

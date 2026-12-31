@@ -11,18 +11,28 @@ import { createZones } from '../src/zones.mjs';
 
 const CORDON = 'l01_escape';
 const GARBAGE = 'l02_garbage';
+const DARKSCAPE = 'k01_darkscape';
+const AGROPROM = 'l03_agroprom';
 const DEFAULT_IDLE_MS = 10000;
 const DEFAULT_TIMEOUT_MS = 120000;
-const levels = [CORDON, GARBAGE];
+const baseLevels = [CORDON, GARBAGE];
+const expandedLevels = [...baseLevels, DARKSCAPE, AGROPROM];
 const expected = new Map([
   ['esc_space_restrictor_to_garbage_1', [CORDON, GARBAGE]],
   ['esc_space_restrictor_to_garbage_2', [CORDON, GARBAGE]],
   ['gar_space_restrictor_to_escape_1', [GARBAGE, CORDON]],
   ['gar_space_restrictor_to_escape_2', [GARBAGE, CORDON]],
+  ['esc_space_restrictor_to_darkscape_1', [CORDON, DARKSCAPE]],
+  ['ds_space_restrictor_to_escape', [DARKSCAPE, CORDON]],
+  ['gar_space_restrictor_to_agroprom_1', [GARBAGE, AGROPROM]],
+  ['gar_space_restrictor_to_agroprom_2', [GARBAGE, AGROPROM]],
+  ['agr_space_restrictor_to_garbage_1', [AGROPROM, GARBAGE]],
+  ['agr_space_restrictor_to_garbage_2', [AGROPROM, GARBAGE]],
 ]);
 const directions = [['east', 0.25, 0], ['west', -0.25, 0], ['north', 0, 0.25], ['south', 0, -0.25]];
 const usage = `Usage: node harness/maps.mjs --portal-dir DIR (--game GAME --work NEW_DIR | --offline)
-  [--geometry CORDON_DIR] [--garbage-geometry GARBAGE_DIR] [--idle-ms N] [--timeout-ms N]`;
+  [--expanded] [--geometry CORDON_DIR] [--garbage-geometry GARBAGE_DIR]
+  [--darkscape-geometry DARKSCAPE_DIR] [--agroprom-geometry AGROPROM_DIR] [--idle-ms N] [--timeout-ms N]`;
 
 function integer(value, fallback, min, max, name) {
   if (value === undefined) return fallback;
@@ -36,8 +46,10 @@ function integer(value, fallback, min, max, name) {
 function cli(args) {
   const { values } = parseArgs({ args, options: {
     game: { type: 'string' }, work: { type: 'string' }, 'portal-dir': { type: 'string' },
-    geometry: { type: 'string' }, 'garbage-geometry': { type: 'string' }, 'idle-ms': { type: 'string' },
-    'timeout-ms': { type: 'string' }, offline: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+    geometry: { type: 'string' }, 'garbage-geometry': { type: 'string' },
+    'darkscape-geometry': { type: 'string' }, 'agroprom-geometry': { type: 'string' },
+    'idle-ms': { type: 'string' }, 'timeout-ms': { type: 'string' }, offline: { type: 'boolean' },
+    expanded: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } });
   if (values.help) return { help: true };
   if (!values['portal-dir'] || (values.offline ? values.game || values.work : !values.game || !values.work)) {
@@ -45,7 +57,9 @@ function cli(args) {
   }
   return {
     game: values.game, work: values.work, portalDir: values['portal-dir'], offline: !!values.offline,
+    expanded: !!values.expanded,
     geometry: values.geometry, garbageGeometry: values['garbage-geometry'],
+    darkscapeGeometry: values['darkscape-geometry'], agropromGeometry: values['agroprom-geometry'],
     idleMs: integer(values['idle-ms'], DEFAULT_IDLE_MS, 5000, 600000, 'idle-ms'),
     timeoutMs: integer(values['timeout-ms'], DEFAULT_TIMEOUT_MS, 1000, 600000, 'timeout-ms'),
   };
@@ -55,13 +69,14 @@ function requireCheck(ok, message) {
   if (!ok) throw Error(message);
 }
 
-function inspectCatalogue(folder) {
+function inspectCatalogue(folder, levels) {
   const catalogue = loadPortals({
     spawnPath: join(folder, 'spawns', 'all.spawn'),
     sectionsPath: join(folder, 'configs', 'sr_teleport_sections.ltx'),
     levels,
   });
-  for (const [id, [from, to]] of expected) {
+  const routes = [...expected].filter(([, [from, to]]) => levels.includes(from) && levels.includes(to));
+  for (const [id, [from, to]] of routes) {
     const matches = catalogue.routes.filter((route) => route.id === id && route.from === from && route.to === to);
     requireCheck(matches.length === 1, `Expected exactly one stock route for ${id}`);
     const route = matches[0];
@@ -72,13 +87,19 @@ function inspectCatalogue(folder) {
     requireCheck(!catalogue.destination({ ...route.trigger, x: route.trigger.x + 10000 }, to),
       `Remote position accepted for ${id}`);
   }
+  requireCheck(catalogue.routes.length === routes.length, `Expected ${routes.length} directed stock routes, found ${catalogue.routes.length}`);
   const directions = Object.fromEntries(levels.map((level) => [level, catalogue.routes.filter((r) => r.from === level).length]));
-  return { catalogue, coverage: { expected: expected.size, found: catalogue.routes.length, directions } };
+  return { catalogue, coverage: { expected: routes.length, found: catalogue.routes.length, directions } };
 }
 
 function inspectGeometry(options, catalogue) {
   const output = {};
-  for (const [level, configured] of [[CORDON, options.geometry], [GARBAGE, options.garbageGeometry]]) {
+  const paths = {
+    [CORDON]: options.geometry, [GARBAGE]: options.garbageGeometry,
+    [DARKSCAPE]: options.darkscapeGeometry, [AGROPROM]: options.agropromGeometry,
+  };
+  for (const level of catalogue.levels) {
+    const configured = paths[level];
     const folder = configured ?? join(options.portalDir, 'levels', level);
     if (!configured && !['level.ai', 'level.cform'].some((file) => existsSync(join(folder, file)))) {
       output[level] = { status: 'skipped', reason: 'geometry files were not supplied' };
@@ -155,11 +176,12 @@ async function ready(worker, timeoutMs, signal) {
   }
 }
 
-async function measureWorkers(options, report, signal) {
+async function measureWorkers(options, levels, report, signal) {
   const { source, root } = createRunFolder(options.game, options.work);
   report.runDir = root;
   const workers = new Map();
   const zones = createZones({
+    enabled: levels,
     async start(level) {
       signal?.throwIfAborted();
       const started = performance.now();
@@ -175,7 +197,7 @@ async function measureWorkers(options, report, signal) {
         await host.stop();
         throw error;
       }
-      const record = { level, pid: host.child.pid, provisionMs, nativeReady: false };
+      const record = { level, workerDir: folder, pid: host.child.pid, provisionMs, nativeReady: false };
       report.workers.push(record);
       workers.set(level, { ...host, level, simulation, population: createPopulation(level), frames: 0, launchTime, record });
       return {
@@ -204,6 +226,12 @@ async function measureWorkers(options, report, signal) {
       Object.assign(worker.record, { nativeReady: true, readyMs: Math.round(performance.now() - worker.launchTime),
         firstPopulation: worker.counts, readySequence: worker.sequence });
     }
+    requireCheck(
+      new Set(report.workers.map((worker) => worker.workerDir)).size === levels.length &&
+      new Set(report.workers.map((worker) => worker.pid)).size === levels.length &&
+      report.workers.every((worker) => Number.isInteger(worker.pid) && worker.pid > 0),
+      'Expected a separate worker folder and process for each map',
+    );
     for (const worker of workers.values()) sample(worker);
     const baseline = new Map([...workers].map(([level, worker]) => [level, worker.frames]));
     const started = performance.now();
@@ -233,17 +261,20 @@ async function measureWorkers(options, report, signal) {
 }
 
 export async function verifyMaps(options, signal) {
-  const report = { version: 1, ok: false, mode: options.offline ? 'offline' : 'host', coverage: null,
+  const levels = options.expanded ? expandedLevels : baseLevels;
+  const report = { version: 1, ok: false, mode: options.offline ? 'offline' : 'host', levels: [...levels], coverage: null,
     collision: null, workers: [], idle: null, errors: [] };
   try {
     signal?.throwIfAborted();
-    const { catalogue, coverage } = inspectCatalogue(options.portalDir);
+    requireCheck(options.expanded || !(options.darkscapeGeometry || options.agropromGeometry),
+      '--darkscape-geometry and --agroprom-geometry require --expanded');
+    const { catalogue, coverage } = inspectCatalogue(options.portalDir, levels);
     report.coverage = coverage;
     report.collision = inspectGeometry(options, catalogue);
     if (!options.offline) {
       const idleMs = integer(options.idleMs, DEFAULT_IDLE_MS, 1, 600000, 'idle-ms');
       const timeoutMs = integer(options.timeoutMs, DEFAULT_TIMEOUT_MS, 1, 600000, 'timeout-ms');
-      await measureWorkers({ ...options, idleMs, timeoutMs }, report, signal);
+      await measureWorkers({ ...options, idleMs, timeoutMs }, levels, report, signal);
     }
   } catch (error) {
     report.errors.push(error.message);

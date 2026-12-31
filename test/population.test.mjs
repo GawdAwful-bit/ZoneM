@@ -145,3 +145,18 @@ test('native hit serials survive repeated frames and malformed event fields neve
   assert.equal(pop.get(stalker.id,30).attack,9);
   assert.ok(!pop.ingest(sample(4,'7:0'),40));
 });
+
+test('armed host samples carry stock weapons and independent shot and wound counters',()=>{
+  const pop=createPopulation();
+  const sample=(unit,events)=>['1',row(unit)+' '+events,'END',''].join('\n');
+  for(const entry of ['0:0:wpn_pm','3:4:wpn_bm16','0:6:wpn_ak74']) {
+    const state=createPopulation();
+    state.ingest(sample(stalker,entry),0);
+    const result=state.get(stalker.id,0);
+    assert.deepEqual([result.impact??0,result.attack??0,result.held].join(':'),entry);
+  }
+  for(const [unit,events] of [[mutant,'0:2:wpn_pm'],[stalker,'0:0:bad'],[{...stalker,hp:0},'1:1:wpn_pm']]){
+    pop.ingest(sample(unit,events),0);
+    assert.equal(pop.get(unit.id,0),undefined);
+  }
+});

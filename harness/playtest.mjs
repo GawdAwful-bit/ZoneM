@@ -36,9 +36,13 @@ const { values } = parseArgs({
     ballistic: {type:'boolean',default:false},
     incoming: {type:'boolean',default:false},
     reactions: {type:'boolean',default:false},
+    contest: {type:'boolean',default:false},
+    firing: {type:'boolean',default:false},
     combat: { type: 'boolean', default: false },
     worker: { type: 'string' },
     garbage: { type: 'string' },
+    duplicate: { type: 'boolean', default: false },
+    simultaneous: { type: 'boolean', default: false },
     returning: { type: 'boolean', default: false },
     native: { type: 'boolean', default: false },
     geometry: { type: 'string' },
@@ -47,9 +51,13 @@ const { values } = parseArgs({
 if (!values.alpha || !values.bravo || !values.server)
   throw Error('Provide --alpha, --bravo and --server package directories.');
 if (values.returning && !values.garbage) throw Error('Use --returning with --garbage');
+if (values.duplicate && values.internet) throw Error('Use --duplicate with private test identities');
+if (values.simultaneous && (!values.garbage || values.returning))
+  throw Error('Use --simultaneous with --worker and --garbage for a cold map load');
 if (values.garbage && (!values.worker || values.combat || values.mutant || values.internet))
   throw Error('Use --garbage with --worker and private test identities');
-if(values.checkpoint) values.combat=true;
+if(values.contest&&(values.checkpoint||values.reactions||values.incoming||values.mutant))throw Error('Use contest with a human victim and two looters');
+if(values.checkpoint||values.contest) values.combat=true;
 if(values.lag && (values.internet||values.garbage)) throw Error('Use --lag with the private Cordon fixture');
 if(values.ballistic) values.incoming=true;
 if(values.incoming && !values.mutant) values.bandit=true;
@@ -87,6 +95,8 @@ for (const path of [
   'server.mjs',
   'worker.mjs',
   'zonem_host.script',
+  'zonem_targets.script',
+  'packs.mjs',
   'controller.mjs',
   'server.cfg.example',
   'src',
@@ -140,7 +150,7 @@ const { signal } = control;
 const cancel = () => control.abort(Error('Test interrupted'));
 process.on('SIGINT', cancel);
 process.on('SIGTERM', cancel);
-const deadline = setTimeout(() => control.abort(Error('Playtest timed out')), values.checkpoint?450000:300000);
+const deadline = setTimeout(() => control.abort(Error('Playtest timed out')), values.checkpoint || values.simultaneous ? 450000 : 300000);
 const checks = [];
 const sample = () =>
   clients.map(({ id, pid, actor, render, welcomes, gaits, native, scene, replica }) => ({
@@ -337,7 +347,9 @@ try {
       c.cli('import', invite);
       c.file = file;
       // query right here. A synchronous CLI list would block this in-process server.
-      const info = await c.controller.query(c.controller.profile(readFileSync(invite, 'utf8')));
+      const config = c.controller.profile(readFileSync(invite, 'utf8'));
+      if (values.duplicate && c === a) c.duplicateInvite = config;
+      const info = await c.controller.query(config);
       if (!info.online) throw Error('Server offline');
     }
     mkdirSync(c.dir, { recursive: true });
@@ -362,6 +374,7 @@ try {
           }
           if (m.type === 'zone') {
             c.arrival = m;
+            if (c.loadingProbe) c.loadingProbe.responseAt ??= performance.now();
             c.scene = undefined;
             console.log(c.id, 'transfer', m.accepted, m.spawn.level);
           }
@@ -378,6 +391,7 @@ try {
           if (m.type === 'state') c.state = m;
           if (m.type === 'actor') {
             c.actor = m;
+            if (c.loadingProbe?.level === m.level) c.loadingProbe.enteredAt ??= performance.now();
             try {
               const frame = readRender(readFileSync(join(c.dir, 'rendered.txt'), 'utf8'));
               if (frame) {
@@ -422,11 +436,43 @@ try {
         Math.abs(a.actor.yaw - b.actor.yaw) > 2.5,
       135000,
     );
+  if (values.duplicate) {
+    const { connect } = await load(join(a.path, 'payload/client/session.mjs'));
+    const original = clients.map((c) => ({ welcome: c.welcome, tick: c.state?.tick }));
+    let frame, failure;
+    const duplicate = connect(
+      { ...a.duplicateInvite, build: a.welcome.build },
+      a.actor,
+      (m) => { frame ??= m; },
+      (err) => { failure = err; },
+    );
+    try {
+      await check('second TLS join for alpha is rejected', () => {
+        if (frame && (frame.type !== 'error' || frame.code !== 'ALREADY_ONLINE'))
+          throw Error('Expected ALREADY_ONLINE from the duplicate join');
+        if (!frame && failure) throw failure;
+        return !!frame;
+      });
+    } finally {
+      duplicate.close();
+    }
+    await check(
+      'duplicate join leaves both original sessions active',
+      () => host.server.stats().online === 2 && clients.every((c, i) =>
+        c.welcomes === 1 && c.welcome === original[i].welcome && c.state?.tick > (original[i].tick ?? -1)),
+    );
+    result.duplicate = { id: a.id, code: frame.code, online: host.server.stats().online };
+  }
   if (values.garbage) {
     const travel = async (c, level) => {
       c.arrival = undefined;
-      await issue(c, level === 'l02_garbage' ? 'garbage' : 'cordon');
-      await check(c.id + ' loads ' + level, () => c.actor.level === level, 90000);
+      const verb = level === 'l02_garbage' ? 'garbage' : 'cordon';
+      if (c.loadingProbe) c.bridge.issue(verb);
+      else await issue(c, verb);
+      await check(c.id + ' loads ' + level, () => {
+        if (c.arrival && !c.arrival.accepted) throw Error('Server refused transfer');
+        return c.actor.level === level;
+      }, 90000);
       await check(
         c.id + ' transfers without another login',
         () => {
@@ -444,15 +490,30 @@ try {
         135000,
       );
     };
-    if (!values.returning) await travel(a, 'l02_garbage');
-    await check(
-      'simultaneous isolated zones',
-      () =>
-        host.server.stats().online === 2 &&
-        b.actor.level === 'l01_escape' &&
-        clients.every((c) => !c.actor.peers && !c.render.objects.length && !c.scene.peers.length),
-    );
-    await travel(b, 'l02_garbage');
+    if (values.simultaneous) {
+      const level = 'l02_garbage';
+      for (const c of clients) c.loadingProbe = { level };
+      await Promise.all(clients.map((c) => travel(c, level)));
+      const observations = clients.map(({ id, loadingProbe }) => ({ id, ...loadingProbe }));
+      await check('both clients enter Garbage before the first transfer reply', () => {
+        const firstReply = Math.min(...observations.map(({ responseAt }) => responseAt));
+        if (!observations.every(({ enteredAt }) => enteredAt < firstReply))
+          throw Error('Garbage transfer requests did not overlap');
+        return true;
+      });
+      result.simultaneous = observations;
+      for (const c of clients) c.loadingProbe = undefined;
+    } else {
+      if (!values.returning) await travel(a, 'l02_garbage');
+      await check(
+        'simultaneous isolated zones',
+        () =>
+          host.server.stats().online === 2 &&
+          b.actor.level === 'l01_escape' &&
+          clients.every((c) => !c.actor.peers && !c.render.objects.length && !c.scene.peers.length),
+      );
+      await travel(b, 'l02_garbage');
+    }
     await check(
       'players meet in the same Garbage simulation',
       () => both() && clients.every((c) => c.scene.peers.length === 1),
@@ -471,6 +532,10 @@ try {
       () => both() && clients.every((c) => c.welcomes === 1),
     );
     const logs = readFileSync(join(root, 'logs/server.log'), 'utf8');
+    if (values.simultaneous) {
+      const ready = [...logs.matchAll(/Anomaly ready in ([a-z0-9_]+)/g)].map(([, level]) => level).sort();
+      if (ready.join(',') !== 'l01_escape,l02_garbage') throw Error('Expected one ready worker on each visited map');
+    }
     await check('one process per visited map', () => [...logs.matchAll(/Anomaly ready in /g)].length === 2);
   } else {
     if (values.geometry)
@@ -588,6 +653,15 @@ try {
         console.log('mounted weapon',row);
         return true;
       },4500);
+      if(values.firing) await check('remote firing animation moves the PM hand',()=>{
+        const file=join(b.dir,'animations.txt');
+        if(!existsSync(file))return false;
+        const line=readFileSync(file,'utf8').split('\n').find(row=>row.startsWith('peer '+a.id+' wpn_pm '));
+        if(!line)return false;
+        const fields=line.split(' ');
+        result.firing=line;
+        return fields[7].includes('_attack_') && +fields[8]>0 && +fields[9]>0.003 && +fields[10]>=2;
+      },3800);
       await issue(b, 'downplayer');
       await check(
         'death callback intercepted and teammate sees zero HP',
@@ -852,17 +926,36 @@ try {
         4500,
       );
       const body = at(a, victim.id);
-      if (Math.hypot(a.actor.x - body.x, a.actor.z - body.z) > 2.3) await stage(body, 'corpse');
+      const searchers=values.contest?clients:[a];
+      if (searchers.some(c=>Math.hypot(c.actor.x-body.x,c.actor.y-body.y,c.actor.z-body.z)>2.3)) await stage(body, 'corpse');
       await sleep(1600);
-      await issue(a, 'lootbody');
+      const status=c=>{
+        const file=join(c.dir,'loot-status.txt');
+        return existsSync(file)?readFileSync(file,'utf8').trim():'';
+      };
+      if(values.contest)for(const c of clients)writeFileSync(join(c.dir,'loot-wait.txt'),'hold');
+      await Promise.all(searchers.map(c=>issue(c,'lootbody')));
+      let winner;
+      await check('stock loot dialog returned a selection',()=>{
+        const states=searchers.map(status);
+        if(states.some(s=>s && !/^(selected|accepted) /.test(s)))throw Error('Loot dialog '+states.join(', '));
+        if(!states.every(Boolean))return false;
+        if(values.contest && states[0]!==states[1])throw Error('Different corpse selections');
+        result.selections=states;
+        console.log('loot selection',states);
+        return true;
+      },7500);
+      if(values.contest)for(const c of clients)writeFileSync(join(c.dir,'loot-wait.txt'),'release');
       await check(
         'real host inventory transfer reached one client',
         () => {
-          const path = join(a.dir, 'loot-test.txt');
+          winner=searchers.find(c=>existsSync(join(c.dir,'loot-test.txt')));
+          if(!winner)return false;
+          const path = join(winner.dir, 'loot-test.txt');
           if (!existsSync(path)) return false;
           const receipt = readFileSync(path, 'utf8');
           if (receipt.includes('false')) throw Error(receipt);
-          if (existsSync(join(b.dir, 'loot-test.txt'))) throw Error('Unexpected second loot delivery');
+          if (clients.some(c=>c!==winner && existsSync(join(c.dir,'loot-test.txt')))) throw Error('Unexpected second loot delivery');
           const [section, status, before, after] = receipt.trim().split(' ');
           if (status !== 'true' || !(+after > +before)) return false;
           const [, verb, item, count, , ammo] = readFileSync(join(worker.dir, 'results.txt'), 'utf8')
@@ -870,16 +963,21 @@ try {
             .split(' ');
           if (verb !== 'item' || item !== section || +after - +before !== +count * Math.max(1, +ammo))
             return false;
-          result.combat.loot = { section, before: +before, after: +after, recipient: a.label ?? a.id };
+          result.combat.loot = { section, before: +before, after: +after, recipient: winner.label ?? winner.id };
           return true;
         },
         6000,
       );
+      if(values.contest)await check('only one client won the same item',()=>{
+        const loser=clients.find(c=>c!==winner);
+        return status(winner).startsWith('accepted ') && status(loser).startsWith('declined ') &&
+          status(winner).split(' ')[1]===status(loser).split(' ')[1] && !existsSync(join(loser.dir,'loot-test.txt'));
+      },4500);
       const ledger=new DatabaseSync(join(root,'data/world.sqlite'),{readOnly:true});
       try {
         await check('only the looting character acknowledged the transfer',()=>{
           const rows=ledger.prepare('SELECT character_id,r.section,acknowledged FROM loot_receipts r JOIN inventory_items i ON r.id=i.id AND r.character_id=i.owner AND r.section=i.section AND r.ammo=i.ammo AND r.count=i.count AND r.condition=i.condition').all();
-          return rows.length===1 && rows[0].character_id===a.welcome.characterId &&
+          return rows.length===1 && rows[0].character_id===winner.welcome.characterId &&
             rows[0].section===result.combat.loot.section && rows[0].acknowledged===1;
         },4000);
       } finally { ledger.close(); }
@@ -965,7 +1063,7 @@ try {
         'replicas.txt',
         'replica.txt',
         'travel.txt',
-        'loot-test.txt',
+        'loot-test.txt','loot-status.txt','loot-wait.txt','animations.txt',
         'aim.txt',
         'weapon-test.txt',
         'sky-target.txt',

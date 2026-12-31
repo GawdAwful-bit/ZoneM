@@ -71,7 +71,7 @@ async function pair(values) {
       ? (await import(pathToFileURL(resolve(values[c.id], 'payload/client/bridge.mjs')))).startBridge
       : startBridge;
     if (packaged)
-      for (const file of ['zonem.script', 'zonem_render.script'])
+      for (const file of ['zonem.script', 'zonem_render.script', 'zonem_loot.script'])
         if (!existsSync(join(gameRoot(c.id), 'gamedata/scripts', file)))
           throw Error('Package missing ' + file);
   }

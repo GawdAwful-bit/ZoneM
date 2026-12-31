@@ -1,6 +1,6 @@
 # Experimental host combat
 
-Enable `npcCombat=true` only on disposable simulation workers. The setting defaults to false and is incompatible with `persistSimulation=true`. The private host gives up to eight active players per zone an invisible-to-clients native stalker target. It suppresses movement, autonomous combat, inventory collection and normal interaction, strips starting items, and omits those targets from the published population. This lets ordinary Anomaly enemies evaluate relations, visibility and attacks against the accepted player positions. These targets use the worker actor's community. They can still influence AI and scripted state. Never use them in a world you intend to keep.
+Enable `npcCombat=true` only on disposable simulation workers. The setting defaults to false. Experimental persistent workers wait for native target cleanup before committing a save. The private host gives up to eight active players per zone an invisible-to-clients native stalker target. It suppresses movement, autonomous combat, inventory collection and normal interaction, strips starting items, and omits those targets from the published population. This lets ordinary Anomaly enemies evaluate relations, visibility and attacks against the accepted player positions. These targets use the worker actor's community. They can still influence AI and scripted state. Never use them in a world you intend to keep.
 
 The server gives each active connection a random target handle, scoped to its current worker. The host accepts only recent position snapshots, retires departed targets, attributes incoming hits to the struck handle, and reports the raw native power and direction. The server routes matching pending hits only to that session. The receiving game submits each event once using its own actor as the local source placeholder and a torso bone, leaving local armor, wounds and health callbacks in effect. A native attacker ID is meaningful only on the host. It cannot identify the same object on a client. Client armor and resulting health are still client-resolved. The Lua hit path cannot preserve bullet penetration or reconstruct precise bone hits, and the placeholder changes killer attribution.
 
@@ -21,3 +21,9 @@ The paired `--ballistic --geometry CORDON_FOLDER` test on Windows observed the s
 ## Live mutant attack
 
 In a two-client dog-pack run the host registered two melee strikes from different dogs. The targeted player fell from 1.000 to 0.68343 health. The distant teammate remained at roughly 0.35 with a slight recovery and received no strike. This checks recipient routing in one pack, with one exposed player.
+
+## Shutdown and restoration
+
+Run `node harness/native-save.mjs <source-game> <new-worker> --combat` on an isolated copy. The test publishes a synthetic connection near a native stalker, waits for an online stand-in, kills a stock stalker and requests shutdown with the target still active. The worker freezes target creation, removes tracked targets and their items, waits for the engine objects to disappear and releases the callbacks before issuing a save. If cleanup cannot finish, the stop timeout leaves the previous generation in place.
+
+In a local DX11 run the expected dead stalker returned with its original ID after process replacement. The temporary target was absent from the restored population. This is an orderly shutdown check. An engine crash during a fight, residual story changes and conflicts with other mods still need validation.

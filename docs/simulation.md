@@ -57,7 +57,7 @@ One PC ran two independent DX11 player games and a third DX11 process for Anomal
 - Only Cordon and the optional Garbage map are supported. Other exits are outside the multiplayer session.
 - The host sends poses, health, visual references and targets. Rendered models have limited animation coverage. Dialogue, trade, quests and replica collisions are still missing.
 - The server checks the shot direction from an engine fire callback against approximate body bounds. It optionally checks static Cordon geometry. The host game processes damage. Spread, bullet travel, penetration, equipment and hit zones do not have full fidelity. Player weapon reports are trusted. Anomaly attributes these hits to the simulation actor. Enemies cannot yet independently perceive, target or damage each connected player.
-- Use within 2.5 metres requests the first eligible item from the nearest body. The host draws from native corpse inventory or the stock mutant loot roll. Only selected food, attachment and ammunition classes are transferable. Player inventory is local across launches. A disconnect while transferring an item can lose it. Weapon drops, full inventory menus, harvest requirements and exact item metadata need further work. Use disposable sessions.
+- Use within 2.5 metres opens the [host-backed item list](loot.md). Equipment, quest items, hunting-kit bonuses, dropped weapons and exact item metadata remain incomplete. Player inventory survives process replacement only through an appropriate native save. Use disposable sessions.
 
 ## Hit reactions
 
@@ -72,3 +72,13 @@ In the local DX11 run both bandit skeletons returned to walking after the stock 
 The host reports separate impact and attack counters. A weapon discharge and a rapid set of projectile callbacks can describe the same shot, so the host coalesces attack observations within 120 ms. Mutant melee-state changes are coarse cues. They cannot describe every swing. Only the separate damage callback can cause a wound. A dying character uses the stock opening motion before the static prone pose. Physics ragdolls remain unsynchronized.
 
 Run the native paired test with `--held --combat` to check actual hand attachment, fire, downing, revival, native loot delivery and ledger ownership. In the local 2026-12-30 run the second game measured a PM origin 8.74 cm from the grip on the first player's skeleton. The measured forward vector was approximately (1.000, 0.010, 0.002) during the pistol aim cycle. Other supported weapon meshes still need real-client checks. All models are loaded from the local verified game.
+
+## Simultaneous travel
+
+Use the paired harness with a disposable Cordon worker and add `--garbage <second-worker> --simultaneous --duplicate`. On Windows both real games loaded Garbage while its first host was starting. The server sent both transfer replies after one shared worker became ready. The players saw each other in Garbage, split across both maps and returned on their original connections. There was exactly one worker for each map. A separate TLS connection reusing the first player's invite received ALREADY_ONLINE and both games stayed connected. The duplicate attempt used a protocol client.
+
+The additional stock Darkscape and Agroprom locations have separate worker and geometry checks. The two-game simultaneous travel result applies to Cordon and Garbage only.
+
+## Remote firing
+
+Add `--firing --held` to the paired native check. A real PM discharge moved the hand of the remote player by 10.27 cm over 27 sampled frames, using the stock 367 ms firing motion. The attachment returned to an idle cycle. The host also publishes active PM, AK-74 and BM-16 weapons on living stalkers, using the independent attack serial for discharge. Unrecognized models stay hidden. A simultaneous wound takes priority over firing. The [renderer tests](../test/renderer.test.mjs) cover that overlap.

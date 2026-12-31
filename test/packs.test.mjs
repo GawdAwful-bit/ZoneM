@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { copyFile, lstat, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, link, lstat, mkdir, mkdtemp, open, readFile, rename, rm, rmdir, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
@@ -174,6 +174,41 @@ test('existing pack destination is kept and earlier installations in the same ca
   await assert.rejects(lstat(join(parent, 'common')), { code: 'ENOENT' });
 });
 
+async function failSoundWrite(t, root, replacement) {
+  const handle = await open(join(root, 'test-handle'), 'wx');
+  const prototype = Object.getPrototypeOf(handle);
+  const write = prototype.writeFile;
+  await handle.close();
+  t.mock.method(prototype, 'writeFile', async function (bytes, ...args) {
+    if (!Buffer.isBuffer(bytes) || !bytes.equals(sound)) return write.call(this, bytes, ...args);
+    await write.call(this, replacement ?? bytes.subarray(0, 9), ...args);
+    throw Object.assign(new Error('Injected pack write failure'), { code: 'EIO' });
+  });
+}
+
+test('rollback removes a verified partial write and earlier assets', async (t) => {
+  const { root, game } = await workspace(t);
+  await failSoundWrite(t, root);
+  await assert.rejects(installPacks(game, manifest([pack('main', [decal, wind])]),
+    ({ path }) => path === decal.path ? texture : sound), { code: 'EIO' });
+  await assert.rejects(lstat(join(game, 'gamedata')), { code: 'ENOENT' });
+});
+
+test('rollback leaves a changed partial file and reports its path while removing earlier assets', async (t) => {
+  const { root, game } = await workspace(t);
+  const edit = Buffer.from('local edit');
+  await failSoundWrite(t, root, edit);
+  await assert.rejects(installPacks(game, manifest([pack('main', [decal, wind])]),
+    ({ path }) => path === decal.path ? texture : sound), (error) => {
+    assert.ok(error instanceof AggregateError);
+    assert.equal(error.errors[0].code, 'EIO');
+    assert.match(error.message, /Game\/gamedata\/sounds\/zonem_packs\/main\/wind\.ogg/);
+    return true;
+  });
+  assert.deepEqual(await readFile(join(game, 'gamedata/sounds/zonem_packs/main/wind.ogg')), edit);
+  await assert.rejects(lstat(join(game, 'gamedata/textures')), { code: 'ENOENT' });
+});
+
 test('rejects linked game descendants and never writes through a junction', async (t) => {
   const { root, game } = await workspace(t);
   const external = join(root, 'unrelated');
@@ -210,6 +245,40 @@ test('cleanup refuses a replaced directory link without following it', async (t)
   await symlink(external, join(parent, 'main'), process.platform === 'win32' ? 'junction' : 'dir');
   await assert.rejects(result.cleanup(), AggregateError);
   assert.deepEqual(await readFile(join(external, 'field', 'decal.dds')), texture);
+});
+
+test('cleanup refuses a replaced ordinary parent even if the original asset inode is moved back', async (t) => {
+  const { root, game } = await workspace(t);
+  const result = await installPacks(game, manifest([pack('main', [decal, wind])]),
+    ({ path }) => path === decal.path ? texture : sound);
+  const originalParent = join(game, 'gamedata', 'textures', 'zonem_packs', 'main');
+  const movedParent = join(root, 'moved');
+  await rename(originalParent, movedParent);
+  await mkdir(originalParent);
+  await rename(join(movedParent, 'field'), join(originalParent, 'field'));
+  await assert.rejects(result.cleanup(), /Pack parent directory was replaced/);
+  assert.deepEqual(await readFile(join(originalParent, 'field', 'decal.dds')), texture);
+  await assert.rejects(lstat(join(game, 'gamedata/sounds/zonem_packs/main/wind.ogg')), { code: 'ENOENT' });
+
+  // Restoring the original directory identity permits an explicit cleanup retry.
+  await rename(join(originalParent, 'field'), join(movedParent, 'field'));
+  await rmdir(originalParent);
+  await rename(movedParent, originalParent);
+  await result.cleanup();
+  await assert.rejects(lstat(originalParent), { code: 'ENOENT' });
+});
+
+test('cleanup reports a pack asset that acquired an additional hard link', async (t) => {
+  const { root, game } = await workspace(t);
+  const result = await installPacks(game, manifest([pack('main', [decal])]), () => texture);
+  const original = join(game, 'gamedata', result.assets[0].resource);
+  const other = join(root, 'local-copy.dds');
+  await link(original, other);
+  await assert.rejects(result.cleanup(), /Pack asset changed/);
+  assert.deepEqual(await readFile(original), texture);
+  assert.deepEqual(await readFile(other), texture);
+  await rm(other);
+  await result.cleanup();
 });
 
 test('concurrent attempts cannot overwrite the same pack destination', async (t) => {
@@ -358,7 +427,7 @@ test('play rejects missing local assets before game preparation and cleans packs
     await writeFile(path, contents);
   }
   await copyFile(new URL('../launcher/packs.mjs', import.meta.url), join(root, 'payload/launcher/packs.mjs'));
-  for (const name of ['zonem.script', 'zonem_render.script']) {
+  for (const name of ['zonem.script', 'zonem_render.script', 'zonem_loot.script']) {
     const relative = 'gamedata/scripts/' + name;
     for (const folder of [join(root, 'payload/client'), game]) {
       const path = join(folder, relative);

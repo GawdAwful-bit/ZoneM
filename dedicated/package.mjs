@@ -27,6 +27,7 @@ for (const file of [
   'zonem_host.script',
   'zonem_targets.script',
   'start.bat',
+  'supervisor.mjs',
   'setup.bat',
   'backup.mjs',
   'admin.mjs',
@@ -57,6 +58,7 @@ for (const file of [
   'simulation.mjs',
   'scene.mjs',
   'shot-policy.mjs',
+  'corpses.mjs',
   'geometry.mjs',
 ])
   cpSync(resolve(root, 'src', file), resolve(out, 'src', file));

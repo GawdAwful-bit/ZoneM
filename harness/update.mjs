@@ -33,6 +33,7 @@ if (arg === 'parent') {
     ...sample,
     'Game/gamedata/scripts/zonem.script',
     'Game/gamedata/scripts/zonem_render.script',
+    'Game/gamedata/scripts/zonem_loot.script',
   ]) {
     mkdirSync(join(root, name, '..'), { recursive: true });
     writeFileSync(join(root, name), 'keep');
@@ -50,7 +51,7 @@ if (arg === 'parent') {
   assert.ok(existsSync(preview), 'Updated WPF launcher failed to restart');
   assert.equal(readFileSync(join(root, 'payload/version.txt'), 'utf8').trim(), doc.version);
   for (const file of sample) assert.equal(readFileSync(join(root, file), 'utf8'), 'keep');
-  for (const name of ['zonem.script', 'zonem_render.script'])
+  for (const name of ['zonem.script', 'zonem_render.script', 'zonem_loot.script'])
     assert.deepEqual(
       readFileSync(join(root, 'Game/gamedata/scripts', name)),
       readFileSync(join(root, 'payload/client/gamedata/scripts', name)),

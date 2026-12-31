@@ -19,6 +19,13 @@ async function withRenderer(checks) {
       local ak74 = [[dynamics\weapons\wpn_ak74\wpn_ak74]]
       local bm16 = [[dynamics\weapons\wpn_bm16\wpn_bm16]]
       local gun_models = {[pm]=true,[ak74]=true,[bm16]=true}
+      local bandit = [[actors\stalker_bandit\stalker_bandit1a]]
+      local dog = [[monsters\dog\dog_brown]]
+      local zero_motion
+      local one_shots = {norm_torso_1_attack_0=367,cr_torso_1_attack_0=533,norm_torso_2_attack_0=533,
+        norm_torso_3_attack_0=533,norm_critical_hit_torso_0=2033,norm_death_0=1367,
+        stand_attack_0=417,critical_hit_torso_0=667,death_init=333}
+      local mutant_cycles = {stand_idle_0=true,stand_walk_fwd_0=true,stand_run_0=true}
       local function noop() end
       local function xyz(x,y,z) return {x=x,y=y,z=z} end
       local function plus(a,b) return xyz(a.x+b.x,a.y+b.y,a.z+b.z) end
@@ -45,7 +52,7 @@ async function withRenderer(checks) {
           exist=function(_,root,asset)
             assert(root=='$game_meshes$' and asset:sub(-4)=='.ogf')
             local model=asset:sub(1,-5)
-            assert(gun_models[model])
+            assert(gun_models[model] or model==bandit or model==dog)
             return model~=reject_gun
           end,
         }
@@ -75,6 +82,7 @@ async function withRenderer(checks) {
                 asset==[[actors\stalker_neutral\stalker_neutral_1]]
                 or asset==[[actors\stalker_neutral\stalker_neutral_1_mask]]
                 or asset==[[actors\stalker_neutral\stalker_neutral_2]]
+                or asset==bandit or asset==dog
               ))
               self.body = {
                 calls={}, gun_creates=0,
@@ -88,6 +96,7 @@ async function withRenderer(checks) {
                 end,
                 bone_id=function(_,bone)
                   if bone=='bip01_r_finger1' then return 0 end
+                  if bone=='bip01_head' then return 2 end
                   assert(bone=='bip01_r_finger11')
                   return reject_grip and 65535 or 1
                 end,
@@ -100,6 +109,7 @@ async function withRenderer(checks) {
                 end,
                 bone_position=function(body,bone)
                   if bone=='bip01_head' then return xyz(0,self.y+1.7,0) end
+                  if bone==2 then return xyz(0,self.y+(body.head_y or 1.7),0) end
                   if bone=='bip01_l_foot' then return xyz(0,self.y,0) end
                   local world=body:bone_transform(0)
                   if bone==0 or body.collapsed_tip then return world.c end
@@ -132,13 +142,16 @@ async function withRenderer(checks) {
                   }
                   return body.gun
                 end,
-                play_motion=function(body, motion, blend, rate)
+                play_motion=function(body, motion, blend, rate, callback)
                   assert(objects[name]==self and self.body==body)
-                  assert((unarmed[motion] or motion:match('^[%a]+_torso_[123]_aim_[023]$')) and rate==1)
-                  assert(blend or motion==idle)
-                  body.calls[#body.calls+1] = {motion, blend}
+                  local ready = motion:match('^norm_torso_[123]_idle_0$') or motion:match('^norm_torso_[123]_walk_0$') or
+                    motion:match('^norm_torso_[123]_run_0$')
+                  assert((unarmed[motion] or mutant_cycles[motion] or one_shots[motion] or ready or
+                    motion:match('^[%a]+_torso_[123]_aim_[023]$')) and rate==1, motion)
+                  assert(blend or motion==idle or one_shots[motion])
+                  body.calls[#body.calls+1] = {motion, blend, callback}
                   if motion==reject_motion then error('motion rejected') end
-                  return 0
+                  return motion~=zero_motion and (one_shots[motion] or 0) or 0
                 end
               }
               return self.body
@@ -165,6 +178,24 @@ async function withRenderer(checks) {
         for field in rows[1]:gmatch('%S+') do fields[#fields+1]=field end
         assert(#fields==10)
         return fields
+      end
+      local function combat_row(kind, id)
+        for _,row in ipairs(inspect_combat()) do
+          local fields={}
+          for field in row:gmatch('%S+') do fields[#fields+1]=field end
+          assert(#fields==11)
+          if fields[1]==kind and fields[2]==id then return fields end
+        end
+        error('no combat diagnostic for '..kind..' '..id)
+      end
+      local function peer_row(x, aim, attack, flags, held)
+        local rows=pose(x,0,0,0,nil,flags or 0)
+        rows[1].held,rows[1].aim,rows[1].attack=held or 'wpn_pm',aim,attack
+        return rows
+      end
+      local function npc_row(kind, x, aim, attack, impact, hp)
+        return {{id='npc', kind=kind, x=x, y=0, z=0, yaw=0, hp=hp or 1,
+          model=kind=='s' and bandit or dog, held='wpn_ak74', aim=aim, attack=attack, impact=impact}}
       end
       ${checks}
     `);
@@ -393,4 +424,100 @@ test('a failed grip update removes the gun and resumes the base gait', () => wit
   frame(200)
   check_motions(idle,'norm_torso_1_aim_0',idle,walk)
   near(objects[key].x,0.16)
+`));
+
+test('remote PM aims, shoots once per new serial, and recovers to the latest gait and aim state', () => withRenderer(`
+  accept(peer_row(0,false,10),0)
+  local body=objects[key].body
+  check_motions(idle,'norm_torso_1_idle_0')
+  accept(peer_row(0,true,10),50)
+  accept(peer_row(0,true,11),100)
+  check_motions(idle,'norm_torso_1_idle_0','norm_torso_1_aim_0','norm_torso_1_attack_0')
+  assert(body.calls[4][2]==false and type(body.calls[4][3])=='function')
+  accept(peer_row(0.15,false,12),300)
+  body.tip_x,body.tip_z=0.018,0.028
+  frame(350)
+  local row=combat_row('peer','peer')
+  assert(row[3]=='wpn_pm' and row[4]=='0' and row[5]=='shot' and row[7]=='11')
+  assert(tonumber(row[10])>0.01 and row[11]=='1')
+  frame(466)
+  check_motions(idle,'norm_torso_1_idle_0','norm_torso_1_aim_0','norm_torso_1_attack_0')
+  frame(467)
+  assert(combat_row('peer','peer')[6]=='norm_torso_1_walk_0')
+  accept(peer_row(0.15,true,12),500)
+  assert(combat_row('peer','peer')[6]=='norm_torso_1_aim_2')
+  accept(peer_row(0.15,true,13,1),520)
+  assert(combat_row('peer','peer')[6]=='cr_torso_1_attack_0')
+  accept(peer_row(0.15,false,14,1,'-'),550)
+  assert(not body.gun and combat_row('peer','peer')[5]=='gait')
+  assert(tonumber(combat_row('peer','peer')[7])==13)
+`));
+
+test('scene equipment can deliver PM fire metadata and skips a missing one-shot', () => withRenderer(`
+  equip('peer','wpn_pm',4,false,0)
+  accept(pose(0),0)
+  local body=objects[key].body
+  assert(combat_row('peer','peer')[7]=='0')
+  zero_motion='norm_torso_1_attack_0'
+  equip('peer','wpn_pm',5,true,100)
+  check_motions(idle,'norm_torso_1_idle_0','norm_torso_1_attack_0','norm_torso_1_aim_0')
+  assert(combat_row('peer','peer')[5]=='gait')
+  zero_motion=nil
+  equip('peer','wpn_pm',6,true,200)
+  frame(201)
+  assert(body.gun and combat_row('peer','peer')[7]=='0')
+`));
+
+test('fresh fire metadata can advance on a reused peer pose row', () => withRenderer(`
+  local same=peer_row(0,false,0)
+  accept(same,0)
+  same[1].aim,same[1].attack=true,1
+  accept(same,100)
+  check_motions(idle,'norm_torso_1_idle_0','norm_torso_1_attack_0')
+  accept(same,200)
+  frame(467)
+  check_motions(idle,'norm_torso_1_idle_0','norm_torso_1_attack_0','norm_torso_1_aim_0')
+`));
+
+test('an armed human NPC uses its stock firing cycle while flinch wins overlapping events', () => withRenderer(`
+  accept_population(npc_row('s',0,false,10,3),0)
+  local body=objects.zonem_population_npc.body
+  assert(body.gun.model==ak74 and body.calls[1][1]=='norm_torso_2_idle_0')
+  accept_population(npc_row('s',0,true,10,3),50)
+  assert(body.calls[2][1]=='norm_torso_2_aim_0')
+  accept_population(npc_row('s',0,true,11,3),100)
+  assert(body.calls[3][1]=='norm_torso_2_attack_0' and body.calls[3][2]==false)
+  body.tip_x,body.tip_z=0.02,0.031
+  frame(150)
+  local row=combat_row('npc','npc')
+  assert(row[5]=='shot' and row[7]=='11' and tonumber(row[10])>0.01 and row[11]=='1')
+  accept_population(npc_row('s',0,true,12,4),200)
+  assert(body.calls[4][1]=='norm_critical_hit_torso_0' and body.calls[4][2]==false)
+  body.head_y=1.5
+  frame(250)
+  assert(inspect_population()[1]:match(' 4 norm_critical_hit_torso_0 %d+ 0.20000 1 hit$'))
+  accept_population(npc_row('s',0.15,false,13,5),300)
+  assert(#body.calls==4 and combat_row('npc','npc')[5]=='hit')
+  accept_population(npc_row('s',0.30,false,12,4),780)
+  frame(850)
+  assert(body.calls[5][1]=='norm_torso_2_idle_0')
+  accept_population(npc_row('s',0.30,false,13,5),900)
+  assert(#body.calls==5)
+  accept_population(npc_row('s',0.30,false,14,5),950)
+  assert(body.calls[6][1]=='norm_torso_2_attack_0')
+  accept_population(npc_row('s',0.30,false,15,6,0),1000)
+  assert(not body.gun and body.calls[7][1]=='norm_death_0')
+`));
+
+test('mutant attacks remain native cycles and never mount a firearm', () => withRenderer(`
+  accept_population(npc_row('m',0,true,1,0),0)
+  local body=objects.zonem_population_npc.body
+  accept_population(npc_row('m',0,true,2,0),100)
+  assert(not body.gun and body.calls[2][1]=='stand_attack_0')
+  accept_population(npc_row('m',0,true,3,1),150)
+  assert(body.calls[3][1]=='critical_hit_torso_0')
+  frame(800)
+  assert(body.calls[4][1]=='stand_idle_0')
+  accept_population(npc_row('m',0,true,3,1),900)
+  assert(#body.calls==4)
 `));

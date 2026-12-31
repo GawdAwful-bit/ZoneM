@@ -55,6 +55,7 @@ export function createZones({ start, enabled=['l01_escape','l02_garbage'] }) {
     shoot(pose, action, now, geometry) {
       return at(pose?.level)?.shoot(pose, action, now, geometry);
     },
+    inspectState(pose,...args) {return at(pose.level)?.inspectState?.(pose,...args);},
     loot(pose, action, now, geometry,...receipt) {
       return at(pose?.level)?.loot(pose, action, now, geometry,...receipt);
     },

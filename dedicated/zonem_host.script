@@ -254,6 +254,12 @@ local function worker_wounded(npc,amount)
     end
 end
 
+local function held_weapon(npc)
+    local item=npc:active_item()
+    local section=item and item:section()
+    if section=='wpn_pm' or section=='wpn_ak74' or section=='wpn_bm16' then return section end
+end
+
 local function worker_sample(engine_id)
     local npc = level.object_by_id(engine_id)
     local key = npc and worker_resolve_id(npc)
@@ -277,8 +283,12 @@ local function worker_sample(engine_id)
     if have_model and model ~= '-' then record.model = model end
     -- A missing visual should never invalidate every other entity in the frame.
     if not record.model then return end
-    local target
+    local target,held
     if alive then
+        if record.kind=='s' then
+            local valid,item=pcall(held_weapon,npc)
+            if valid then held=item end
+        end
         local ok, value = pcall(worker_target, npc, record.kind)
         if ok then target = value end
         if target and targets and targets.owns(target) then
@@ -293,7 +303,7 @@ local function worker_sample(engine_id)
     return {
         key = key, x = p.x, y = p.y, z = p.z, yaw = record.yaw or 0,
         hp = math.max(0, math.min(1, hp)), kind = record.kind, section = record.section,
-        model = record.model, target = target, impact = record.impact, attack = record.attack,
+        model = record.model, target = target, held = held, impact = record.impact, attack = record.attack,
     }
 end
 
@@ -355,7 +365,7 @@ local function worker_step(now)
     for _, row in ipairs(rows) do
         local target = row.target == actor_id and 'actor' or identities[row.target] or '-'
         lines[#lines + 1] = string.format('n %s %.4f %.4f %.4f %.8f %.5f %s %s %s %s',
-            row.key, row.x, row.y, row.z, row.yaw, row.hp, row.kind, row.section, row.model, target) .. (row.attack and (' '..(row.impact or 0)..':'..row.attack) or row.impact and (' '..row.impact) or '')
+            row.key, row.x, row.y, row.z, row.yaw, row.hp, row.kind, row.section, row.model, target) .. (row.held and (' '..(row.impact or 0)..':'..(row.attack or 0)..':'..row.held) or row.attack and (' '..(row.impact or 0)..':'..row.attack) or row.impact and (' '..row.impact) or '')
     end
     if not worker_publish(lines) then return false end
     worker_seq = next_seq
@@ -675,19 +685,28 @@ local function respond(text)
 end
 
 local function serve(verb,npc,weapon,ray)
-    if verb=='loot' and not npc:alive() then
+    if not npc then return 'none' end
+    if (verb=='inspect' or verb=='claim') and not npc:alive() then
+        local rows={}
         for _,row in ipairs(body_items(npc)) do
             local class=ini_sys:r_string_ex(row.section,'class')
             if (class=='II_FOOD' or class=='II_ATTCH' or class=='AMMO_S') and
                 not ini_sys:r_bool_ex(row.section,'quest_item') and row.ammo<=100 and
                 (class~='AMMO_S' or row.ammo>0) and
                 (row.condition==1 or utils_item.is_degradable(nil,row.section)) then
-                local item=body_release(npc,row.token)
-                if item then
-                    return table.concat({'item',item.section,item.count,item.condition,item.ammo},' ')
+                if verb=='inspect' then
+                    rows[#rows+1]=table.concat({row.token,row.section,row.count,row.condition,row.ammo},',')
+                    if #rows>=64 then break end
+                elseif row.token==weapon then
+                    local item=body_release(npc,row.token)
+                    if item then
+                        return table.concat({'item',item.section,item.count,item.condition,item.ammo},' ')
+                    end
+                    break
                 end
             end
         end
+        if #rows>0 then return 'list '..table.concat(rows,' ') end
     elseif verb=='hit' and npc:alive() and weapon:match('^wpn_[%w_]+$') and ini_sys:section_exist(weapon) then
         local power=ini_sys:r_string_ex(weapon,'hit_power')
         local value=power and tonumber(power:match('^[%d%.]+'))
@@ -712,7 +731,10 @@ local function worker_shutdown()
     if quit_sent then return true end
     local request = read_file('quit.txt', 96)
     if not request then return false end
-    if targets then targets.clear(); targets=nil end
+    if targets and request ~= 'quit\n' then
+        if not targets.clear(time_global()) or not targets.safe_to_save() then return true end
+        targets=nil
+    end
     if request == 'quit\n' then
         quit_sent = true
         get_console():execute('quit')

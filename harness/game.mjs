@@ -36,7 +36,7 @@ export async function runGame(values, task = scenario, output, parent) {
   const root = resolve(values.root);
   const app = join(root, 'appdata');
   const directory = join(app, 'zonem');
-  const addons = ['zonem.script', 'zonem_render.script'].map((name) => ({
+  const addons = ['zonem.script', 'zonem_render.script', 'zonem_loot.script'].map((name) => ({
     target: join(root, 'gamedata', 'scripts', name),
     data: readFileSync(resolve('client/gamedata/scripts', name)),
   }));

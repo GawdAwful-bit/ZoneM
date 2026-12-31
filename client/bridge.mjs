@@ -10,7 +10,7 @@ const sceneID = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(i
 function readScene(data, connection) {
   if (data.length > 4096 || !data.endsWith('END\n')) return;
   const [header, ...lines] = data.trimEnd().split('\n');
-  const [key, seq, hp, weapon, loaded, reserve] = header.split(' ');
+  const [key, seq, hp, weapon, loaded, reserve, condition, aim] = header.split(' ');
   if (key !== connection || !Number.isSafeInteger(+seq) || !sceneID(weapon)) return;
   let strikeAck;
   const actions = [], received=[];
@@ -24,6 +24,7 @@ function readScene(data, connection) {
         type: x,
         id: y,
         count: +z,
+        ...(x==='claim' && {token:yaw}),
         ray: x === 'shot' ? line.split(' ').slice(5).map(Number) : undefined,
         position: x === 'drop' ? { x: +yaw, y: +health, z: +last } : undefined,
       });
@@ -31,7 +32,7 @@ function readScene(data, connection) {
   const message = {
     type: 'scene',
     seq: +seq,
-    inventory: { hp: +hp, weapon, loaded: +loaded, reserve: +reserve },
+    inventory: { hp: +hp, weapon, loaded: +loaded, reserve: +reserve, ...(condition!==undefined && {condition:+condition}), ...(aim==='1' && {aim:true}) },
     actions,
     ...(received.length && {received}), ...(strikeAck && {strikeAck}),
   };
@@ -71,7 +72,7 @@ function writeScene(frame, connection, pending, loot) {
       )
         throw Error('Invalid NPC identity');
       lines.push(
-        ['n', p.id, p.x, p.y, p.z, p.yaw, p.hp, p.kind, p.section, p.model, p.target || '-', p.impact ?? 0,p.attack??0].join(' '),
+        ['n', p.id, p.x, p.y, p.z, p.yaw, p.hp, p.kind, p.section, p.model, p.target || '-', p.impact ?? 0,p.attack??0,...(p.held && ['wpn_pm','wpn_bm16','wpn_ak74'].includes(p.held)?[p.held]:[])].join(' '),
       );
     }
     for (const d of frame.drops) {
@@ -88,8 +89,25 @@ function writeScene(frame, connection, pending, loot) {
     }
     for (const p of frame.peers) {
       if (!sceneID(p.id) || !Number.isFinite(p.hp) || !Number.isSafeInteger(p.shots)) continue;
-      lines.push(['p', p.id, p.hp, p.shots, ['wpn_pm','wpn_ak74','wpn_bm16'].includes(p.weapon)?p.weapon:'-'].join(' '));
+      lines.push(['p', p.id, p.hp, p.shots, ['wpn_pm','wpn_ak74','wpn_bm16'].includes(p.weapon)?p.weapon:'-',...(p.aim?[1]:[])].join(' '));
     }
+  }
+  if(frame?.body) {
+    const {target,revision,rows,outcome}=frame.body;
+    if(target!==undefined) {
+      if(!sceneID(target)||!Number.isSafeInteger(revision)||revision<1||!Array.isArray(rows)||rows.length>64)
+        throw Error('Invalid corpse list');
+      lines.push(['b',target,revision,Number.isSafeInteger(frame.body.request)?frame.body.request:0].join(' '));
+      for(const row of rows) {
+        if(!sceneID(row.token)||typeof row.section!=='string'||!/^[a-zA-Z0-9_.-]{1,96}$/.test(row.section)||
+           !Number.isInteger(row.count)||row.count<1||row.count>16||!Number.isFinite(row.condition)||
+           row.condition<0||row.condition>1||!Number.isInteger(row.ammo)||row.ammo<0||row.ammo>100)
+          throw Error('Invalid corpse item');
+        lines.push(['i',row.token,row.section,row.count,row.condition,row.ammo].join(' '));
+      }
+    }
+    if(outcome && Number.isSafeInteger(outcome.seq) && sceneID(outcome.token))
+      lines.push(['c',outcome.seq,outcome.token,outcome.accepted===true?1:0].join(' '));
   }
   for (const p of loot.values()) lines.push(['r', p.id ?? p.seq, p.section, p.count, p.condition, p.ammo,p.scope ?? '-'].join(' '));
   for (const [id, count] of pending) lines.push(['w', id, count].join(' '));

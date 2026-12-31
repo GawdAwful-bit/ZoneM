@@ -16,10 +16,12 @@ Update this file in the same change as each milestone. Link the test or report t
 - [x] Create a world-space character per visible remote ID using [Monolith attachments](client/gamedata/scripts/zonem_render.script). Verified movement in both directions, facing, departure and both clients' screenshots in Cordon using a common model.
 - [x] Smooth position and heading updates, interpolate across the heading wrap and expire stale models. [Renderer tests](test/pair.test.mjs)
 - [x] Exercise re-entry under a persistent character ID, disconnect recovery under 120 ms simulated round-trip latency, process replacement with a surviving peer, and map changes in real clients. [Paired harness](harness/playtest.mjs)
-- [ ] Verify duplicate login denial while two real clients compete for one account and exercise simultaneous map changes.
+- [x] Reject a duplicate TLS login while two real clients are online. Verify simultaneous map changes on the original connections. [Paired travel checks](docs/simulation.md#simultaneous-travel)
+- [ ] Exercise duplicate account denial using two independently launched games both trying to play as the same character.
 - [x] Add movement-driven walk, run and idle cycles with [renderer tests](test/renderer.test.mjs). Confirm visual quality during player testing.
 - [x] Show a crouched remote skeleton and switch between allowlisted local outfit models. Replicate an armed indicator. Confirm a test crouch with a measured change in remote head-to-foot height.
 - [x] Attach a stock PM to the remote hand and read its position and orientation from the second game. Test gun removal and allowlisted PM, AK-74 and BM-16 models in the [renderer suite](test/renderer.test.mjs).
+- [x] Drive remote PM firing from confirmed shots, sample hand displacement and restore the preceding gait. [Live checks](docs/simulation.md#remote-firing)
 - [ ] Match additional outfits and held weapons, aiming and reload animations. Confirm remote representations cannot independently fight, talk, loot, alter saves or block simulation. Test large crowds and define visual budgets.
 
 ## 1B. Installation and server browser · playtest
@@ -31,7 +33,8 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] List saved private invitations with ping and population and keep game files out of the launcher ZIP.
 - [x] Generate TLS certificates and private invites for local and forwarded addresses, with a separate optional Windows Firewall helper. [Provisioning tests](test/provision.test.mjs)
 - [x] Expose tick rate, visibility settings, live ban lists, health and audit reports, character persistence and [backup management](docs/backups.md). [Server settings](docs/dedicated.md)
-- [ ] Add configurable maps and map rotation.
+- [x] Configure up to four separately provisioned simulation maps with [verified stock portals](docs/map-verification.md).
+- [ ] Add optional map rotation.
 - [x] Show compatibility and map, preflight credentials and automatically start fresh Cordon sessions from **Join server**. Check loopback TLS, two independent launcher installations and server restart recovery. [Playtest harness](harness/playtest.mjs)
 - [x] Return a server manifest for the pinned game, engine, optional geometry and module schemas. Verify the supported game files before launch. [Content tests](test/content.test.mjs)
 - [x] Resolve and verify optional server-selected [sound and texture packs](docs/packs.md) from local files. Test preflight, dependency resolution and safe cleanup.
@@ -72,6 +75,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Route a live dog pack’s melee damage to the attacked player only. [Two-client evidence](docs/targeting.md).
 - [ ] Expand individual player targeting to the full host population. Verify independent targeting, return fire, mutant attacks and damage received by the correct player. Preserve Anomaly's loot menu, tool requirements and item metadata.
 - [x] Preserve a native stalker corpse and its identity through a clean, full process restart using opt-in [native saves](docs/worker-saves.md). Reproduce with the [restart harness](harness/native-save.mjs).
+- [x] Drain temporary combat targets before a native save and restore the same corpse after a host restart. [Host save test](docs/targeting.md#shutdown-and-restoration)
 - [ ] Check all creature families, late joins, stale data, simultaneous looting, missing visuals, distant squads and recovery after a host restart. [Simulation limits](docs/simulation.md#current-limits)
 - [x] Keep player sessions connected across Cordon and Garbage. Reuse a shared process on arrival, isolate players on different maps, reunite them and return to the original Cordon session. [Two-map harness](docs/simulation.md#cordon-and-garbage)
 - [x] Verify [four stock routes and two live workers](docs/map-verification.md) with map-specific geometry, clean shutdown and continued simulation without players.
@@ -91,6 +95,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Queue confirmed NPC loot for the authenticated character in SQLite and deduplicate completed deliveries. [Receipts and boundaries](docs/loot.md) and [reconnect tests](test/limits.test.mjs).
 - [x] Commit native corpse grants and persistent delivery receipts together. Test single ownership, [transactional pickups and transfers](docs/inventory.md) through separate database connections.
 - [x] Resume a matching [native player checkpoint](docs/launcher.md#optional-native-checkpoint-resume) after replacing a real game process. Verify looted buckshot in the loaded backpack without a second server grant.
+- [x] Inspect real corpse contents and contest one selected stock item in two games with a single acknowledged receipt. [Loot checks](docs/loot.md)
 - [ ] Implement the remaining native inventory integration for equipment, containers, pickups, drops and transfers. Race two clients for the same item and test disconnects mid-transfer.
 - [x] Gate PM damage on matching magazine evidence and exercise delayed observations, replay rejection and reloads. [Shot policy](docs/shot-policy.md)
 - [ ] Validate weapon use, ammunition, damage, hazards, healing, death and corpse state on the server. Test simultaneous hits and latency compensation.
@@ -105,6 +110,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Add opt-in [local operator controls](docs/admin.md) and [admission and abuse tests](test/limits.test.mjs).
 - [x] Test ban, unban, status, restart, stop and audit completion through [separate operator and server processes](test/cli-admin.test.mjs). Include committed worker saves in [offline backups](docs/backups.md).
 - [x] Restrict local status and moderation channels to their assigned commands. Exercise role forgery and owner-only commands in [operator tests](test/admin.test.mjs).
+- [x] Add an optional [bounded server supervisor](docs/supervisor.md) and verify clean stop and restart behavior with [process tests](test/supervisor.test.mjs).
 - [ ] Test real delegated OS accounts and supervised recovery with live players.
 - [x] Add [versioned lifecycle events and private module settings](docs/modules.md) on main after 0.4. Verify a [separate example](examples/visits.mjs) upgrading from schema 1 to 2, stable character IDs, observer rollback and failure reports on a [dedicated server](test/dedicated.test.mjs). The signed 0.4 playtest remains unchanged.
 
