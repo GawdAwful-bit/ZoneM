@@ -25,6 +25,17 @@ local function describe(sim, engine_id, section)
     local object = sim:object(engine_id)
     if not object or object.id ~= engine_id or object:section_name() ~= section then return '?' end
     local member = se_load_var(engine_id, object:name(), member_key)
+    -- A native death unlinks the member and can release the last member's
+    -- group. The saved member tag still binds this exact CSE to its owner.
+    if member and record_matches(member, object) and tag(member.group) and member.group ~= member.tag and
+        object.online == true and object:alive() == false then
+        local body = level.object_by_id(engine_id)
+        if body and body:id() == engine_id and body:name() == object:name() and body:section() == section and
+            body:alive() == false and body:death_time() > 0 then
+            return member.group .. ':' .. member.tag .. ':dead'
+        end
+        return '?:' .. member.group .. ':' .. member.tag
+    end
     local group_id = object.group_id
     local group = id(group_id) and sim:object(group_id)
     if not group then

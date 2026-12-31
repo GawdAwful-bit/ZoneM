@@ -238,6 +238,14 @@ test('Lua emits trusted tags only from the matching ALife group and explicit unt
       incomplete = evidence(sim, 21, 'stock')
       objects[21].group_id = 65535
       departed = evidence(sim, 21, 'stock')
+      local member = objects[21]
+      member.online, member.alive = true, function() return false end
+      local body = { id = function() return 21 end, name = member.name, section = member.section_name,
+        alive = function() return false end, death_time = function() return 20 end }
+      level = { object_by_id = function() return body end }
+      detached_body = evidence(sim, 21, 'stock')
+      body.death_time = function() return 0 end
+      no_death = evidence(sim, 21, 'stock')
       USE_MARSHAL = false
       no_marshal = evidence(sim, 40, 'stock')
     `);
@@ -245,7 +253,75 @@ test('Lua emits trusted tags only from the matching ALife group and explicit unt
     assert.equal(lua.ctx.ordinary, ' squad=-');
     assert.equal(lua.ctx.wrong_section, ' squad=?');
     assert.equal(lua.ctx.incomplete, ` squad=?:${squad.id}:${squad.commander}`);
+    assert.equal(lua.ctx.detached_body, ` squad=${squad.id}:${squad.commander}:dead`);
+    assert.equal(lua.ctx.no_death, ` squad=?:${squad.id}:${squad.commander}`);
     assert.equal(lua.ctx.departed, ` squad=?:${squad.id}:${squad.commander}`);
     assert.equal(lua.ctx.no_marshal, ' squad=?');
   } finally { lua.global.close(); }
+});
+
+const body = (id, member) => row(id, squad.id + ':' + member + ':dead').replace(' 1 s ', ' 0 s ');
+
+test('a detached commander stays visible, survivors keep their native leader and a stale save cannot revive him', (t) => {
+  const { dir, authority, gate } = fixture(t);
+  const [a, b, c] = squad.members;
+  const survivors = { ...squad, commander: b, members: [b, c] };
+  const living = row('leader', proof(a));
+  const death = body('leader', a);
+  const second = row('next', proof(b, survivors));
+  const source = attachSquadPopulation(gate, owner);
+  t.after(source.close);
+  assert.ok(source.ingest(frame(1, [living]), 1));
+  const before = source.get('leader', 1);
+  assert.ok(source.ingest(frame(2, [second, death]), 2));
+  assert.equal(source.get('leader', 2).hp, 0);
+  assert.equal(source.get('leader', 2).storyKey, before.storyKey);
+  assert.notEqual(source.get('leader', 2).migrationRevision, before.migrationRevision);
+  assert.equal(source.get('next', 2).hp, 1);
+  assert.ok(source.ingest(frame(3, [death, second]), 3));
+  assert.equal(authority.revision(squad.id, owner), 2);
+  assert.equal(authority.begin(squad.id, {source: owner, expectedRevision: 2,
+    destination: {level:'l02_garbage', world:key('2')}, checkpoint:'e'.repeat(64)}), undefined);
+  const db = openSquadAuthority(join(dir, 'squads.sqlite'));
+  try {
+    const fresh = attachSquadPopulation(createSquadPublication({authority: db}), owner);
+    t.after(fresh.close);
+    assert.ok(fresh.ingest(frame(1, [living, row('next', proof(b))]), 4));
+    assert.equal(fresh.get('leader', 4), undefined);
+    assert.equal(fresh.get('next', 4), undefined);
+    assert.ok(fresh.ingest(frame(2, [death, second]), 5));
+    assert.equal(fresh.get('leader', 5).hp, 0);
+    assert.ok(fresh.get('next', 5));
+    assert.ok(fresh.ingest(frame(3, [body('next', b), body('final', c)]), 6));
+    assert.equal(fresh.get('next', 6).hp, 0);
+    assert.equal(fresh.get('final', 6).hp, 0);
+    assert.equal(authority.revision(squad.id, owner), 3);
+    assert.equal(source.get('leader', 6), undefined);
+  } finally { db.close(); }
+});
+
+test('wrong owners, duplicate tags, live bodies, foreign members and transfers cannot record a casualty', (t) => {
+  const { authority, gate } = fixture(t);
+  const a = squad.commander;
+  const dead = body('victim', a);
+  const source = attachSquadPopulation(gate, owner);
+  const clone = attachSquadPopulation(gate, {...owner, world:key('3')});
+  t.after(source.close);
+  t.after(clone.close);
+  assert.ok(clone.ingest(frame(1, [dead]), 1));
+  assert.equal(clone.get('victim', 1), undefined);
+  for (const [index, rows] of [
+    [dead, body('other', a)], [dead, row('alive', proof(a))],
+    [row('victim', squad.id + ':' + a + ':dead')], [body('victim', key('9'))],
+    [dead + ':ignored'],
+  ].entries()) {
+    assert.ok(source.ingest(frame(index + 1, rows), index + 1));
+    assert.equal(source.get('victim', index + 1), undefined);
+    assert.equal(authority.revision(squad.id, owner), 1);
+  }
+  assert.ok(authority.begin(squad.id, {source: owner, expectedRevision: 1,
+    destination: {level:'l02_garbage', world:key('2')}, checkpoint:'e'.repeat(64)}));
+  assert.ok(source.ingest(frame(6, [dead]), 6));
+  assert.equal(source.get('victim', 6), undefined);
+  assert.equal(authority.inspect(squad.id).revision, 2);
 });

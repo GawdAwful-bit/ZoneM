@@ -11,6 +11,8 @@ function claim(value) {
   const aliases = group === '?' ? { group: member, member: commander } : { group, member };
   const contested = { group: hex(aliases.group) ? aliases.group : undefined,
     member: hex(aliases.member) ? aliases.member : undefined };
+  if (hex(group) && hex(member) && group !== member && value === `${group}:${member}:dead`)
+    return { group, member, dead: true, signature: 'dead' };
   const roster = list?.split(',');
   if (!hex(group) || !hex(member) || !hex(commander) || !roster || extra !== undefined ||
       roster.length > 64 || !roster.every((tag, index) => hex(tag) && tag !== group && (!index || tag > roster[index - 1])) ||
@@ -40,7 +42,7 @@ function decode(text, workerEpoch) {
 function conflicts(evidence) {
   const groups = new Map(), badGroups = new Set(), members = new Map(), badMembers = new Set();
   for (const proof of evidence.values()) {
-    if (proof.group) {
+    if (proof.group && !proof.dead) {
       const previous = groups.get(proof.group);
       if (!proof.signature || (previous && previous !== proof.signature)) badGroups.add(proof.group);
       groups.set(proof.group, proof.signature);
@@ -57,20 +59,39 @@ function conflicts(evidence) {
   return { badGroups, badMembers };
 }
 
-function authorizedRevision(authority, worker, proof) {
-  try {
-    const registered = authority.inspect(proof.group)?.squad;
-    if (registered?.commander === proof.commander && registered.members.length === proof.roster.length &&
-        registered.members.every((tag, index) => tag === proof.roster[index]))
-      return authority.revision(proof.group, worker);
-  } catch {
-    // A read failure cannot give the worker squad authority.
+function authorizedClaims(authority, worker, rows, evidence) {
+  const { badGroups, badMembers } = conflicts(evidence);
+  const claims = new Map(), groups = new Map();
+  for (const row of rows) {
+    const proof = evidence.get(row.id);
+    if (!proof?.signature || badGroups.has(proof.group) || badMembers.has(proof.member)) continue;
+    if (row.kind !== 's' || (!!proof.dead !== (row.hp === 0))) {
+      badGroups.add(proof.group);
+      continue;
+    }
+    if (!groups.has(proof.group)) groups.set(proof.group, []);
+    groups.get(proof.group).push(proof);
   }
+  for (const [group, proofs] of groups) {
+    if (badGroups.has(group)) continue;
+    const deaths = proofs.filter((p) => p.dead).map((p) => p.member);
+    const state = authority.observeRoster(group, worker, deaths);
+    if (!state) continue;
+    const { squad, dead, revision } = state;
+    const surviving = squad.members.filter((member) => !dead.has(member));
+    for (const proof of proofs) {
+      if (proof.dead ? dead.has(proof.member) :
+        (squad.commander === proof.commander || dead.has(squad.commander)) &&
+        surviving.length === proof.roster.length && surviving.every((member, i) => member === proof.roster[i]))
+        claims.set(proof, revision);
+    }
+  }
+  return claims;
 }
 
 /** Compose the existing story registry with a native, frame-bound squad publication gate. */
 export function createSquadPublication({ authority, storyRegistry } = {}) {
-  if (typeof authority?.inspect !== 'function' || typeof authority?.revision !== 'function')
+  if (typeof authority?.observeRoster !== 'function' || typeof authority?.revision !== 'function')
     throw new TypeError('A durable squad authority is required');
   const workers = new Map();
 
@@ -86,7 +107,6 @@ export function createSquadPublication({ authority, storyRegistry } = {}) {
     function project(worker, rows) {
       if (worker !== handle || !active() || !pending || rows.length !== pending.evidence.size) return [];
       const { evidence } = pending;
-      const { badGroups, badMembers } = conflicts(evidence);
       for (const [id, proof] of evidence) {
         if (!(proof.group || proof.member) || claimed.has(id)) continue;
         if (claimed.size >= maxClaimedIds) throw Error('Managed worker squad evidence capacity exceeded');
@@ -94,16 +114,14 @@ export function createSquadPublication({ authority, storyRegistry } = {}) {
       }
       const accepted = storyRegistry ? storyRegistry.project(storyHandle, rows) : rows;
       const allowed = [];
-      const revisions = new Map();
+      const revisions = authorizedClaims(authority, handle, accepted, evidence);
       for (const row of accepted) {
         const proof = evidence.get(row.id);
         if (!proof) continue;
         if (proof.untracked && !claimed.has(row.id)) {
           allowed.push({ row });
-        } else if (proof.signature && !badGroups.has(proof.group) && !badMembers.has(proof.member) && row.kind === 's') {
-          if (!revisions.has(proof.group)) revisions.set(proof.group, authorizedRevision(authority, handle, proof));
-          const revision = revisions.get(proof.group);
-          if (revision === undefined) continue;
+        } else if (revisions.has(proof)) {
+          const revision = revisions.get(proof);
           const key = `squad:${proof.group}:${proof.member}`;
           const previous = live.get(row.id);
           const same = !blocked && previous?.key === key && previous.revision === revision &&

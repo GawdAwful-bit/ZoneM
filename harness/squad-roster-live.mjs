@@ -76,7 +76,8 @@ function sameRoster(expected, actual) {
 
 export function projectNativeRoster(authority, world, roster) {
   if (!roster) return;
-  const saved = authority.inspect(roster.id);
+  const saved = authority.observeRoster(roster.id, world, []);
+  if (saved?.dead.size) return;
   if (!saved || !sameRoster(saved.squad, roster)) return;
   const revision = authority.revision(roster.id, world);
   if (revision !== undefined) return { ...roster, revision };
@@ -140,6 +141,7 @@ function frameReader(host, epoch, tag, signal) {
   };
 }
 
+import { attachSquadPopulation } from './squad-publication.mjs';
 import { connectSimulation } from '../src/simulation.mjs';
 import { createSquadPublication } from '../src/squad-publication.mjs';
 
@@ -177,7 +179,57 @@ async function verifyView(node, scope, roster, owning, gate, signal) {
   } finally {scene.close();}
 }
 
-export async function runNativeSquadRoster({ source, root, publication=false, signal = new AbortController().signal }) {
+// Only called for the fresh disposable worker created below. Require both
+// surviving members and the tagged corpse in the same accepted native frame.
+async function casualtyView(node, owner, baseline, gate, previous, signal) {
+  const source = attachSquadPopulation(gate, { ...owner, epoch: node.epoch });
+  const { roster, native } = baseline;
+  const dir = node.host.dir;
+  const results = join(dir, 'results.txt');
+  const input = join(dir, 'commands.txt');
+  const deadline = performance.now() + deadlineMs;
+  let marker = previous?.id, seq = 0, detail, lastShot = -Infinity, hitCount = 0;
+  try {
+    while (performance.now() < deadline) {
+      await delay(100, undefined, { signal });
+      const raw = read(join(dir, 'population-out.txt'), 4 * 1024 * 1024);
+      const now = performance.now();
+      if (!raw || !source.ingest(raw, now)) continue;
+      const matches = raw.split('\n').filter(line => line.includes(' squad=' + roster.id + ':'));
+      const rows = matches.map(line => source.get(line.split(' ')[1], now)).filter(Boolean);
+      const target = rows.find(row => row.storyKey === 'squad:' + roster.id + ':' + roster.commander);
+      detail = JSON.stringify({ suffixes: matches.map(line => line.split(' squad=')[1].split(':').slice(2)),
+        hp: rows.map(row => row.hp), hitCount });
+      if (!target || rows.length !== 3) continue;
+      requireEvidence(target.id.startsWith('e' + native.leader + '_') && (!marker || marker === target.id),
+        'Native commander lifetime changed');
+      marker = target.id;
+      if (target.hp === 0) {
+        requireEvidence(previous || hitCount > 0, 'Commander died before the first fixture hit');
+        requireEvidence(rows.filter(row => row.hp > 0).length === 2, 'Expected two surviving members');
+        const tags = rows.map(row => row.storyKey.split(':')[2]).sort();
+        requireEvidence(JSON.stringify(tags) === JSON.stringify([...roster.members].sort()), 'Roster tags changed');
+        return { id: marker, tags, hitCount, survivors: 2, hp: target.hp };
+      }
+      requireEvidence(!previous, 'The restored native commander is alive');
+      if (now - lastShot < 600 || hitCount >= 15) continue;
+      if (seq > 0) {
+        const reply = read(results) ?? '';
+        if (!reply.startsWith(seq + ' ')) continue;
+        requireEvidence(reply.trim() === seq + ' hit', 'Native PM shot rejected');
+      } else requireEvidence(!read(input) && !read(results), 'Unexpected previous worker command');
+      writeFileSync(input, (++seq) + ' hit ' + marker + ' wpn_pm 0 0 1\n');
+      lastShot = now;
+      hitCount++;
+    }
+    throw Error('Timed out checking native commander loss ' + detail);
+  } finally {
+    source.close();
+  }
+}
+
+export async function runNativeSquadRoster({ source, root, publication=false, casualty=false, signal = new AbortController().signal }) {
+  if (casualty) publication = true;
   signal = AbortSignal.any([signal, AbortSignal.timeout(480000)]);
   signal.throwIfAborted();
   ({ source, root } = allocate(source, root));
@@ -274,6 +326,22 @@ export async function runNativeSquadRoster({ source, root, publication=false, si
     const restored = await boot(ownerDir, selected.id);
     requireEvidence(restored.epoch !== first.epoch && restored.epoch !== second.epoch, 'Owner restart did not establish a fresh epoch.');
     await sample('owner restarted', restored, 'restored');
+    if (casualty) {
+      const gate = createSquadPublication({ authority });
+      report.casualty = await casualtyView(restored, owner, baseline, gate, undefined, signal);
+      requireEvidence(authority.revision(tag, owner) === 2, 'Expected one committed casualty');
+      report.cloneAfterLoss = await verifyView(second, clone, baseline.roster, false, gate, signal);
+      await restored.host.stop();
+      hosts.delete(restored.host);
+      authority.close();
+      authority = openSquadAuthority(journalPath);
+      const cold = await boot(ownerDir, selected.id);
+      requireEvidence(cold.epoch !== restored.epoch, 'Worker epoch did not advance after casualty');
+      const reopened = createSquadPublication({ authority });
+      report.restoredCasualty = await casualtyView(cold, owner, baseline, reopened, report.casualty, signal);
+      requireEvidence(authority.revision(tag, owner) === 2, 'Casualty was applied twice');
+      report.cloneAfterRestore = await verifyView(second, clone, baseline.roster, false, reopened, signal);
+    }
     await sample('both advancing after recovery', restored, 'restored');
     for (const host of hosts) {
       await host.stop();
@@ -296,9 +364,9 @@ export async function runNativeSquadRoster({ source, root, publication=false, si
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { values } = parseArgs({ options: { live: { type: 'boolean' }, publication: {type:'boolean'}, source: { type: 'string' }, root: { type: 'string' } } });
+  const { values } = parseArgs({ options: { live: { type: 'boolean' }, publication: {type:'boolean'}, casualty: {type:'boolean'}, source: { type: 'string' }, root: { type: 'string' } } });
   if (!values.live || !values.source || !values.root) {
-    console.error('Usage: node harness/squad-roster-live.mjs --live [--publication] --source DIR --root NEW_DIR');
+    console.error('Usage: node harness/squad-roster-live.mjs --live [--publication] [--casualty] --source DIR --root NEW_DIR');
     process.exitCode = 1;
   } else {
     const controller = new AbortController();

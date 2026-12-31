@@ -65,6 +65,17 @@ export function openSquadAuthority(path) {
     db.exec(`CREATE TABLE IF NOT EXISTS squad_workers (
       directory TEXT PRIMARY KEY, level TEXT NOT NULL, world TEXT NOT NULL UNIQUE
     ) STRICT`);
+    // The registration roster stays immutable. A native death retires one slot
+    // permanently and invalidates earlier actions, including an older checkpoint.
+    db.exec(`CREATE TABLE IF NOT EXISTS squad_deaths (
+      member_id TEXT PRIMARY KEY REFERENCES squad_authority_members(member_id),
+      squad_id TEXT NOT NULL REFERENCES squad_authority(id)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS squad_deaths_by_group ON squad_deaths(squad_id)`);
+    const casualties = db.prepare('SELECT member_id FROM squad_deaths WHERE squad_id = ? ORDER BY member_id');
+    const retire = db.prepare('INSERT INTO squad_deaths(member_id, squad_id) VALUES (?, ?)');
+    const advance = db.prepare(`UPDATE squad_authority SET revision = revision + 1
+      WHERE id = ? AND revision = ? AND lease IS NULL`);
     const resolveWorker=db.prepare(`INSERT INTO squad_workers(directory,level,world) VALUES(?,?,?)
       ON CONFLICT(directory) DO NOTHING`);
     const workerRow=db.prepare('SELECT level,world FROM squad_workers WHERE directory=?');
@@ -72,7 +83,8 @@ export function openSquadAuthority(path) {
     const lookup = db.prepare('SELECT * FROM squad_authority WHERE id = ?');
     const begin = db.prepare(`UPDATE squad_authority SET lease = ?, destination_level = ?, destination_world = ?,
       checkpoint = ?, revision = revision + 1 WHERE id = ? AND owner_level = ? AND owner_world = ?
-      AND revision = ? AND lease IS NULL AND revision < 9007199254740991`);
+      AND revision = ? AND lease IS NULL AND revision < 9007199254740991
+      AND NOT EXISTS (SELECT 1 FROM squad_deaths WHERE squad_id = squad_authority.id)`);
     const commit = db.prepare(`UPDATE squad_authority SET owner_level = destination_level, owner_world = destination_world,
       lease = NULL, destination_level = NULL, destination_world = NULL, checkpoint = NULL
       WHERE id = ? AND lease = ?`);
@@ -114,6 +126,33 @@ export function openSquadAuthority(path) {
       revision(id, worker) {
         const current = inspect(id);
         if (current && !current.transfer && sameWorld(worker, current.owner)) return current.revision;
+      },
+      observeRoster(id, worker, deaths) {
+        const observed = inspect(id);
+        if (!observed || observed.transfer || !sameWorld(worker, observed.owner) ||
+            !Array.isArray(deaths) || deaths.length > observed.squad.members.length ||
+            !deaths.every((member) => observed.squad.members.includes(member))) return;
+        const dead = new Set(casualties.all(id).map((row) => row.member_id));
+        const newlyDead = [...new Set(deaths)].filter((member) => !dead.has(member));
+        if (newlyDead.length) {
+          db.exec('BEGIN IMMEDIATE');
+          try {
+            if (!advance.run(id, observed.revision).changes) {
+              db.exec('ROLLBACK');
+              return;
+            }
+            for (const member of newlyDead) {
+              retire.run(member, id);
+              dead.add(member);
+            }
+            db.exec('COMMIT');
+            observed.revision++;
+          } catch (error) {
+            if (db.isTransaction) db.exec('ROLLBACK');
+            throw error;
+          }
+        } else if (lookup.get(id)?.revision !== observed.revision) return;
+        return { ...observed, dead };
       },
       begin(id, { source, expectedRevision, destination, checkpoint }) {
         const from = checkedWorld(source), to = checkedWorld(destination);
