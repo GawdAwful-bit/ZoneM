@@ -30,7 +30,7 @@ The [two-player Cordon playtest](docs/playtest.md) is limited to movement, visib
 - [ ] Add tick, visibility and access policy settings, map and backup management.
 - [x] Show compatibility and map, preflight credentials and automatically start fresh Cordon sessions from **Join server**. Check loopback TLS, two independent launcher installations and server restart recovery. [Playtest harness](harness/playtest.mjs)
 - [ ] Add per-server content manifests.
-- [ ] Validate a published update and interrupted install recovery, including version mismatches. Keep game archives, credentials, settings and saves out of distribution.
+- [ ] Test interrupted game installation recovery and version mismatches. Keep game archives, credentials, settings and saves out of distribution.
 - [x] Run two independent archive imports with the packaged bridges and server core on one PC. Both fresh DX11 clients passed all 19 [paired checks](docs/pair-setup.md#verified-package-run).
 - [ ] Verify two clean PCs joining a separately installed server through the launcher without editing files or using developer tools.
 
@@ -40,7 +40,7 @@ The [two-player Cordon playtest](docs/playtest.md) is limited to movement, visib
 - [x] Add opt-in listings, unlisted direct connections, passwords, favorites, history and private invites. Keep server publishing off by default. [Browser tests](test/browser.test.mjs)
 - [x] Persist a player signing key across launcher moves and renames. Authenticate each profile against its TLS session. [Protocol](docs/protocol.md)
 - [x] Pass all 32 checks in the [two-client discovery run](docs/playtest.md) with packaged DX11 clients, isolated identities and a local directory. Verify bidirectional motion, departure, restart recovery and server removal.
-- [x] Verify a signed full-package upgrade from the v0.2 ZIP, including the WPF restart, both installed scripts and preservation of test saves, invites and profile data. [Update harness](harness/update.mjs) and [rollback tests](test/swap.test.mjs)
+- [x] Verify a signed full-package upgrade from the v0.2 ZIP against the [published v0.3 prerelease](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.3.0-playtest.1), including the WPF restart, both installed scripts and preservation of test saves, invites and profile data. Run `node harness/update.mjs path/to/older-launcher.zip --github` on Windows to repeat against GitHub, or omit the flag for local signed artifacts. [Update harness](harness/update.mjs) and [rollback tests](test/swap.test.mjs)
 - [ ] Test a consenting public game host from a separate internet connection. Verify reachability, login, removal, sustained directory usage and rate limits. Test the update flow on a second PC.
 - [ ] Add identity backup and recovery UI. Persisting identities alone does not save characters or world state.
 

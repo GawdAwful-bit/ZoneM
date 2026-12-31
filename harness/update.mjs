@@ -8,20 +8,23 @@ import assert from 'node:assert/strict';
 import { available, stageUpdate } from '../launcher/updater.mjs';
 
 const [arg, folder] = process.argv.slice(2);
+const flags = process.argv.includes('--github') ? ['--github'] : [];
+const source = flags.length ? undefined : resolve('artifacts');
 if (arg === 'parent') {
-  execFileSync(process.execPath, [fileURLToPath(import.meta.url), 'child', folder], {
+  execFileSync(process.execPath, [fileURLToPath(import.meta.url), 'child', folder, ...flags], {
     windowsHide: true,
     stdio: 'inherit',
   });
 } else if (arg === 'child') {
-  await stageUpdate(folder, resolve('artifacts'), join(folder, 'updated.png'));
+  await stageUpdate(folder, source, join(folder, 'updated.png'));
 } else {
   if (!arg || process.platform !== 'win32') throw Error('Pass a previous Windows launcher ZIP.');
+  mkdirSync(resolve('.local'), { recursive: true });
   const root = mkdtempSync(resolve('.local/upgrade-'));
   execFileSync(join(process.env.ProgramFiles, '7-Zip/7z.exe'), ['x', '-o' + root, resolve(arg)], {
     windowsHide: true,
   });
-  const doc = await available(root, resolve('artifacts'));
+  const doc = await available(root, source);
   assert.ok(doc);
   const sample = ['Game/appdata/savedgames/test.scop', 'Servers/example.json', 'Profile/keep.txt'];
   for (const name of [
@@ -32,7 +35,7 @@ if (arg === 'parent') {
     mkdirSync(join(root, name, '..'), { recursive: true });
     writeFileSync(join(root, name), 'keep');
   }
-  const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), 'parent', root], {
+  const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), 'parent', root, ...flags], {
     env: { ...process.env, LOCALAPPDATA: join(root, 'Local') },
     windowsHide: true,
     stdio: 'inherit',
@@ -50,6 +53,6 @@ if (arg === 'parent') {
       readFileSync(join(root, 'Game/gamedata/scripts', name)),
       readFileSync(join(root, 'payload/client/gamedata/scripts', name)),
     );
-  assert.equal(await available(root, resolve('artifacts')), null);
+  assert.equal(await available(root, source), null);
   console.log('Full upgrade passed. Both scripts updated and saves, profile and invite preserved.');
 }
