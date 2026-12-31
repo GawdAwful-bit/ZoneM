@@ -150,6 +150,11 @@ test(
       timeout: 10000,
     });
     assert.equal(setup.status, 0, 'setup.bat did not complete');
+    const check = spawnSync('powershell.exe',
+      ['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File','allow-port.ps1','-CheckConfig'],
+      {cwd:output,encoding:'utf8',timeout:6000});
+    assert.equal(check.status,0,'firewall helper rejected generated settings');
+    assert.equal(check.stdout.trim(),'25371');
     assert.ok(setup.stdout.includes('Player invites:'));
     assert.ok(!/[a-f0-9]{64}|PRIVATE KEY/.test(setup.stdout + setup.stderr));
     const config = loadConfig(output);

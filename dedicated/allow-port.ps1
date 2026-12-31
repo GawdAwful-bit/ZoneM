@@ -4,7 +4,8 @@ param(
     [ValidateSet('Allow', 'Undo')]
     [string]$Apply,
     [int]$ApprovedPort,
-    [string]$ApprovedProfiles
+    [string]$ApprovedProfiles,
+    [switch]$CheckConfig
 )
 
 $ErrorActionPreference = 'Stop'
@@ -17,7 +18,8 @@ function Get-ConfiguredPort {
         throw 'server.cfg is missing. Run setup.bat first.'
     }
 
-    $allowed = @('name', 'host', 'port', 'maxPlayers', 'enabledModules', 'accounts', 'database', 'log', 'tlsCert', 'tlsKey', 'public', 'allowProfiles', 'directory', 'description', 'tags', 'region', 'passwordFile')
+    $allowed = @('name', 'host', 'port', 'maxPlayers', 'enabledModules', 'accounts', 'database', 'log', 'tlsCert', 'tlsKey', 'public', 'allowProfiles', 'directory', 'description', 'tags', 'region', 'passwordFile',
+        'tickRate', 'visibilityRadius', 'maxVisible', 'persistCharacters', 'operatorReports', 'bannedFile', 'geometryDir')
     $settings = [System.Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
     $utf8 = [System.Text.UTF8Encoding]::new($false, $true)
     try {
@@ -160,6 +162,10 @@ function Invoke-FirewallChange {
 }
 
 try {
+    if ($CheckConfig) {
+        Get-ConfiguredPort
+        exit 0
+    }
     if ($Apply) {
         Invoke-FirewallChange
         exit 0
