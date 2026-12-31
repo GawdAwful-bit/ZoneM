@@ -150,6 +150,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Verify [simultaneous engagements](docs/targeting.md#simultaneous-engagements) with a hidden worker. A bandit shot Alpha twice while a distant dog injured Bravo. A second run verified separate dog and boar attacks. Each client acknowledged only its own strikes. Loading still initializes DX11.
 - [x] Add an opt-in [worker startup trace](docs/renderer-worker.md) that distinguishes initialization, level resource uploads, frame updates and steady rendering. Check the trace against synthetic logs and pinned engine sources.
 - [x] [Trace a native worker through startup and shutdown](docs/renderer-worker.md#verification). Recovered a saved death on retry. The first recovery crashed after loading the level and needs further reproduction.
+- [x] Add an opt-in [DX11 capability probe comparison](docs/worker-dx11-probe.md) and a separate [scene dispatch comparison](docs/renderer-skip.md). Verify live savings separately.
 - [ ] Move the host simulation into a renderer-free runtime and support additional levels. The current host still runs a separate DX11 process.
 - [x] Distinguish [new actor lifetimes](docs/migration.md#dynamic-identity-across-worker-starts) across simultaneous worker starts and retain verified saved IDs after interruption.
 - [ ] Assign stable IDs and authoritative lifetimes to objects, NPCs, mutants, anomalies and interactables. Synchronize level transitions and verify extended clock drift, emissions and sleeping.
