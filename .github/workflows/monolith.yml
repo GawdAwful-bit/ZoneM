@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [control, worker, visual]
+        mode: [control, worker, visual, traced]
     runs-on: windows-2025-vs2026
     timeout-minutes: 60
     steps:
@@ -37,8 +37,11 @@ jobs:
       - name: Check exact source inputs and toolchain
         run: node harness/engine-probe.mjs --source engine --require-baseline
       - name: Apply ZoneM worker changes only to the worker build
-        if: matrix.mode == 'worker'
+        if: matrix.mode == 'worker' || matrix.mode == 'traced'
         run: node native/worker-mode.mjs engine --apply
+      - name: Add opt-in startup markers to the diagnostic worker only
+        if: matrix.mode == 'traced'
+        run: node native/renderer-worker.mjs engine worker --apply
       - name: Apply visual attachment changes to the experimental client only
         if: matrix.mode == 'visual'
         run: node native/visual-only.mjs engine --apply
