@@ -135,7 +135,8 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Invalidate stale hits and corpse inspections on a story character returning after withdrawal. [Authenticated handoff tests](test/migration-live.test.mjs) use simulated workers.
 - [x] Compare [stock portal coverage](docs/portal-coverage.md) with production routing and the initial 24 surface meshes. The stock game has 124 cross-map changers. Keep unverified routes gated.
 - [x] [Audit all 34 stock maps](docs/portal-batch.md). Static endpoint checks passed for all 82 scripted routes and 124 native changers. This does not enable additional routes.
-- [ ] Unify the underlying ALife worlds before relying on cross-map NPC identity, squad migration, story state or durable corpses. Extend portal coverage and geometry checks to the remaining maps.
+- [x] [Run a 54-leg native tour](docs/portal-live.md) in one worker, reaching all 33 connected maps and returning to Cordon. Verify movement on each settled arrival.
+- [ ] Unify the underlying ALife worlds before relying on cross-map NPC identity, squad migration, story state or durable corpses. Verify native trigger contact, quest gates and paired travel beyond the enabled routes.
 - [x] Trace the pinned engine startup and [check native build prerequisites and graphics imports](docs/engine.md).
 - [x] Compile a [pinned Monolith DX11 baseline and measure live graphics dependencies](docs/native-engine.md).
 - [x] Compile and inspect the [pinned control and patched DX11 executables](https://github.com/GawdAwful-bit/ZoneM/actions/runs/52895141426) on Windows.
