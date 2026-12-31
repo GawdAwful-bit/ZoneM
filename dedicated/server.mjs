@@ -97,7 +97,7 @@ export function loadConfig(directory) {
     persistCharacters: 'true',
     operatorReports: 'false',
     localAdmin:'false',
-    persistSimulation:'true',snapshotSeconds:'120',npcCombat:'false',nativeCheckpoints:'false',
+    persistSimulation:'true',snapshotSeconds:'120',npcCombat:'false',npcTargetLimit:'8',nativeCheckpoints:'false',
     enabledModules: '',
     accounts: 'accounts.json',
     bannedFile: 'bans.txt',
@@ -146,6 +146,7 @@ export function loadConfig(directory) {
     ['maxVisible', 1, 47],
     ['maxZoneWorkers',2,21],
     ['snapshotSeconds',30,3600],
+    ['npcTargetLimit',1,32],
   ]) {
     if (!/^\d+$/.test(config[key]) || Number(config[key]) < min || Number(config[key]) > max)
       throw Error(`${key} must be between ${min} and ${max}`);
@@ -412,7 +413,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
           ...(config.portalDir && {spawnPath:resolve(config.portalDir,'spawns/all.spawn')}) });
         let instance;
         try {
-          instance=connectSimulation(worker.dir,level,{npcCombat:config.npcCombat,registry:storyWorld.registry});
+          instance=connectSimulation(worker.dir,level,{npcCombat:config.npcCombat,targetLimit:config.npcTargetLimit,registry:storyWorld.registry});
         } catch(error) {
           await worker.stop();
           throw error;

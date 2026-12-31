@@ -190,8 +190,8 @@ void XRay::Engine::CalculateBonesThread()`],
     ['    for (const auto& snapshot : spatialsSnapshot)\n        snapshot.pKin->CalculateBones(TRUE);', `    for (const auto& snapshot : spatialsSnapshot)
         snapshot.pKin->CalculateBones(TRUE);
 
-    Fvector peerAnchors[8];
-    const unsigned peerCount = ZoneMCopyPeerBoneAnchors(g_pGameLevel, peerAnchors, 8);
+    Fvector peerAnchors[32];
+    const unsigned peerCount = ZoneMCopyPeerBoneAnchors(g_pGameLevel, peerAnchors, 32);
     if (peerCount)
         ZoneMCalculatePeerBones(spatialsSnapshot, peerAnchors, peerCount);`],
   ],
@@ -307,7 +307,7 @@ bool ZoneMPeerScheduleEnabled()
 
 struct ZoneMScheduleFrame
 {
-    Fvector positions[8];
+    Fvector positions[32];
     unsigned count = 0;
     ULONGLONG published = 0;
     const IGame_Level* level = nullptr;
@@ -346,7 +346,7 @@ bool ZoneMSchedulePeer(int slot, float x, float y, float z)
         pending.count = 0;
         return true;
     }
-    if (slot < 1 || slot > 8 || static_cast<unsigned>(slot) != pending.count + 1 ||
+    if (slot < 1 || slot > 32 || static_cast<unsigned>(slot) != pending.count + 1 ||
         !(x >= -100000.f && x <= 100000.f && y >= -100000.f && y <= 100000.f && z >= -100000.f && z <= 100000.f))
     {
         pending.count = 0;

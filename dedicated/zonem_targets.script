@@ -1,6 +1,6 @@
 -- Host-only player targets for the pinned Anomaly DX11 / Monolith build.
 local target_section = "sim_default_stalker_0"
-local target_limit, target_radius = 8, 2000
+local target_radius = 2000
 local retry_ms, settle_ms = 250, 100
 local target_running
 local function target_no_enemy() return false end
@@ -31,7 +31,11 @@ local function target_distance(a, b)
     return (a.x - b.x)^2 + (a.y - b.y)^2 + (a.z - b.z)^2
 end
 
-function start(host_active)
+function start(host_active, capacity)
+    local target_limit = capacity or 8
+    if type(target_limit) ~= "number" or target_limit < 1 or target_limit > 32 or target_limit%1 ~= 0 then
+        return nil, "target_limit"
+    end
     if target_running then return nil, "already_running" end
     if type(host_active) ~= "function" or host_active() ~= true then return nil, "host_gate" end
     local actor = db and db.actor

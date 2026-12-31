@@ -122,13 +122,14 @@ const fixture = `
     CAI_Stalker__BeforeHitCallback = stock
     rows = {{ id = 'guest', x = 0, y = 0, z = 0 }}
     assert(loadstring(source))()
-    controller = assert(start(function() return true end))
+    controller = assert(start(function() return true end, capacity))
 `;
 
-async function scenario(t, script) {
+async function scenario(t, script, capacity=8) {
   const lua = await Lua.create();
   t.after(() => lua.global.close());
   lua.ctx.source = source;
+  lua.ctx.capacity = capacity;
   await lua.doString(fixture);
   await lua.doString(script);
 }
@@ -509,4 +510,23 @@ test('target spawns use the private stock cross table and skip truncated cells',
     assert(servers[102].lvid==650 and servers[102].gvid==451)
     assert(servers[103]==nil and closed==3)
   `)
+});
+
+test('experimental 32-target worker keeps unique ownership and one distinct strike per peer',async t=>{
+  await scenario(t,`
+    local peers, ids = {}, {}
+    for i=1,33 do peers[i]={id='guest'..i,x=i*10,y=0,z=0} end
+    controller.update(peers,0)
+    for i=1,32 do
+        local target=assert(controller.object(peers[i].id))
+        assert(not ids[target:id()])
+        ids[target:id()]=true
+        local shooter=attacker(500+i,'stalker',i*10+5)
+        assert(CAI_Stalker__BeforeHitCallback(target,impact(shooter,hit.fire_wound,0.1),0)==false)
+    end
+    assert(not controller.object(peers[33].id))
+    local events=controller.update(peers,100)
+    assert(#events==32)
+    for i,e in ipairs(events) do assert(e.target==peers[i].id and e.source==500+i) end
+  `,32);
 });

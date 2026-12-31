@@ -97,7 +97,7 @@ test('pinned Monolith patch preflights and applies in a disposable checkout', {
   assert.match(level, /GameID\(\) != eGameIDSingle \|\| zoneMUpdateActiveObjects\)\s+psDeviceFlags.set\(rsDisableObjectsAsCrows, true\);/);
   assert.match(level, /ZONEM_WORKER_PEER_SCHEDULE/);
   assert.match(level, /GetTickCount64\(\) - zoneMSchedule.published > 1600/);
-  assert.match(level, /slot < 1 \|\| slot > 8/);
+  assert.match(level, /slot < 1 \|\| slot > 32/);
   const patched = file => readFileSync(join(root, 'src/xrGame',file),'latin1');
   assert.match(patched('level_script.cpp'), /def\("zonem_schedule_peer", &ZoneMSchedulePeer\)/);
   assert.match(patched('level_script.cpp'), /ZONEM_WORKER_PEER_LIGHT/);

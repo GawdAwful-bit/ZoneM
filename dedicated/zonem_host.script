@@ -70,7 +70,7 @@ local function parse_target_snapshot(raw)
         else
             local key,x,y,z=line:match('^([a-f0-9]+) ([%d%.%-]+) ([%d%.%-]+) ([%d%.%-]+)$')
             x,y,z=tonumber(x),tonumber(y),tonumber(z)
-            if timed or not key or #key~=32 or seen[key] or #peers>=8 or
+            if timed or not key or #key~=32 or seen[key] or #peers>=32 or
                 not x or not y or not z or not (math.abs(x)<=100000 and math.abs(y)<=100000 and math.abs(z)<=100000) then
                 return
             end
@@ -106,7 +106,7 @@ local function target_step(now)
         scheduled_peers = schedule_peers(peers)
     end
     if not targets and #peers==0 then return end
-    if not targets then targets=assert(zonem_targets.start(worker_in_zone)) end
+    if not targets then targets=assert(zonem_targets.start(worker_in_zone,32)) end
     -- Older connectors omit the optional capability line and receive the
     -- original eight-field attacks.
     local batch=targets.update(peers,now,target_revision)

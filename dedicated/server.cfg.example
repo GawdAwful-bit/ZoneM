@@ -64,5 +64,8 @@ persistSimulation=true
 snapshotSeconds=120
 # Experimental native enemy targeting. Only use on disposable workers.
 npcCombat=false
+# Maximum simultaneous native player targets per combat worker (1 to 32).
+# Leave at 8 unless measuring larger cohorts on a disposable server.
+npcTargetLimit=8
 # Local operator CLI. Requires a private server folder. See docs/admin.md.
 localAdmin=false

@@ -7,7 +7,7 @@ the original camera pass, including when ordinary peer scheduling
 is enabled. The experiment requires a loaded, unpaused level and
 the dynamic-drawing flag because it shares the existing bone task.
 
-The worker copies up to eight positions from the latest committed peer
+The current patch copies up to 32 positions (eight in the original trial) from the latest committed peer
 schedule for the current level. It ignores empty batches and batches
 older than 1.6 seconds. The scheduler lock is released before the
 spatial queries. The existing camera query, frustum, ordering and bone

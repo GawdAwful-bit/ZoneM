@@ -53,7 +53,9 @@ export function trace(pose, ray, rows, geometry) {
   return victim;
 }
 
-export function connectSimulation(dir,level = populationLevel,{npcCombat=false,registry,receiptJournal,workerEpoch}={}) {
+export function connectSimulation(dir,level = populationLevel,{npcCombat=false,registry,receiptJournal,workerEpoch,targetLimit=8}={}) {
+  if (!Number.isInteger(targetLimit) || targetLimit<1 || targetLimit>32)
+    throw new RangeError('Expected a native target limit from 1 to 32');
   if ((receiptJournal === undefined) !== (workerEpoch === undefined))
     throw new TypeError('A native receipt journal requires its worker epoch');
   const receiptWorker = receiptJournal === undefined ? undefined : { level, epoch: workerEpoch };
@@ -243,7 +245,7 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
     const lines=[], recipients=new Map();
     for (const [id,entry] of targets) {
       if (now-entry.at>1500) { targets.delete(id); continue; }
-      if (recipients.size===8) break;
+      if (recipients.size===targetLimit) continue;
       recipients.set(entry.key,entry);
       const {x,y,z}=entry.pose;
       lines.push([entry.key,...[x,y,z].map(n=>n.toFixed(4))].join(' '));

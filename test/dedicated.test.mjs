@@ -170,17 +170,19 @@ test('dedicated config validates values and resolves paths', (t) => {
   assert.equal(config.tickRate, 20);
   assert.equal(config.visibilityRadius, 150);
   assert.equal(config.maxVisible, 47);
+  assert.equal(config.npcTargetLimit, 8);
   assert.equal(config.persistCharacters, true);
   assert.equal(config.operatorReports, false);
   assert.deepEqual(config.enabled, ['housing', 'missions']);
   writeFileSync(
     join(dir, 'server.cfg'),
-    'tickRate=30\nvisibilityRadius=500\nmaxVisible=1\npersistCharacters=false\nbannedFile=\n',
+    'npcTargetLimit=32\ntickRate=30\nvisibilityRadius=500\nmaxVisible=1\npersistCharacters=false\nbannedFile=\n',
   );
   const tuned = loadConfig(dir);
   assert.equal(tuned.tickRate, 30);
   assert.equal(tuned.visibilityRadius, 500);
   assert.equal(tuned.maxVisible, 1);
+  assert.equal(tuned.npcTargetLimit, 32);
   assert.equal(tuned.persistCharacters, false);
   assert.equal(tuned.bannedFile, '');
   for (const bad of [
@@ -194,6 +196,9 @@ test('dedicated config validates values and resolves paths', (t) => {
     'visibilityRadius=501',
     'maxVisible=0',
     'maxVisible=48',
+    'npcTargetLimit=0',
+    'npcTargetLimit=33',
+    'npcTargetLimit=4.5',
     'persistCharacters=yes',
     'operatorReports=yes',
     'enabledModules=trade',
