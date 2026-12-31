@@ -63,3 +63,11 @@ test('preflight excludes a distant mutant, a dead gunman and an unarmed stalker'
   assert.equal(canStageGunmen(patrol),false);
   assert.throws(()=>planEncounters(patrol,graph,'gunmen'),/No separated/);
 });
+
+test('a narrow visible approach between the original spokes still needs a clear ray',()=>{
+  const soldier={...stock[0],id:'e90_100',x:323,section:'sim_default_military_1',yaw:0};
+  const narrow={...graph,clearShot:(node,actor)=>actor.x<300 || Math.abs(node.x-322.303)<0.01};
+  const plan=planEncounters([stock[0],soldier],narrow,'patrols');
+  assert.ok(Math.abs(plan[1].entry.x-322.303)<0.01);
+  assert.ok(Math.abs(Math.hypot(plan[1].entry.x-323,plan[1].entry.z)-8)<1e-6);
+});

@@ -9,9 +9,11 @@ export function canStageGunmen(population,preflight=false){
   return actors.some((left,i)=>actors.some((right,j)=>j>i && distance(left,right)>=(preflight?2*groupRadius:minSeparation)));
 }
 function entryFor(actor,geometry,range) {
-  for(let i=0;i<24;i++){
+  // Preserve the original 15-degree choices, then fill the gaps around cover.
+  for(let i=0;i<72;i++){
     // Approach in view first. Monolith heading zero faces +Z.
-    const offset=(i%2?1:-1)*Math.ceil(i/2)*Math.PI/12;
+    const j=i%24;
+    const offset=(j%2?1:-1)*Math.ceil(j/2)*Math.PI/12 + (i<24?0:i<48?1:-1)*Math.PI/36;
     const angle=Math.PI/2+(actor.yaw??0)+offset;
     const node=geometry.nearestNode({x:actor.x+range*Math.cos(angle),y:actor.y,z:actor.z+range*Math.sin(angle)},
       {radius:0.75,maxVertical:0.9});

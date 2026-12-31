@@ -26,3 +26,16 @@ On a two-client run using the same checkpoint, both games spent real rounds and 
 The repeat with revised shot obstruction recorded 11 attack events on the selected bandit and none on the selected soldier, although both took damage. The first client dropped to 5% health. The other stayed at full health. Both targets initially registered near their assigned players. These observations indicate where to investigate target acquisition. They do not establish why the soldier failed to fire.
 
 The reports separate attempted player shots, minimum observed NPC health, the change in the selected NPC's attack counter, and confirmed hit receipts. The counter can include attacks on other targets and can group nearby events. Only native hit receipts count toward success.
+
+## Multiplayer workload comparison
+
+The [experimental worker build](https://github.com/GawdAwful-bit/ZoneM/actions/runs/52905799768) passed its pinned source checks and compiled for x64 DX11. The same binary ran twice with the same checkpoint pair, stock geometry, two simulated participants and selected NPCs. Only the run with the additional flag logged the full active-object marker.
+
+| Worker setting | Bandit group hits | Military group hits | CPU seconds per elapsed second | Peak working set |
+| --- | ---: | ---: | ---: | ---: |
+| Original update list | 12 | 0 | 0.31 | 1,998 MiB |
+| Full active-object list | 0 | 0 | 0.30 | 1,985 MiB |
+
+The hit counts cover 35 seconds. The CPU and memory samples cover approximately 28 seconds of each encounter on a shared Windows development machine. The CPU column uses the worker's total process CPU time divided by wall time. These single observations cannot establish a performance difference. Neither run passed the requirement for both groups to hit their own targets. Keep the option off by default. A successful proof will need repeated encounters with both simultaneous targets taking verified damage.
+
+An initial two-client replay with the full list failed before combat. The test could not find an unobstructed approach to the soldier using 15-degree increments. A finer five-degree fallback found a valid location in the recorded frame. It uses the same eight-metre range, walkable-node lookup, visibility check and 200-metre encounter separation.
