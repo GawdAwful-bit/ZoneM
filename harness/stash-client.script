@@ -1,0 +1,149 @@
+-- Disposable named-backpack interception. The stock handler remains the default.
+local handled, pending, registered = nil, nil, false
+
+local function path(name)
+    return getFS():update_path('$app_data_root$', 'zonem/' .. name)
+end
+
+local function armed()
+    local file = io.open(path('stash-client.request'), 'rb')
+    if not file then return end
+    local raw = file:read(64) or ''
+    file:close()
+    local run = raw:match('^STASHCLIENT1 ([0-9a-f]+)\n$')
+    if run and #run == 32 then return run end
+end
+
+local function native_id(id)
+    return type(id) == 'number' and id >= 0 and id <= 65534 and id % 1 == 0
+end
+
+local function owned_backpack(actor, id)
+    if not native_id(id) then return end
+    local entity = alife_object(id)
+    if not entity or entity.parent_id ~= actor:id() or entity:section_name() ~= 'itm_backpack' then return end
+    local name = entity:name()
+    if type(name) ~= 'string' or #name > 96 or not name:match('^[A-Za-z0-9_.%-]+$') then return end
+    local object = level.object_by_id(id)
+    local parent = object and object:parent()
+    if not parent or parent:id() ~= actor:id() or object:name() ~= name
+        or object:section() ~= 'itm_backpack' then return end
+    local count = 0
+    actor:iterate_inventory(function(_, item)
+        if item and item:id() == id and item:name() == name and item:section() == 'itm_backpack' then count = count + 1 end
+        return false
+    end, actor)
+    if count == 1 then return name end
+end
+
+local function nearby_boxes(pos)
+    local ids = {}
+    level.iterate_nearest(pos, 3, function(obj)
+        if obj and obj:section() == 'inv_backpack' then ids[#ids + 1] = obj:id() end
+        return false
+    end)
+    table.sort(ids)
+    return table.concat(ids, ',')
+end
+
+local function report(run, fields)
+    local file = io.open(path('stash-client-' .. run .. '.txt'), 'wb')
+    if not file then return end
+    local written = file:write('STASHCLIENT1 ', run, '\n', fields, '\nEND\n')
+    local closed = file:close()
+    return written and closed
+end
+
+local function capture(dialog)
+    local actor = db and db.actor
+    if not actor or not actor:alive() or not alife() or not native_id(actor:id()) then return end
+    if dialog.section ~= 'itm_backpack' then return end
+    local name = owned_backpack(actor, dialog.id)
+    local map = level.name()
+    if not name or type(map) ~= 'string' or #map > 64 or not map:match('^[a-z0-9_]+$') then return end
+    local pos = vector():set(actor:position())
+    return { actor = actor, owner = actor:id(), bag = dialog.id, name = name,
+        map = map, pos = pos, boxes = nearby_boxes(pos) }
+end
+
+function intercept(dialog)
+    local run = armed()
+    if not run then return false end
+    if run ~= handled then
+        handled, pending = run, nil
+        local ok, captured = pcall(capture, dialog)
+        if ok and captured then
+            captured.run = run
+            pending = captured
+        else
+            pcall(report, run, 'DENIED invalid-native-backpack')
+        end
+    end
+    -- Never use the stock success display, release the source, or spawn a box.
+    -- Even a failed probe stays intercepted until its arm file disappears.
+    pcall(function() dialog:Close() end)
+    return true
+end
+
+local function update()
+    local record = pending
+    if not record then return end
+    if armed() ~= record.run then pending = nil; return end
+    local actor = db and db.actor
+    local unchanged = actor == record.actor and actor and actor:alive() and level.name() == record.map
+        and owned_backpack(actor, record.bag) == record.name and nearby_boxes(record.pos) == record.boxes
+    local result = 'DENIED native-state-changed'
+    if unchanged then
+        result = table.concat({ 'INTERCEPTED', record.map, record.owner, record.bag, record.name }, ' ')
+    end
+    if report(record.run, result) then pending = nil end
+end
+
+function on_game_start()
+    if registered then return end
+    registered = true
+    RegisterScriptCallback('actor_on_update', function()
+        local ok = pcall(update)
+        if not ok and pending then
+            local written, result = pcall(report, pending.run, 'DENIED native-readback-failed')
+            if written and result then pending = nil end
+        end
+    end)
+    RegisterScriptCallback('actor_on_net_destroy', function() pending = nil end)
+    RegisterScriptCallback('on_game_load', function() pending = nil end)
+end
+
+-- The staged transport overlay latches this flag at startup. Removing it later
+-- cannot reopen local stash deployment during a disconnect.
+local transport, transport_expected, transport_checked
+function start_transport()
+    if transport_checked then return end
+    transport_checked = true
+    local file = io.open(path('stash-client-transport.flag'), 'rb')
+    if not file then return end
+    transport_expected = true
+    local raw = file:read(64) or ''
+    file:close()
+    local run = raw:match('^STASHBRIDGE1 ([a-f0-9]+)\n$')
+    if not run or #run ~= 32 or not zonem_stash or not zonem_stash.install_mailbox then return end
+    local seq = 0
+    transport = zonem_stash.install_mailbox({
+        disposable = true,
+        request_id = function() seq = seq + 1; return run .. '-' .. seq end,
+        on_status = function(status)
+            if status == 'placed' then actor_menu.set_msg(1, game.translate_string('st_stash_created'), 4) end
+        end,
+    })
+end
+
+function transport_blocked()
+    return transport_expected and not transport
+end
+
+function transport_offline()
+    if transport then transport.disconnect() end
+end
+
+function transport_append(lines, data, map)
+    if transport then transport.append(lines, data, map) end
+end

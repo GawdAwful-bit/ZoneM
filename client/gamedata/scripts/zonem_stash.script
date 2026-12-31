@@ -1,0 +1,374 @@
+-- Managed placement through the stock Anomaly backpack dialog.
+-- Durable custody and projection remain with the session owner.
+local controller
+
+local function token(value, length, pattern)
+    return type(value) == "string" and #value > 0 and #value <= length and value:match(pattern) ~= nil
+end
+
+local function uuid(value)
+    return token(value,36,"^[a-f0-9]+%-[a-f0-9]+%-[a-f0-9]+%-[a-f0-9]+%-[a-f0-9]+$")
+        and #value == 36 and value:sub(9,9) == "-" and value:sub(14,14) == "-"
+        and value:sub(15,15) == "4" and value:sub(19,19) == "-"
+        and value:sub(20,20):match("[89ab]") ~= nil and value:sub(24,24) == "-"
+end
+
+local function integer(value, max)
+    return type(value) == "number" and value >= 0 and value <= max and value % 1 == 0
+end
+
+local function position(value, map)
+    local function coordinate(v) return type(v) == "number" and math.abs(v) <= 100000 end
+    return type(value) == "table" and value.level == map and coordinate(value.x)
+        and coordinate(value.y) and coordinate(value.z)
+end
+
+local function copy(value)
+    local next_value = {}
+    for key,v in pairs(value) do next_value[key] = v end
+    return next_value
+end
+
+local function native_backpack(sim, actor, id)
+    if not integer(id,65534) or id == actor:id() then return end
+    local se, object = sim:object(id), level.object_by_id(id)
+    if not se or not object or se.parent_id ~= actor:id() or se:section_name() ~= "itm_backpack"
+        or object:section() ~= "itm_backpack" then return end
+    local parent, name = object:parent(), se:name()
+    if not parent or parent:id() ~= actor:id() or object:name() ~= name
+        or not token(name,96,"^[A-Za-z0-9_.%-]+$") then return end
+    local member = false
+    actor:iterate_inventory(function(_, item)
+        if item and item:id() == id and item:name() == name then member = true; return true end
+        return false
+    end, actor)
+    if member then return name end
+end
+
+-- Call once after stock item_backpack.on_game_start and before its first dialog.
+-- The owner must abort managed admission if installation fails.
+function install(opts)
+    if controller then return nil,"already_installed" end
+    if type(opts) ~= "table" or type(opts.managed) ~= "function" or type(opts.session) ~= "function"
+        or type(opts.request_id) ~= "function" or type(opts.on_intent) ~= "function"
+        or type(opts.on_status) ~= "function" then return nil,"missing_callbacks" end
+    local stock = item_backpack
+    local dialog_class = stock and stock.UICreateStash
+    local accept = dialog_class and dialog_class.OnAccept
+    local quick_release = stock and stock.actor_on_item_use
+    if type(accept) ~= "function" or type(quick_release) ~= "function" or stock.GUI
+        or type(RegisterScriptCallback) ~= "function" or type(UnregisterScriptCallback) ~= "function" then
+        return nil,"stock_hook_unavailable"
+    end
+
+    local active
+    local function status(name, data)
+        pcall(opts.on_status,name,data)
+    end
+
+    local function managed()
+        local ok, result = pcall(opts.managed)
+        return not ok or result ~= false
+    end
+
+    local function session()
+        local ok,auth = pcall(opts.session)
+        if not ok then return end
+        local actor = db and db.actor
+        local sim = actor and alife()
+        if type(auth) ~= "table" or not token(auth.generation,96,"^[A-Za-z0-9_%-]+$")
+            or not token(auth.worldId,32,"^[a-f0-9]+$") or #auth.worldId ~= 32
+            or not uuid(auth.characterId)
+            or not actor or not sim or not actor:alive() or actor:get_current_holder()
+            or not integer(actor:id(),65534) then return end
+        local map = level.name()
+        if token(map,64,"^[a-z0-9_]+$") then return auth,actor,sim,map end
+    end
+
+    local function current(record)
+        if not record or not managed() then return end
+        local auth,actor,sim,map = session()
+        local evidence = record.evidence
+        if auth and auth.generation == evidence.generation and auth.worldId == evidence.worldId
+            and auth.characterId == evidence.characterId
+            and actor == record.actor and actor:id() == evidence.actorNativeId and map == evidence.level then
+            return sim,actor
+        end
+    end
+
+    local function capture(dialog)
+        if active or dialog.section ~= "itm_backpack" then return end
+        local auth,actor,sim,map = session()
+        if not auth then return end
+        local name = native_backpack(sim,actor,dialog.id)
+        if not name then return end
+        local request = opts.request_id()
+        if not token(request,64,"^[A-Za-z0-9_%-]+$") then return end
+        return {actor=actor,evidence={request=request,generation=auth.generation,worldId=auth.worldId,
+            characterId=auth.characterId,level=map,actorNativeId=actor:id(),bagNativeId=dialog.id,nativeName=name}}
+    end
+
+    dialog_class.OnAccept = function(dialog, ...)
+        if not managed() then return accept(dialog, ...) end
+        local ok, record = pcall(capture,dialog)
+        local closed = pcall(dialog.Close,dialog)
+        if ok and closed and record then
+            active = record
+            pcall(opts.on_intent,copy(record.evidence))
+        else
+            status(active and "busy" or "unavailable")
+        end
+    end
+
+    local function use(obj, ...)
+        if managed() and obj and obj:section() == "itm_actor_backpack" then
+            status("quick_release_unavailable")
+            return
+        end
+        return quick_release(obj, ...)
+    end
+    UnregisterScriptCallback("actor_on_item_use",quick_release)
+    stock.actor_on_item_use = use
+    RegisterScriptCallback("actor_on_item_use",use)
+
+    local function reset()
+        active = nil
+    end
+    RegisterScriptCallback("actor_on_net_destroy",reset)
+    RegisterScriptCallback("on_game_load",reset)
+
+    -- Custody is granted by the runtime's independent exact-lot reconciliation.
+    -- A retained observation and a present native backpack can never arm a spend.
+    local function arm(custody)
+        local sim,actor = current(active)
+        if not sim or active.payload or type(custody) ~= "table" or custody.exclusive ~= true
+            or not uuid(custody.backpackId) or not integer(custody.revision,9007199254740991) then return false end
+        local evidence = active.evidence
+        for key,value in pairs(evidence) do if custody[key] ~= value then return false end end
+        local id = evidence.bagNativeId
+        if sim:object(id) or level.object_by_id(id) then return false end
+        local still_owned = false
+        actor:iterate_inventory(function(_,item)
+            if item and item:id() == id then still_owned = true; return true end
+            return false
+        end,actor)
+        if still_owned then return false end
+        active.payload = {request=evidence.request,backpackId=custody.backpackId,revision=custody.revision}
+        return true
+    end
+
+    local function payload()
+        if current(active) and active.payload then return copy(active.payload) end
+    end
+
+    -- Resume only an armed request retained by the trusted custody journal.
+    -- A reconnect gets a new session generation but never a new spend key.
+    local function resume(saved)
+        if active or not managed() or type(saved) ~= "table" or saved.exclusive ~= true
+            or not token(saved.request,64,"^[A-Za-z0-9_%-]+$")
+            or not uuid(saved.backpackId) or not integer(saved.revision,9007199254740991) then return false end
+        local auth,actor,_,map = session()
+        if not auth or saved.worldId ~= auth.worldId or saved.characterId ~= auth.characterId
+            or saved.level ~= map then return false end
+        active = {
+            actor=actor,evidence={request=saved.request,generation=auth.generation,worldId=auth.worldId,
+                characterId=auth.characterId,level=map,actorNativeId=actor:id()},
+            payload={request=saved.request,backpackId=saved.backpackId,revision=saved.revision},
+        }
+        return true
+    end
+
+    -- Call only on a decoded frame delivered by the authenticated bridge.
+    local function receive(generation, message)
+        if not current(active) or not active.payload or generation ~= active.evidence.generation
+            or type(message) ~= "table" or message.type ~= "stash-result"
+            or message.request ~= active.payload.request then return end
+        if message.ok == false and token(message.code,64,"^[A-Z_]+$") then
+            -- A failure can arrive after the server committed the backpack spend.
+            status("unconfirmed",{request=message.request,code=message.code})
+            return false
+        end
+        local evidence, box, p = active.evidence, message.container, message.position
+        if message.ok ~= true or type(box) ~= "table" or box.worldId ~= evidence.worldId
+            or box.level ~= evidence.level or not uuid(box.containerId)
+            or not integer(box.revision,9007199254740991) or not position(p,evidence.level) then return end
+        local approved = {request=message.request,
+            container={worldId=box.worldId,level=box.level,containerId=box.containerId,revision=box.revision},
+            position={level=p.level,x=p.x,y=p.y,z=p.z}}
+        reset()
+        status("placed",approved)
+        return approved
+    end
+
+    controller = {
+        arm=arm, payload=payload, receive=receive, reset=reset, resume=resume,
+        intent=function() if current(active) and not active.payload then return copy(active.evidence) end end,
+    }
+    return controller
+end
+
+local function mailbox_fields(row)
+    local fields = {}
+    for field in row:gmatch("%S+") do fields[#fields+1] = field end
+    return fields
+end
+
+local function mailbox_frame(data, header, map)
+    if type(data) ~= "string" or #data > 65536 or data:sub(-5) ~= "\nEND\n"
+        or type(header) ~= "string" then return end
+    local key = data:match("^([^ ]+) %d+ %d+ %d+ %d+\n")
+    if not uuid(key) or key ~= header:match("^([^ ]+) ") then return end
+    local scope, command
+    for row in data:gmatch("[^\n]+") do
+        if row:sub(1,6) == "stash-" then
+            if #row > 512 or row:find("[^ -~]") then return end
+            local fields = mailbox_fields(row)
+            if fields[1] == "stash-session" then
+                if scope or #fields ~= 5 or fields[2] ~= key
+                    or not token(fields[3],32,"^[a-f0-9]+$") or #fields[3] ~= 32
+                    or not uuid(fields[4]) or fields[5] ~= map or not token(map,64,"^[a-z0-9_]+$") then return end
+                scope = {generation=key,worldId=fields[3],characterId=fields[4],level=map}
+            else
+                if command then return end
+                command = fields
+            end
+        end
+    end
+    return scope,command
+end
+
+local function uint_text(value, max)
+    if token(value,16,"^%d+$") then
+        local num = tonumber(value)
+        if integer(num,max) then return num end
+    end
+end
+
+local function mailbox_payload(request, lot, rev)
+    local revision = uint_text(rev,9007199254740991)
+    if token(request,64,"^[A-Za-z0-9_%-]+$") and uuid(lot) and revision then
+        return {request=request,backpackId=lot,revision=revision,exclusive=true}
+    end
+end
+
+local function mailbox_anchor(fields, scope)
+    if #fields ~= 10 or fields[4] ~= scope.worldId or fields[5] ~= scope.level
+        or not uuid(fields[6]) then return end
+    -- A placed row has one revision and exactly three finite coordinates.
+    local function coordinate(value)
+        if token(value,32,"^[%d.eE+%-]+$") then return tonumber(value) end
+    end
+    local p = {level=scope.level,x=coordinate(fields[8]),y=coordinate(fields[9]),z=coordinate(fields[10])}
+    local revision = uint_text(fields[7],9007199254740991)
+    if not revision or not position(p,scope.level) then return end
+    return {type="stash-result",request=fields[2],ok=true,
+        container={worldId=scope.worldId,level=scope.level,containerId=fields[6],revision=revision},position=p}
+end
+
+local function same_scope(a,b)
+    return a and b and a.worldId == b.worldId and a.characterId == b.characterId and a.level == b.level
+end
+
+-- Explicit harness-only installation. The main scene writer supplies its own
+-- complete authenticated frame and appends the return row through that writer.
+function install_mailbox(opts)
+    if type(opts) ~= "table" or opts.disposable ~= true or type(opts.request_id) ~= "function"
+        or type(opts.on_status) ~= "function" then return nil,"disposable_mailbox_required" end
+    local scope, retired, delivered, last_error
+    local ctl, reason = install({
+        managed=function() return true end,
+        session=function() return scope end,
+        request_id=opts.request_id,
+        on_intent=function() end,
+        on_status=function(status,data)
+            if status == "placed" then
+                if delivered and same_scope(delivered.scope,scope) and delivered.request == data.request then return end
+                delivered = {scope=scope,request=data.request,
+                    result={container=copy(data.container),position=copy(data.position)}}
+            end
+            opts.on_status(status,data)
+        end,
+    })
+    if not ctl then return nil,reason end
+
+    local function clear_scope()
+        scope,last_error = nil,nil
+        ctl.reset()
+    end
+
+    local function disconnect()
+        if scope then retired = scope.generation end
+        clear_scope()
+    end
+    RegisterScriptCallback("actor_on_net_destroy",disconnect)
+    RegisterScriptCallback("on_game_load",disconnect)
+
+    local function result(fields)
+        local request,status = fields[2],fields[3]
+        if not token(request,64,"^[A-Za-z0-9_%-]+$") then return end
+        if status == "unconfirmed" and #fields == 4 and token(fields[4],64,"^[A-Z_]+$") then
+            local key = request .. " " .. fields[4]
+            if key ~= last_error and ctl.receive(scope.generation,
+                {type="stash-result",request=request,ok=false,code=fields[4]}) == false then last_error = key end
+            return
+        end
+        if status ~= "placed" then return end
+        local approved = mailbox_anchor(fields,scope)
+        if not approved then return end
+        local prior = delivered and same_scope(delivered.scope,scope) and delivered.request == request and delivered.result
+        if prior and (prior.container.containerId ~= approved.container.containerId
+            or prior.container.revision ~= approved.container.revision or prior.position.x ~= approved.position.x
+            or prior.position.y ~= approved.position.y or prior.position.z ~= approved.position.z) then return end
+        if ctl.receive(scope.generation,approved) or prior then return "stash-ack " .. request end
+    end
+
+    local function append(lines, data, map)
+        if type(lines) ~= "table" or not db or not db.actor or map ~= level.name() then disconnect(); return end
+        local next_scope,fields = mailbox_frame(data,lines[1],map)
+        if not next_scope then clear_scope(); return end
+        if next_scope.generation == retired then return end
+        if scope and scope.generation == next_scope.generation then
+            if not same_scope(scope,next_scope) then disconnect(); return end
+        else
+            disconnect()
+        end
+        scope = next_scope
+        local row
+        if fields then
+            if fields[1] == "stash-arm" and #fields == 7 then
+                local custody = mailbox_payload(fields[2],fields[6],fields[7])
+                if custody then
+                    custody.generation,custody.worldId,custody.characterId,custody.level =
+                        scope.generation,scope.worldId,scope.characterId,scope.level
+                    custody.actorNativeId = uint_text(fields[3],65534)
+                    custody.bagNativeId = uint_text(fields[4],65534)
+                    custody.nativeName = fields[5]
+                    ctl.arm(custody)
+                end
+            elseif fields[1] == "stash-resume" and #fields == 4 then
+                local saved = mailbox_payload(fields[2],fields[3],fields[4])
+                if saved then
+                    saved.worldId,saved.characterId,saved.level = scope.worldId,scope.characterId,scope.level
+                    ctl.resume(saved)
+                end
+            elseif fields[1] == "stash-result" then
+                row = result(fields)
+            end
+        end
+        local payload = not row and ctl.payload()
+        if payload then
+            row = ("stash-payload %s %s %.0f"):format(payload.request,payload.backpackId,payload.revision)
+        elseif not row then
+            local intent = ctl.intent()
+            if intent then
+                row = ("stash-intent %s %d %d %s"):format(intent.request,intent.actorNativeId,intent.bagNativeId,intent.nativeName)
+            end
+        end
+        if not row then return end
+        local size = #row + 5 -- appended row, its newline and the END marker
+        for _,line in ipairs(lines) do size = size + #line + 1 end
+        if size <= 4096 then lines[#lines+1] = row end
+    end
+
+    return {append=append,disconnect=disconnect}
+end

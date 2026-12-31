@@ -145,6 +145,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Verify simultaneous Cordon to Garbage travel and independent return in two live games with hidden workers. Confirm one process per map, duplicate login rejection and reuse of both original sessions. [Worker results](docs/worker-mode.md)
 - [x] Verify [simultaneous engagements](docs/targeting.md#simultaneous-engagements) with a hidden worker. A bandit shot Alpha twice while a distant dog injured Bravo. A second run verified separate dog and boar attacks. Each client acknowledged only its own strikes. Loading still initializes DX11.
 - [x] Add an opt-in [worker startup trace](docs/renderer-worker.md) that distinguishes initialization, level resource uploads, frame updates and steady rendering. Check the trace against synthetic logs and pinned engine sources.
+- [x] [Trace a native worker through startup and shutdown](docs/renderer-worker.md#verification). Recovered a saved death on retry. The first recovery crashed after loading the level and needs further reproduction.
 - [ ] Move the host simulation into a renderer-free runtime and support additional levels. The current host still runs a separate DX11 process.
 - [x] Distinguish [new actor lifetimes](docs/migration.md#dynamic-identity-across-worker-starts) across simultaneous worker starts and retain verified saved IDs after interruption.
 - [ ] Assign stable IDs and authoritative lifetimes to objects, NPCs, mutants, anomalies and interactables. Synchronize level transitions and verify extended clock drift, emissions and sleeping.
@@ -160,6 +161,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Verify [stash placement and recovery](docs/stash-world.md) using a live worker and two simulated player identities. Replaying placement after a cold restart preserves the same stash and spends one backpack in total. Player interactions remain open.
 - [x] Recover a [confirmed loot transfer](docs/transfer-reference.md) after a long SQLite write lock and claimant disconnect. Replay the original receipt once. Process loss remains open.
 - [x] Verify [crash recovery](docs/transfer-recovery.md) for contested pickup, direct transfer and consumption before and after SQLite commit.
+- [x] [Retire one tracked native backpack and reopen its stash](docs/custody-live.md) with one total spend after retry on a trusted worker actor. Exercise the [stock dialog and transport](docs/stash-client-transport.md) with simulated native state. Separate player actors still require authoritative lot tracking.
 - [ ] Exercise lethal player damage and interrupted contested transfers. Synchronize existing camps and stashes through native interactions.
 
 - [x] Queue confirmed NPC loot for the authenticated character in SQLite and deduplicate completed deliveries. [Receipts and boundaries](docs/loot.md) and [reconnect tests](test/limits.test.mjs).
