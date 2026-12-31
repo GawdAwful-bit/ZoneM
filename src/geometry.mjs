@@ -148,7 +148,8 @@ function parseCollision(bytes, level) {
   const tileX = (x) => Math.min(width - 1, Math.max(0, Math.floor((x - box.min[0]) / TILE_SIZE)));
   const tileZ = (z) => Math.min(depth - 1, Math.max(0, Math.floor((z - box.min[2]) / TILE_SIZE)));
   const counts = new Uint32Array(tileCount);
-  const walls = [];
+  const kinds = new Uint8Array(triangleCount);
+  let wallTriangles = 0;
   let references = 0;
   const vertex = (at) => CFORM_HEADER + bytes.readUInt32LE(at) * CFORM_VERTEX;
   const float = (at) => bytes.readFloatLE(at);
@@ -171,27 +172,34 @@ function parseCollision(bytes, level) {
     const acX = float(c) - float(a), acY = float(c + 4) - float(a + 4), acZ = float(c + 8) - float(a + 8);
     const nx = abY * acZ - abZ * acY, ny = abZ * acX - abX * acZ, nz = abX * acY - abY * acX;
     const normalLengthSquared = nx * nx + ny * ny + nz * nz;
-    // Only steep faces are wall candidates. Floors, roofs and ordinary slopes do not block a waist ray.
-    if (normalLengthSquared < 1e-12 || ny * ny > 0.2 * normalLengthSquared) continue;
+    if (normalLengthSquared < 1e-12) continue;
+    // Movement checks only steep faces. A bullet can also cross a floor or hillside.
+    const wall = ny * ny <= 0.2 * normalLengthSquared;
+    kinds[(at - trianglesStart) / CFORM_TRIANGLE] = wall ? 1 : 2;
+    if (wall) wallTriangles++;
     const [minX, maxX, minZ, maxZ] = triangleTiles(a, b, c);
     references += (maxX - minX + 1) * (maxZ - minZ + 1);
     if (references > 16_000_000) throw Error('level.cform collision index is too large');
     for (let x = minX; x <= maxX; x++) {
       for (let z = minZ; z <= maxZ; z++) counts[x * depth + z]++;
     }
-    walls.push(at);
   }
 
   const offsets = new Uint32Array(tileCount + 1);
   for (let tile = 0; tile < tileCount; tile++) offsets[tile + 1] = offsets[tile] + counts[tile];
   counts.fill(0);
   const triangles = new Uint32Array(references);
-  for (const at of walls) {
+  // Fill each tile from both ends so movement still scans only the wall prefix.
+  const other = new Uint32Array(tileCount);
+  for (let i = 0; i < kinds.length; i++) {
+    if (!kinds[i]) continue;
+    const at = trianglesStart + i * CFORM_TRIANGLE;
     const [minX, maxX, minZ, maxZ] = triangleTiles(vertex(at), vertex(at + 4), vertex(at + 8));
     for (let x = minX; x <= maxX; x++) {
       for (let z = minZ; z <= maxZ; z++) {
         const tile = x * depth + z;
-        triangles[offsets[tile] + counts[tile]++] = at;
+        const slot = kinds[i] === 1 ? offsets[tile] + counts[tile]++ : offsets[tile + 1] - ++other[tile];
+        triangles[slot] = at;
       }
     }
   }
@@ -222,26 +230,36 @@ function parseCollision(bytes, level) {
     return fraction > grace && fraction < 1 - grace;
   }
 
-  function allows(from, to, range = MAX_MOVE, lift = WAIST_HEIGHT) {
+  function lineClear(from, to, range, lift, shot) {
     if (!inBounds(from) || !inBounds(to)) return false;
     const dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
     const distance = Math.hypot(dx, dy, dz);
     if (distance > range + 1e-6) return false;
     const horizontal = Math.hypot(dx, dz);
-    if (horizontal < 0.001) return true;
+    if (shot ? distance < 1e-8 : horizontal < 0.001) return true;
 
     const minX = tileX(Math.min(from.x, to.x)), maxX = tileX(Math.max(from.x, to.x));
     const minZ = tileZ(Math.min(from.z, to.z)), maxZ = tileZ(Math.max(from.z, to.z));
-    const tested = minX === maxX && minZ === maxZ ? null : new Set();
-    const grace = Math.min(ENDPOINT_GRACE / horizontal, 0.2);
+    const grace = shot ? 1e-7 : Math.min(ENDPOINT_GRACE / horizontal, 0.2);
     const y = from.y + lift;
     for (let x = minX; x <= maxX; x++) {
-      for (let z = minZ; z <= maxZ; z++) {
+      // Restrict each column to the part of the ray inside it. Include both
+      // tiles on a boundary to preserve grazing hits and reversed rays.
+      let startZ = minZ, endZ = maxZ;
+      if (minX !== maxX && minZ !== maxZ) {
+        const edge = box.min[0] + x * TILE_SIZE;
+        const enter = (edge - from.x) / dx;
+        const exit = (edge + TILE_SIZE - from.x) / dx;
+        const first = x === minX ? (dx > 0 ? from.z : to.z) : from.z + dz * enter;
+        const last = x === maxX ? (dx > 0 ? to.z : from.z) : from.z + dz * exit;
+        startZ = Math.max(minZ, tileZ(Math.min(first, last) - 1e-6));
+        endZ = Math.min(maxZ, tileZ(Math.max(first, last) + 1e-6));
+      }
+      for (let z = startZ; z <= endZ; z++) {
         const tile = x * depth + z;
-        for (let index = offsets[tile]; index < offsets[tile + 1]; index++) {
+        const end = shot ? offsets[tile + 1] : offsets[tile] + counts[tile];
+        for (let index = offsets[tile]; index < end; index++) {
           const at = triangles[index];
-          if (tested?.has(at)) continue;
-          tested?.add(at);
           if (intersects(at, from.x, y, from.z, dx, dy, dz, grace)) return false;
         }
       }
@@ -249,7 +267,11 @@ function parseCollision(bytes, level) {
     return true;
   }
 
-  return { allows, clearShot: (a,b) => allows(a,b,120,0), stats: { vertexCount, triangleCount, wallTriangles: walls.length } };
+  return {
+    allows: (a,b,range=MAX_MOVE,lift=WAIST_HEIGHT) => lineClear(a,b,range,lift,false),
+    clearShot: (a,b) => lineClear(a,b,120,0,true),
+    stats: { vertexCount, triangleCount, wallTriangles }
+  };
 }
 
 export function loadGeometry(folder, level = 'l01_escape', { createPlayerMoveCheck } = {}) {

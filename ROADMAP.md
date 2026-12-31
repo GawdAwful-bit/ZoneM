@@ -143,6 +143,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [ ] Implement the remaining native inventory integration for equipment, containers, pickups, drops and transfers. Race two clients for the same item and test disconnects mid-transfer.
 - [x] Gate PM damage on matching magazine evidence and exercise delayed observations, replay rejection and reloads. [Shot policy](docs/shot-policy.md)
 - [x] Require magazine evidence and compatible reserve counts across weapon sections. [Policy tests](test/scene.test.mjs)
+- [x] Check [static shot obstruction](docs/geometry.md) through floors, roofs and slopes in both directions, and preserve the movement checks. Validate indexing on all 24 surface maps.
 - [ ] Validate weapon use, ammunition, damage, hazards, healing, death and corpse state on the server. Test simultaneous hits and latency compensation.
 - [ ] Synchronize world interactions, dialogue and baseline progression. Test conflicts and resynchronization after a client reload.
 

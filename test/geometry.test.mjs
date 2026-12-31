@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { trace } from '../src/simulation.mjs';
 import { loadGeometry } from '../src/geometry.mjs';
 
 function writeFloats(buffer, offset, values) {
@@ -138,4 +139,42 @@ test('rejects malformed inputs instead of creating an incomplete validator', (t)
   const collision = makeCollision();
   collision.writeUInt32LE(999, 36 + collision.readUInt32LE(4) * 12);
   assert.throws(() => loadGeometry(makeFixture(t, makeGraph(), collision)), /level.cform triangle index/);
+});
+
+test('projectile rays hit the floor, roof underside and ramps while movement retains its wall policy', t=>{
+  const g=loadGeometry(makeFixture(t));
+  for(const [a,b] of [
+    [pose(1,-1),pose(1,1)],
+    [pose(1,-1),pose(3,1)],
+    [pose(-3,-0.005),pose(-2,1)],
+    [pose(1.5,0.75,2.2),pose(1.5,0.75,4.5)],
+  ]){
+    assert.equal(g.clearShot(a,b),false);
+    assert.equal(g.clearShot(b,a),false);
+    assert.equal(g.allows(a,b),true);
+  }
+  assert.equal(g.clearShot(pose(1,0),pose(1,2)),true);
+  assert.equal(g.clearShot(pose(1,1),pose(3,1)),true);
+  assert.equal(g.clearShot(pose(1,-1),pose(1,-1)),true);
+});
+
+test('diagonals crossing tile edges and corners hit walls from either direction', t=>{
+  const g=loadGeometry(makeFixture(t));
+  for (const x of [-4.5,4.5]) for (const z of [-4.5,4.5]) {
+    const a=pose(x,1,z), b=pose(-x,1,-z);
+    assert.equal(g.clearShot(a,b),false);
+    assert.equal(g.allows(a,b),false);
+    assert.equal(g.clearShot({...a,y:3},{...b,y:3}),true);
+  }
+});
+
+test('the authoritative shot query discards a body behind another storey',t=>{
+  const g=loadGeometry(makeFixture(t));
+  const shooter={...pose(1,0,-1),yaw:0};
+  const target={...pose(1,-2,1),id:'downstairs',kind:'s',hp:1};
+  const ray=[1,1.5,-1,0,-Math.SQRT1_2,Math.SQRT1_2];
+  assert.equal(trace(shooter,ray,[target]),target);
+  assert.equal(trace(shooter,ray,[target],g),undefined);
+  const sameFloor={...target,y:0};
+  assert.equal(trace(shooter,[1,1.5,-1,0,0,1],[sameFloor],g),sameFloor);
 });
