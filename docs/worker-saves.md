@@ -33,4 +33,6 @@ Worker saves and the dedicated server's SQLite snapshots cover different state. 
 
 Run `node harness/native-save.mjs PATH_TO_GAME NEW_DISPOSABLE_FOLDER` to verify a real death and a cold restart. The harness provisions a separate game folder and leaves its save available for inspection.
 
+The accelerated [scheduler regression](../test/live-snapshots.test.mjs) arms each shortened timer once the observer has recorded its baseline. It still verifies the actual worker request lies between two advancing population frames on a single TCP session. Production scheduling is unchanged. CoP handles `M_SAVE_GAME` in `xrServer.cpp`, xrRazom checks host policy in `xrr_net_rpc.cpp`, and Monolith serializes native state in `CALifeStorageManager::save`. The background timer belongs to ZoneM.
+
 Use the --live option with the native-save harness to interrupt just the disposable Monolith child after two successful in-place generations. In the Windows test a real stalker died with an active targeting proxy present, the proxy returned after the first snapshot, and the second generation loaded the same dead stalker after interruption without retaining the transient proxy. Only the worker was interrupted in this test.

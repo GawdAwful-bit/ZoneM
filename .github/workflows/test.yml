@@ -22,3 +22,37 @@ jobs:
         run: dotnet build launcher/ui/ZoneM.csproj -c Release
       - run: node harness/load.mjs --players 64 --seconds 3 --scenario distributed
       - run: node harness/load.mjs --players 64 --seconds 3 --scenario hotspot
+      - name: Test distinct delegated OS accounts
+        if: runner.os == 'Linux'
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          command -v setfacl >/dev/null
+          node_bin="$(command -v node)"
+          fixture="$("$node_bin" harness/delegated-os.mjs prepare "$(id -u nobody)" "$(id -u daemon)")"
+          program="$fixture/delegated-os.mjs"
+          owner_pid=
+          cleanup() {
+            if [[ -n "$owner_pid" ]]; then
+              kill -TERM "$owner_pid" 2>/dev/null || true
+              wait "$owner_pid" || true
+            fi
+            "$node_bin" "$program" cleanup "$fixture"
+          }
+          trap cleanup EXIT
+
+          "$node_bin" "$program" owner "$fixture" &
+          owner_pid=$!
+          "$node_bin" "$program" wait-ready "$fixture"
+          sudo -n -u nobody -- "$node_bin" "$program" moderator "$fixture"
+          "$node_bin" "$program" verify "$fixture" banned
+          sudo -n -u daemon -- "$node_bin" "$program" observer "$fixture"
+          sudo -n -u nobody -- "$node_bin" "$program" unban "$fixture"
+          "$node_bin" "$program" verify "$fixture" restored
+
+          kill -TERM "$owner_pid"
+          owner_status=0
+          wait "$owner_pid" || owner_status=$?
+          owner_pid=
+          test "$owner_status" -eq 0

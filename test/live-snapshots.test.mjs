@@ -30,13 +30,21 @@ async function fixtureServer(t) {
   const fixtureKey = Symbol.for('zonem.fixture.live-snapshots');
   const schedules = [];
   const requests = [];
+  let observation = 0;
   let spawns = 0;
 
   Object.defineProperty(globalThis, fixtureKey, { configurable: true, value: {
     timer(callback, milliseconds, ...args) {
       if (milliseconds === 30000) {
         schedules.push(milliseconds);
-        return setTimeout(callback, 800, ...args);
+        // The accelerated timer can otherwise expire while Windows is
+        // still starting the fixture or the observer is logging in.
+        const generation = schedules.length;
+        const timer = setTimeout(() => {
+          if (observation < generation) timer.refresh();
+          else callback(...args);
+        }, 800);
+        return timer;
       }
       return setTimeout(callback, milliseconds, ...args);
     },
@@ -102,14 +110,15 @@ async function fixtureServer(t) {
     hooks.deregister();
     delete globalThis[fixtureKey];
   });
-  return { run: (await import(dedicated)).run, schedules, requests, spawns: () => spawns };
+  return { run: (await import(dedicated)).run, schedules, requests, spawns: () => spawns,
+    observed: generation => { observation = generation; } };
 }
 
 test('dedicated scheduler commits two live saves over a single TCP session and rotates at shutdown',
   { timeout: 12000 }, async t => {
     const input = fixture(t);
     const server = await fixtureServer(t);
-    const report = await runLiveSnapshots(input, { start: server.run, timeout: 6500 });
+    const report = await runLiveSnapshots(input, { start: server.run, timeout: 6500, observed: server.observed });
     assert.equal(report.passed, true);
     assert.equal(report.snapshotSeconds, 30);
     assert.equal(server.spawns(), 1);

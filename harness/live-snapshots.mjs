@@ -194,7 +194,7 @@ function initialize(source, requested) {
   return { source, root };
 }
 
-export async function runLiveSnapshots({ source, root }, { start = run, timeout = 95000 } = {}) {
+export async function runLiveSnapshots({ source, root }, { start = run, timeout = 95000, observed } = {}) {
   ({ source, root } = initialize(source, root));
   const report = { level, snapshotSeconds, live: [], passed: false };
   const worker = join(root, 'worker');
@@ -232,6 +232,7 @@ export async function runLiveSnapshots({ source, root }, { start = run, timeout 
     let before = await waitFor('gameplay tick and living Cordon population', measure, timeout);
     let first, previous;
     for (let generation = 1; generation <= 2; generation++) {
+      observed?.(generation);
       const current = await waitFor('scheduled save ' + generation, () => {
         const sample = measure();
         const requested = entry(join(directory, 'snapshot.txt'));
