@@ -83,7 +83,8 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 ## 3. Shared world simulation · active
 
 - [x] Smooth NPC and mutant movement between distinct poses. [Replay and real-client walk](docs/npc-cadence.md) cover jitter, turns, stops and scene polling.
-- [ ] Verify movement and combat timing over the internet and measure scene bandwidth with a busy server.
+- [x] Measure [scene bandwidth](docs/scene-load.md) with 64 synthetic clients and 160 NPCs. Test negotiated NPC rows on the development branch.
+- [ ] Verify movement and combat timing over the internet and validate compact updates with real clients.
 
 - [x] Pin Monolith MT 2026.12.26 and independently load the Cordon graph and static collision files on the server. Keep game data outside source and release archives.
 - [x] Persist a world epoch and send time-of-day and weather targets. Read both values back from the two real games. Local scripted effects can temporarily interrupt synchronization.
@@ -106,7 +107,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Pass [92 paired checks](docs/active-objects.md#two-client-patrol-result) with two real games in separate bandit and military firefights about 394 metres apart on the experimental worker.
 - [x] Compare [native PvP and xrRazom targeting](docs/ai-reference.md) and [actor proxies](docs/peer-actors.md). Feed accepted, expiring player positions to an opt-in [worker scheduler](docs/references.md#scheduling-distant-fights) with a separate engine log check in the [duel harness](harness/native-duel.mjs). Live validation pending.
 - [x] Verify [stock navigation vertex placement](docs/targeting.md#checking-native-navigation-and-enemy-selection) at two separate player locations in a real Cordon worker. Servers with pinned portal data derive both IDs on the host.
-- [x] Run the [per-player scheduler](docs/targeting.md#peer-scheduling-and-firearm-contacts) in two real games. Test stock firearm type and impulse on a separate isolated native worker. Repeat paired validation after the damage change.
+- [x] Run the [per-player scheduler](docs/targeting.md#peer-scheduling-and-firearm-contacts) in two real games. Test stock firearm type and impulse on a separate isolated native worker. Repeated paired validation after the damage change and checked the [peer bone pass](docs/peer-bones.md#isolated-worker-results). One of two paired runs and neither skeleton trial recorded hits on both players.
 - [ ] Resolve inconsistent return fire across distant engagements and verify it repeatedly with real clients.
 - [ ] Expand individual player targeting to the full host population. Verify independent targeting, return fire, mutant attacks and damage received by the correct player. Preserve Anomaly's loot menu, tool requirements and item metadata.
 - [x] Preserve a native stalker corpse and its identity through a clean, full process restart using automatic [server world snapshots](docs/worker-saves.md). Reproduce with the [restart harness](harness/native-save.mjs).

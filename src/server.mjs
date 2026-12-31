@@ -7,7 +7,7 @@ import { once } from 'node:events';
 import { indexWorld, validPosition, validYaw, move, PLAYTEST, cordonSpawn } from './world.mjs';
 import { openStore } from './store.mjs';
 import { verifyProfile, matchesPassword } from './identity.mjs';
-import { snapshot } from './replication.mjs';
+import { snapshot, scenePacket } from './replication.mjs';
 
 const validId = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(id);
 const validToken = (token) => typeof token === 'string' && /^[a-f0-9]{64}$/.test(token);
@@ -314,6 +314,7 @@ export async function startServer({
           movedAt: now,
           credit: 2,
           delta: m.delta === true,
+          npcDelta: playtest && m.npcDelta === 1,
           controls: m.controls === 1 && m.liveWorld === true,
         };
         if (usingProfile) player.pose.name = m.name;
@@ -375,6 +376,7 @@ export async function startServer({
       } else if (player.transfer) {
         if (m.type === 'ping') send({ type: 'pong', tick: metrics.tick });
       } else if (playtest && m.type === 'travel') {
+        player.sceneBase = undefined;
         const target = zones && !scene.down(player.pose.id) && (portals??{destination}).destination(player.pose, m.level);
         if (!target) {
           send({ type: 'zone', accepted: false, spawn: player.pose });
@@ -468,7 +470,7 @@ export async function startServer({
             if (last) (zones?.simulation ?? simulation)?.defend?.(player.pose, now, false, last.seq);
             delete frame.strikes;
           }
-          send(frame);
+          send(scenePacket(player,frame));
         }
       } else if (m.type === 'command') {
         const result = store.execute(player.pose.id, m);
