@@ -659,7 +659,7 @@ export async function startWorker(root, { level = 'l01_escape', persist = false,
       if (saveError || cleanupError) throw saveError ?? cleanupError;
     })());
   }
-  return { dir, snapshot, stop, child, ...(workerClock!=='off' && {clockEpoch:epoch}) };
+  return { dir, snapshot, stop, child, ...(squadTracking && {squadEpoch:epoch}), ...(workerClock!=='off' && {clockEpoch:epoch}) };
 }
 
 if (import.meta.main) {

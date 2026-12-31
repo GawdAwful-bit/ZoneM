@@ -152,6 +152,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Verify [native level changer contact](docs/portal-contact.md) in both directions between Cordon and Garbage, including packet destinations and settled arrivals.
 - [x] Recover a three-member [squad handoff across two interrupted fixture processes](docs/squad-reconcile.md) and prevent shared membership across squads, including after database upgrade. Native integration remains open.
 - [x] [Check native squad ownership](docs/squad-roster-live.md) with two copies of a native checkpoint and an owner restart. Only the bound worker published the tracked squad in the harness.
+- [x] [Bind managed squad publication to the dedicated host](docs/squad-publication.md#dedicated-server-setting) across restarts and reject duplicate ownership after a worker directory copy. This requires explicit roster registration.
 - [x] Add [inline worker squad evidence](docs/squad-publication.md) to the managed simulation adapter. An opt-in worker must demonstrate current ownership before publishing tagged members. Live pairing pending.
 - [ ] Unify the underlying ALife worlds before relying on cross-map NPC identity, squad migration, story state or durable corpses. Verify native trigger contact on remaining routes, quest gates and paired travel beyond the enabled routes.
 - [x] Trace the pinned engine startup and [check native build prerequisites and graphics imports](docs/engine.md).

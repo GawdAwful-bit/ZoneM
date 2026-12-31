@@ -183,7 +183,7 @@ export async function runNativeSquadRoster({ source, root, publication=false, si
   ({ source, root } = allocate(source, root));
   const ownerDir = join(root, 'owner'), cloneDir = join(root, 'clone');
   const journalPath = join(root, 'squad-authority.sqlite');
-  const owner = { level, world: randomTag() }, clone = { level, world: randomTag() }, tag = randomTag();
+  const owner = {}, clone = {}, tag = randomTag();
   const report = { passed: false, tag, owner, clone, samples: [] };
   const hosts = new Set();
   let authority;
@@ -210,6 +210,9 @@ export async function runNativeSquadRoster({ source, root, publication=false, si
     provision(source, ownerDir);
     provision(source, cloneDir);
     authority = openSquadAuthority(journalPath);
+    Object.assign(owner,authority.worker(level,ownerDir));
+    Object.assign(clone,authority.worker(level,cloneDir));
+    requireEvidence(owner.world!==clone.world,'Independent directories must have separate worker identities.');
     const first = await boot(ownerDir);
     const selected = await first.next('selected');
     requireEvidence(sameSquad(selected, await first.next('selected')), 'The selected stock squad changed before tagging.');
@@ -265,6 +268,8 @@ export async function runNativeSquadRoster({ source, root, publication=false, si
     authority.close();
     authority = undefined;
     authority = openSquadAuthority(journalPath);
+    requireEvidence(authority.worker(level,ownerDir).world===owner.world &&
+      authority.worker(level,cloneDir).world===clone.world,'Worker world changed across reopen.');
     await sample('owner stopped', undefined);
     const restored = await boot(ownerDir, selected.id);
     requireEvidence(restored.epoch !== first.epoch && restored.epoch !== second.epoch, 'Owner restart did not establish a fresh epoch.');

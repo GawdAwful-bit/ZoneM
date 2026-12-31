@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import {setTimeout as delay} from 'node:timers/promises';
 import {connectSimulation} from '../src/simulation.mjs';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { renameSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { Lua } from 'wasmoon-lua5.1';
 import { attachSquadPopulation, runSquadPublicationFixture } from '../harness/squad-publication.mjs';
-import { openMigration } from '../src/migration.mjs';
+import { openStoryWorld, openMigration } from '../src/migration.mjs';
 import { openSquadAuthority } from '../src/squad-authority.mjs';
 import { createSquadPublication } from '../src/squad-publication.mjs';
 
@@ -31,6 +31,37 @@ function fixture(t, storyRegistry) {
   authority.register(squad, owner);
   return { dir, authority, gate: createSquadPublication({ authority, storyRegistry }) };
 }
+
+test('dedicated worker identity survives supervisor restart and rename, never a checkpoint tree copy',async t=>{
+  const base=mkdtempSync(join(tmpdir(),'zonem-squad-worker-'));
+  t.after(()=>rmSync(base,{recursive:true,force:true}));
+  const path=join(base,'world.sqlite'), original=mkdtempSync(join(base,'owner-'));
+  const clone=join(base,'clone'), relocated=join(base,'renamed'), level=owner.level;
+  const roster=openSquadAuthority(path);
+  try {
+    const worker=roster.worker(level,original);
+    roster.register(squad,worker);
+    assert.throws(()=>roster.worker('l02_garbage',original),/different map/);
+  } finally {roster.close()}
+  assert.throws(()=>openStoryWorld(path),/managed squads/);
+  const run=async (root,n)=>{
+    const story=openStoryWorld(path,{squadTracking:true});
+    let scene;
+    try {
+      const boot=epoch(String(n));
+      writeFileSync(join(root,'worker-epoch.txt'),boot+'\n');
+      writeFileSync(join(root,'population-out.txt'),frame(1,[row('tracked',proof(squad.commander)),row('ordinary','-')],boot));
+      scene=connectSimulation(root,level,story.forWorker(level,root,boot));
+      for(let i=0;i<150&&!scene.ready();i++)await delay(20);
+      return scene.view({x:0,y:0,z:2,level},performance.now()).map(r=>r.id);
+    } finally {scene?.close();story.close()}
+  };
+  assert.deepEqual(await run(original,1),['ordinary','tracked']);
+  cpSync(original,clone,{recursive:true});
+  renameSync(original,relocated);
+  assert.deepEqual(await run(clone,2),['ordinary']);
+  assert.deepEqual(await run(relocated,3),['ordinary','tracked']);
+});
 
 test('managed simulation reads inline roster evidence only in its own worker epoch',async t=>{
   const {dir,gate}=fixture(t);

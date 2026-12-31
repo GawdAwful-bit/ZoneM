@@ -171,6 +171,12 @@ test('dedicated config validates values and resolves paths', (t) => {
   assert.equal(config.visibilityRadius, 150);
   assert.equal(config.maxVisible, 47);
   assert.equal(config.npcTargetLimit, 8);
+  assert.equal(config.squadTracking,false);
+  writeFileSync(join(dir,'server.cfg'),'squadTracking=true\npersistSimulation=false\n');
+  assert.throws(()=>loadConfig(dir),/requires persistSimulation/);
+  writeFileSync(join(dir,'server.cfg'),'squadTracking=true\nworkerClock=observe\n');
+  assert.equal(loadConfig(dir).squadTracking,true);
+  assert.equal(loadConfig(dir).workerClock,'observe');
   assert.equal(config.persistCharacters, true);
   assert.equal(config.operatorReports, false);
   assert.deepEqual(config.enabled, ['housing', 'missions']);

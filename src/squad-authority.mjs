@@ -1,3 +1,4 @@
+import { lstatSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { surfaceLevels } from './maps.mjs';
@@ -61,6 +62,12 @@ export function openSquadAuthority(path) {
         throw error;
       }
     }
+    db.exec(`CREATE TABLE IF NOT EXISTS squad_workers (
+      directory TEXT PRIMARY KEY, level TEXT NOT NULL, world TEXT NOT NULL UNIQUE
+    ) STRICT`);
+    const resolveWorker=db.prepare(`INSERT INTO squad_workers(directory,level,world) VALUES(?,?,?)
+      ON CONFLICT(directory) DO NOTHING`);
+    const workerRow=db.prepare('SELECT level,world FROM squad_workers WHERE directory=?');
     const add = db.prepare('INSERT INTO squad_authority (id, roster, owner_level, owner_world, revision) VALUES (?, ?, ?, ?, 1)');
     const lookup = db.prepare('SELECT * FROM squad_authority WHERE id = ?');
     const begin = db.prepare(`UPDATE squad_authority SET lease = ?, destination_level = ?, destination_world = ?,
@@ -82,6 +89,22 @@ export function openSquadAuthority(path) {
 
     return {
       close: () => db.close(),
+      worker(level, root) {
+        if (!surfaceLevels.includes(level)) throw Error('Unrecognized worker level');
+        const stat=lstatSync(root,{bigint:true});
+        if(!stat.isDirectory() || stat.ino===0n || stat.birthtimeNs<=0n)
+          throw Error('Squad tracking requires a stable local worker directory');
+        // Stored outside the native save. Renaming the same directory preserves
+        // its identity. Copying the save or its entire tree never copies the key.
+        const directory=[stat.dev,stat.ino,stat.birthtimeNs].join(':');
+        let row=workerRow.get(directory);
+        if (!row) {
+          resolveWorker.run(directory,level,randomUUID().replaceAll('-',''));
+          row=workerRow.get(directory);
+        }
+        if(row?.level!==level)throw Error('Worker directory belongs to a different map');
+        return checkedWorld(row);
+      },
       register(squad, worker) {
         const roster = checkedSquad(squad);
         const { level, world } = checkedWorld(worker);

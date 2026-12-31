@@ -1,3 +1,5 @@
+import { openSquadAuthority } from './squad-authority.mjs';
+import { createSquadPublication } from './squad-publication.mjs';
 import {stockCatalogue} from './story-catalogue.mjs';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
@@ -9,20 +11,33 @@ const sectionToken = /^[a-zA-Z0-9_.-]{1,96}$/;
 const validToken = (value, pattern) => typeof value === 'string' && value !== '-' && pattern.test(value);
 const validNative = (value) => Number.isInteger(value) && value >= 0 && value < 0xffffffff && value !== 65535;
 
-export function openStoryWorld(databasePath) {
+export function openStoryWorld(databasePath,{squadTracking=false}={}) {
   const db = new DatabaseSync(databasePath, { timeout: 5000 });
   try {
     if (db.prepare('PRAGMA journal_mode = WAL').get().journal_mode !== 'wal')
       throw Error('Story ownership requires a durable SQLite database in WAL mode');
     db.exec('PRAGMA synchronous = FULL');
     const registry = openMigration(db, stockCatalogue);
+    if(!squadTracking && db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='squad_authority'").get()
+        && db.prepare('SELECT 1 FROM squad_authority LIMIT 1').get())
+      throw Error('This world has managed squads. Enable squadTracking before starting.');
+    const authority=squadTracking ? openSquadAuthority(databasePath) : undefined;
+    const publication=authority && createSquadPublication({authority,storyRegistry:registry});
     let closed = false;
     return {
       registry,
+      forWorker(level,root,epoch) {
+        if(closed) throw Error('Worker world is closed');
+        if(!publication) {
+          if(epoch!==undefined)throw Error('Unexpected squad writer');
+          return {registry};
+        }
+        return {squadBinding:publication.forWorker({...authority.worker(level,root),epoch})};
+      },
       close() {
         if (closed) return;
-        db.close();
         closed = true;
+        try { authority?.close() } finally { db.close() }
       },
     };
   } catch (error) {

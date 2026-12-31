@@ -7,7 +7,17 @@ node harness/squad-publication.mjs --run
 node --test test/squad-publication.test.mjs test/population.test.mjs test/migration.test.mjs test/squad-reconcile.test.mjs test/squad-roster-live.test.mjs
 ```
 
-## Dedicated server wiring
+## Dedicated server setting
+
+Use `squadTracking=true` and `persistSimulation=true` in a disposable host's server.cfg. Startup couples the versioned native exporter to the same boot's simulation reader. It opens the story and squad registries on the configured world database and closes both after workers stop. Tracking defaults to false. A database with registered squads refuses startup without the gate.
+
+The supervisor records a random worker identity in SQLite against the local worker directory's device, file ID and creation time. Restart and same-volume rename reuse that identity. Copying an entire checkpoint tree to another directory creates a different identity. Rebuilding the folder, moving storage or restoring to a different machine requires explicit ownership recovery. Use a local filesystem with stable file IDs and creation times. Neither a copied file nor a client can assign an identity. Registration of tagged rosters is still explicit. The option does not tag arbitrary stock NPCs, merge independent saves or stop hidden duplicates from simulating.
+
+The dedicated startup test uses the real registry and simulation with fixture mailboxes. It restarts the host adapter, clones the whole directory and renames the original. Only the renamed owner republishes the tagged member, while both keep an ordinary NPC. All 74 focused migration, squad, configuration and worker tests passed on Windows. The live roster harness now resolves both identities through the same SQLite method. Its next native run must independently verify the worker exporter.
+
+CoP's `xrServer_CL_disconnect.cpp` calls `PerformMigration` inside a single match, and `Level.cpp` handles spawns. xrRazom's `xrr_squad_sync.cpp` writes upserts with member IDs and applies move, remove and upsert deltas to peer mirrors. Monolith's `alife_storage_manager.cpp` restores IDs within each save. These IDs alone cannot prove ownership across copied saves. See [roster comparison](squad-roster-live.md).
+
+## Adapter wiring
 
 1. Open `openSquadAuthority(path)` once and retain its connection while simulations are attached. Persist a unique 32-character lowercase hex **worker world** ID for each managed native world in server-owned metadata. Keep it across restarts of that world and give any independent save clone a distinct ID. Use the registered source world ID if starting a squad that already has an authority row. Never take the world ID from Lua, a player, the copied checkpoint, or the shared server world ID. Use the worker lock and close the outgoing simulation before replacing its worker. Squad registration and transfer remain explicit controller operations.
 2. Use `startWorker(directory,{level,persist:true,squadTracking:true})`. This stages the [native evidence exporter](../dedicated/zonem_squad_publication.script) and a marker matching the boot epoch. The host emits a versioned header and inline roster evidence after each row's story field. Reloading Lua within the same epoch continues the previous sequence.

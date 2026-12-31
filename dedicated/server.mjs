@@ -97,7 +97,7 @@ export function loadConfig(directory) {
     persistCharacters: 'true',
     operatorReports: 'false',
     localAdmin:'false',
-    persistSimulation:'true',snapshotSeconds:'120',npcCombat:'false',npcTargetLimit:'8',workerClock:'off',nativeCheckpoints:'false',
+    persistSimulation:'true',snapshotSeconds:'120',npcCombat:'false',npcTargetLimit:'8',workerClock:'off',squadTracking:'false',nativeCheckpoints:'false',
     enabledModules: '',
     accounts: 'accounts.json',
     bannedFile: 'bans.txt',
@@ -162,10 +162,11 @@ export function loadConfig(directory) {
   if (!!config.tlsCert !== !!config.tlsKey) throw Error('Set both tlsCert and tlsKey, or leave both empty');
   if (!config.tlsCert && !['127.0.0.1', '::1'].includes(config.host))
     throw Error('A non-loopback host requires tlsCert and tlsKey');
-  for (const key of ['public', 'allowProfiles', 'persistCharacters', 'operatorReports','localAdmin','persistSimulation','npcCombat','nativeCheckpoints']) {
+  for (const key of ['public', 'allowProfiles', 'persistCharacters', 'operatorReports','localAdmin','persistSimulation','npcCombat','squadTracking','nativeCheckpoints']) {
     if (!['true', 'false'].includes(config[key])) throw Error(key + ' must be true or false');
     config[key] = config[key] === 'true';
   }
+  if (config.squadTracking && !config.persistSimulation) throw Error('squadTracking requires persistSimulation');
   // Older installations may still carry this retired setting.
   delete config.nativeCheckpoints;
   if (config.public) config.allowProfiles = true;
@@ -410,11 +411,12 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
       async start(level) {
         const path = workers[level];
         if (!path) throw Error('No worker installed for ' + level);
-        const worker = await startWorker(path, { level,persist:config.persistSimulation,peerVision:config.npcCombat,workerClock:config.workerClock,
+        const worker = await startWorker(path, { level,persist:config.persistSimulation,peerVision:config.npcCombat,workerClock:config.workerClock,squadTracking:config.squadTracking,
           ...(config.portalDir && {spawnPath:resolve(config.portalDir,'spawns/all.spawn')}) });
         let instance;
         try {
-          instance=connectSimulation(worker.dir,level,{clockEpoch:worker.clockEpoch,npcCombat:config.npcCombat,targetLimit:config.npcTargetLimit,registry:storyWorld.registry});
+          instance=connectSimulation(worker.dir,level,{clockEpoch:worker.clockEpoch,npcCombat:config.npcCombat,targetLimit:config.npcTargetLimit,
+            ...storyWorld.forWorker(level,path,worker.squadEpoch)});
         } catch(error) {
           await worker.stop();
           throw error;
@@ -472,7 +474,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     process.once('SIGINT', cancel);
     process.once('SIGTERM', cancel);
     try {
-      storyWorld=openStoryWorld(config.database);
+      storyWorld=openStoryWorld(config.database,{squadTracking:config.squadTracking});
       await managed.ensure('l01_escape');
       if (rotation) {
         if (shuttingDown) throw Error('Map rotation startup cancelled');
