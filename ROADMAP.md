@@ -226,8 +226,8 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [ ] Validate weapon use, ammunition, damage, hazards, healing, death and corpse state on the server. Test simultaneous hits and latency compensation.
 - [x] Add a [read-only task probe](docs/progression.md) for Fanatic’s tutorial with Lua and log tests. Native validation remains open.
 - [x] Confirm the [Fanatic tutorial acceptance callbacks](docs/progression.md) in a real isolated Cordon worker with a separate observer for Lua status, native task state and story flags.
-- [x] Verify [owner-specific tutorial state](docs/progression.md#character-bound-acceptance-and-reconnect) across a server restart with SQLite and two TCP logins. Native save and client display remain separate checks.
-- [x] Build the [native checkpoint and character recovery runner](docs/progression-recovery.md) with separate worker epochs and side-effect counts. Live recovery verification is pending.
+- [x] Verify [owner-specific tutorial state](docs/progression.md#character-bound-acceptance-and-reconnect) across a server restart with SQLite and two TCP logins. Native checkpoint recovery is verified below. The in-game PDA display remains a separate check.
+- [x] Pass [native checkpoint and character recovery](docs/progression-recovery.md) across two Cordon boots and two TCP logins. Only the owner retained the task and no acceptance effects replayed.
 - [x] Pass the [private stock PDA marker test](docs/task-projection.md#authenticated-scene-test) with a server-confirmed owner and a second TCP login. Verify the native display separately.
 - [ ] Synchronize world interactions, dialogue and baseline progression. Test conflicts and resynchronization after a client reload.
 
