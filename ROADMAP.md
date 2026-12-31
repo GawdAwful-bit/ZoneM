@@ -36,6 +36,7 @@ For every task and follow-up, trace the [original PvP and xrRazom paths](docs/re
 - [x] Exercise remote [per-shell reload animations](docs/player-visuals.md) for stock slots 9 and 10 using renderer tests. Live coverage remains limited to selected weapons.
 - [x] Exercise [render-only attachments](docs/visual-only.md#native-dx11-result) in a separate experimental client. Test motion, physics isolation, teardown and reuse.
 - [x] Run two [patched Monolith clients](docs/visual-only.md#native-dx11-result) from fresh directories. Verify independent render transforms and fix an intermittent stock DX11 shader compile failure on cold startup.
+- [x] Map 26 [stock weapon sections](docs/player-visuals.md) to remote meshes and test animation changes and interrupted reloads. Live grip coverage is partial.
 - [ ] Match additional outfits, aiming, other reload styles and held weapons. Confirm remote representations cannot independently fight, talk, loot, alter saves or block simulation. Test large crowds and define visual budgets.
 
 ## 1B. Installation and server browser · playtest
@@ -117,6 +118,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] [Relocate a tagged stock squad](docs/squad-world.md#activating-a-relocated-squad) in one native world. Verify offline in Garbage, live when the actor follows and offline again when the actor returns to Cordon.
 - [x] Compare [independent Cordon populations](docs/world-diff.md#independent-cordon-captures) by verified story identity and report ambiguous claims without pairing ordinary NPCs by local ID.
 - [x] Suppress conflicting [native and scripted story aliases](docs/world-reference.md) and stale references in the same worker frame. Verify recovery on a clean frame.
+- [x] Invalidate stale hits and corpse inspections on a story character returning after withdrawal. [Authenticated handoff tests](test/migration-live.test.mjs) use simulated workers.
 - [ ] Unify the underlying ALife worlds before relying on cross-map NPC identity, squad migration, story state or durable corpses. Extend portal coverage and geometry checks to the remaining maps.
 - [x] Trace the pinned engine startup and [check native build prerequisites and graphics imports](docs/engine.md).
 - [x] Compile a [pinned Monolith DX11 baseline and measure live graphics dependencies](docs/native-engine.md).
@@ -155,6 +157,8 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [ ] Reconcile use, loss and consumption of all native gear against server ownership. Keep personal game saves out of the multiplayer lifecycle.
 - [x] Inspect real corpse contents and contest one selected stock item in two games with a single acknowledged receipt. [Loot checks](docs/loot.md)
 - [x] Exercise transactional storage and withdrawal of owned items against an [isolated container ledger](docs/containers.md). Native stash interactions remain unwired.
+- [x] Test the [stash request adapter](docs/stash-world.md) with trusted sessions and a verified backpack. The player menu and server wiring remain open.
+- [x] Exercise an isolated [pending receipt journal](docs/receipt-journal.md) across process exit and commit retries. Worker recovery and native save coordination remain open.
 - [ ] Implement the remaining native inventory integration for equipment, containers, pickups, drops and transfers. Race two clients for the same item and test disconnects mid-transfer.
 - [x] Gate PM damage on matching magazine evidence and exercise delayed observations, replay rejection and reloads. [Shot policy](docs/shot-policy.md)
 - [x] Require magazine evidence and compatible reserve counts across weapon sections. [Policy tests](test/scene.test.mjs)

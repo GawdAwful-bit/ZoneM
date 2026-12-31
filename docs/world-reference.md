@@ -111,10 +111,9 @@ contradictory or unknown alias evidence. A contradictory claim can no
 longer leave a second row with a known audited alias appearing
 uncontested in the same complete worker frame. When both aliases on one
 row agree, they count as one claim. The filter is local to each frame
-and worker. The SQLite owner and revision stay intact, unrelated rows
-continue to publish, target references are cleared, and the next
-unambiguous frame can publish the rightful actor again. This change needs
-no new protocol, schema, or integration switch for managed workers.
+and worker. Withholding a row keeps the SQLite owner and revision intact.
+Unrelated rows continue to publish and references to the withheld row
+are cleared.
 
 ```powershell
 node --test test/migration.test.mjs test/population.test.mjs test/zones.test.mjs
@@ -134,3 +133,55 @@ export/import contract with verified source suppression and a durable
 destination checkpoint. The existing lease can fence both endpoints while
 those native steps reconcile. The [ALife audit](alife-audit.md) records
 the limits of the stock object and squad APIs.
+
+## Authenticated scene authority through a handoff
+
+The pinned PvP server checks sender ownership on object destruction and
+ammo transfer. Its hit path queues a match event, resolves the source
+from current match state and broadcasts the result. ZoneM keeps the
+worker scene as the authority for the target of a hit. A TCP client's
+action may carry a muzzle ray or corpse token, and neither alone
+establishes that the native actor still has the same authority.
+[PvP event ownership and hit dispatch](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/xrServer_process_event.cpp#L104-L141) · [PvP delayed hit handler](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/game_sv_base.cpp#L757-L776)
+
+xrRazom checks that a hit sender owns the connection identity and resolves
+its proxy and target on the host's live level. Peer offline handling
+discards pending mirror setup and queued creature spawn work, so stale
+work cannot apply to a later object that reuses the ID. ZoneM uses its
+existing owner revision for the same lifetime boundary across independent
+workers. No wire change or upstream code reuse was needed.
+[xrRazom live hit routing](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom/net/xrr_rpc_npc_hit.cpp#L116-L157) · [xrRazom offline invalidation](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom/net/xrr_rpc_alife.cpp#L68-L109)
+
+The managed dedicated server passes one WAL-backed registry to all of its
+native simulation connectors. The registry now remembers which audited
+actors each attached worker last published. If an actor drops out of a
+complete frame or returns under a different local ID, readmission from
+that same ownership revision advances the revision first. Ordinary
+continuous frames retain their revision. An ownership change or cancelled
+lease already advances the revision at lease start. The existing scene
+and connector then reject old hit contacts and corpse tokens using their
+existing revision checks. Already dispatched worker operations are
+outside this fence. [Dedicated wiring](../dedicated/server.mjs) · [Ownership registry](../src/migration.mjs) · [Worker action routing](../src/simulation.mjs)
+
+A real loopback client authenticated once, received the source view, and
+held a shot intent while the test drove the trusted transfer API. The
+fixture uses two independent native mailboxes with competing observations.
+It checks the pending-lease view, cleared target links, clean destination
+publication, a round-trip ownership revision, and a queued hit after
+source ownership loss. A separate conflict in the same fixture withdrew
+Wolf and then let him reappear under the same worker ID. Before the fix,
+magazine confirmation published a hit for the earlier contact on that
+new publication. The updated fixture also checks a retained corpse token
+across a withdrawal before the client polls again. Fresh hits and
+inspections still reach the current worker. The client travels to Garbage
+and reconnects with the same persisted character and world identity.
+[Loopback regression](../test/migration-live.test.mjs)
+
+```powershell
+node --test test/migration-live.test.mjs test/migration.test.mjs test/population.test.mjs test/zones.test.mjs
+```
+
+All 33 tests passed. The fixture exercises the production client message
+handlers and action mailbox routing with synthetic native observations.
+The trusted ownership transitions are driven by the fixture. There is
+still no automatic native cross-worker migration controller.

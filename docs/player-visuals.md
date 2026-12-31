@@ -1,18 +1,26 @@
 # Remote player weapon visuals
 
-The third-person renderer uses the existing `equip(id, section, attack, aim, now, reload)` call. It resolves the weapon section through the local game configuration and checks that its stock world model exists before attaching it to the animated right hand. Aim selects the stock standing or crouched cycle for the current gait. The renderer uses the latest aim and gait when a reload finishes.
+The third-person renderer uses the existing `equip(id, section, attack, aim, now, reload)` call. For remote players it accepts only the stock sections below. Each section maps to a fixed world model, grip offset, and animation slot. The renderer checks the local mesh before attaching it to the animated right hand. Unknown sections and missing models show the avatar unarmed. Aim selects the stock standing or crouched cycle for the current gait. The renderer uses the latest aim and gait when a reload finishes.
 
-| Stock animation slot | Examples | Reload animation |
+| Stock animation slot | Allowed sections | Reload animation |
 | --- | --- | --- |
-| 1 | PM, Fort-12 | Single cycle |
-| 2 | AK-74, FAL, G3, G3SG1, SCAR, SVD, Saiga-12S | Single cycle |
-| 3 | BM16, TOZ-34 | Single cycle |
-| 9 | MP-153, SPAS-12, Remington 870 | Open, load, close |
-| 10 | Protecta | Open, load, close |
+| 1 | `wpn_pm`, `wpn_pm_actor`, `wpn_pb`, `wpn_fort`, `wpn_beretta`, `wpn_colt1911` | Single cycle |
+| 2 | `wpn_ak74`, `wpn_fal`, `wpn_g3`, `wpn_g3sg1`, `wpn_scar`, `wpn_svd`, `wpn_saiga12s` | Single cycle |
+| 3 | `wpn_bm16`, `wpn_toz34` | Single cycle |
+| 8 | `wpn_ak74u`, `wpn_bizon`, `wpn_mp5`, `wpn_mp7`, `wpn_p90`, `wpn_ump45`, `wpn_vityaz` | Single cycle |
+| 9 | `wpn_mp153`, `wpn_spas12`, `wpn_remington870` | Open, load, close |
+| 10 | `wpn_protecta` | Open, load, close |
 
-The examples were checked against the Anomaly 1.5.3 weapon INIs and their world OGF entries in `meshes_dynamics.db0`. The weapon slots use the stock `norm_torso_<slot>_*` and `cr_torso_<slot>_*` animation families from `actors/stalker_animation.omf`. Other locally installed weapon sections can render if their slot, world path, hand dependence, and attachment offsets pass the same checks.
+The mappings come from `visual`, `position`, `orientation`, `hand_dependence`, and `animation_slot` in the Anomaly 1.5.3 `configs/items/weapons` INIs. World OGF paths were checked against `meshes_dynamics.db0`. Slot 8 uses the standing and crouched aim, attack and reload clips verified in `actors/stalker_animation.omf`. NPC replicas retain their separate host-fed equipment lookup.
 
-Slots 1–3 start `reload_0` once when the reload flag turns on. Slots 9 and 10 start `reload_0`, play the looping `reload_1` while the flag stays on, and play `reload_2` when it turns off. Switching weapons or going down interrupts the sequence. The reload flag gives the renderer no shell count or reload substate. The loading loop is a third-person animation estimate, and the attached model follows the hand as a unit. Moving parts, separate magazine or shell meshes, optic alignment, and exact first-person timing are outside this coverage.
+Slots 1–3 and 8 start `reload_0` once when the reload flag turns on. Slots 9 and 10 start `reload_0`, play the looping `reload_1` while the flag stays on, and play `reload_2` when it turns off. Switching weapons or going down interrupts the sequence. The reload flag gives the renderer no shell count or reload substate. The loading loop is a third-person animation estimate, and the attached model follows the hand as a unit. Moving parts, separate magazine or shell meshes, optic alignment, and exact first-person timing are outside this coverage.
+
+### Reference decisions and integration limits
+
+- **Original X-Ray PvP and pinned Monolith.** Actor export/import carries the active inventory slot, `GE_WPN_STATE_CHANGE` feeds the native weapon state, and `CWeapon::UpdateXForm` uses the owner's weapon bones. ZoneM keeps the existing right-hand attachment transform and selects stock torso cycles on arm, fire, and reload changes. Its remote attachment has no native inventory item to activate. [PvP actor import](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/actor_mp_client_import.cpp) · [PvP weapon](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/Weapon.cpp) · [Monolith weapon](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/Weapon.cpp)
+- **xrRazom.** The host checks the sender of `PLAYER_EQUIPPED` and relays active slot, weapon section, and item data. `CXrrPeerAvatar::apply_equipped` calls `ensure_weapon` for the mirrored item. `WPN_STATE_EDGE` carries reload state and substate on the same ordered lane, and the receiver skips a reload edge during a slot switch. ZoneM retains the currently reported section and coarse reload flag and cancels an active reload when the equipped model changes. A tested stock mapping supplies the local mesh. [Equip and state RPCs](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom/net/xrr_rpc_player_sync.cpp) · [Avatar equipment](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom/player/xrr_peer_avatar.cpp)
+
+The existing `scene.mjs` and bridge already carry every section in the table. Broader support for hyphenated sections would require coordinated changes to identifier validation. Distinct remote weapon sounds would need a change to the PM-specific sound path in `zonem.script`. Inventory ownership and firing authorization remain with the existing gameplay paths.
 
 For a disposable two-client check, equip a FAL and then an MP-153 on one client. From the observer, verify the model tracks the right hand and the animation returns to the current aim and stance after reloading. In a test session, `animations.txt` includes the active clip and the `reload` phase. `node --test test/renderer.test.mjs` exercises the renderer with mocked Monolith attachments.
 

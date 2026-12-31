@@ -83,10 +83,13 @@ export function openMigration(db, catalogue) {
 
   const workers = new Map();
   const projectedBy = new WeakMap();
+  const publications = new WeakMap();
   const active = (worker) => db.isOpen && !!worker && workers.get(worker.level) === worker;
   const find = db.prepare('SELECT story_key, owner, revision, lease_id, destination FROM story_ownership WHERE story_key=?');
   const pending = db.prepare('SELECT story_key, owner, revision, lease_id, destination FROM story_ownership WHERE lease_id IS NOT NULL ORDER BY story_key');
   const begin = db.prepare(`UPDATE story_ownership SET lease_id=?, destination=?, revision=revision+1
+    WHERE story_key=? AND owner=? AND revision=? AND lease_id IS NULL AND revision<9007199254740991`);
+  const reissue = db.prepare(`UPDATE story_ownership SET revision=revision+1
     WHERE story_key=? AND owner=? AND revision=? AND lease_id IS NULL AND revision<9007199254740991`);
   const commit = db.prepare(`UPDATE story_ownership SET owner=destination, lease_id=NULL, destination=NULL
     WHERE lease_id=? AND destination=?`);
@@ -97,6 +100,7 @@ export function openMigration(db, catalogue) {
     if (!levels.has(level)) throw Error('Unsupported worker level');
     const worker = Object.freeze({ level });
     workers.set(level, worker);
+    publications.set(worker, new Map());
     return worker;
   }
 
@@ -149,6 +153,8 @@ export function openMigration(db, catalogue) {
   // verified native evidence. Keep worker-local IDs for combat and loot.
   function project(worker, rows) {
     if (!active(worker)) return [];
+    const previous = publications.get(worker);
+    const visible = new Set();
     const keys = rows.map(keyFor), counts = new Map();
     // An inconsistent row still contests any audited aliases it names.
     // Count each alias key once per row, even when both aliases agree.
@@ -169,9 +175,20 @@ export function openMigration(db, catalogue) {
         continue;
       }
       if (counts.get(key) !== 1) continue;
-      const current = revision(worker, key);
-      if (current !== undefined) accepted.push({ ...local, storyKey: key, migrationRevision: current });
+      let current = revision(worker, key);
+      if (current === undefined) continue;
+      const last = previous.get(key);
+      if (last?.revision === current && (!last.present || last.id !== row.id)) {
+        // Contacts retain the old revision even if the same local ID reappears.
+        if (reissue.run(key, worker.level, current).changes !== 1) continue;
+        current++;
+      }
+      visible.add(key);
+      previous.set(key, { id: row.id, revision: current, present: true });
+      accepted.push({ ...local, storyKey: key, migrationRevision: current });
     }
+    for (const [key, publication] of previous)
+      if (!visible.has(key)) publication.present = false;
     const ids = new Set(accepted.map(({ id }) => id));
     return accepted.map((row) => {
       if (row.target && row.target !== 'actor' && row.target !== '-' && !ids.has(row.target)) row.target = '-';
@@ -183,7 +200,9 @@ export function openMigration(db, catalogue) {
   function isCurrent(worker, row) {
     if (!active(worker) || projectedBy.get(row) !== worker) return false;
     if (row.storyKey === undefined) return !storySections.has(row.section) && row.migrationRevision === undefined;
-    return entries.get(row.storyKey)?.section === row.section && Number.isSafeInteger(row.migrationRevision) &&
+    const published = publications.get(worker).get(row.storyKey);
+    return published?.present === true && published.id === row.id && published.revision === row.migrationRevision &&
+      entries.get(row.storyKey)?.section === row.section && Number.isSafeInteger(row.migrationRevision) &&
       revision(worker, row.storyKey) === row.migrationRevision;
   }
 

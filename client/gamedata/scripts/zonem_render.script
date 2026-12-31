@@ -29,21 +29,46 @@ local function outfit_model(id)
 end
 
 local gun_child = "zonem_held_gun"
--- Stock world models and offsets. All three weapon sections use the right
--- finger pair (hand_dependence=1 in their stock INIs).
-local held_models = {
-    wpn_pm = {model=[[dynamics\weapons\wpn_pm\wpn_pm]], offset={-0.021, -0.085, 0}, pitch=0, slot=1},
-    wpn_ak74 = {model=[[dynamics\weapons\wpn_ak74\wpn_ak74]], offset={-0.026, -0.175, 0}, pitch=0, slot=2},
-    wpn_bm16 = {model=[[dynamics\weapons\wpn_bm16\wpn_bm16]], offset={-0.026, -0.096, 0.045}, pitch=30, slot=3},
+-- Stock 1.5.3 world INIs. Each section uses hand_dependence=1 and stock stalker torso cycles.
+local function stock_weapon(path, slot, x, y, z, pitch)
+    return {model=[[dynamics\weapons\]] .. path, offset={x, y, z}, pitch=pitch or 0, slot=slot}
+end
+local player_weapons = {
+    wpn_pm = stock_weapon([[wpn_pm\wpn_pm]], 1, -0.021, -0.085, 0),
+    wpn_pm_actor = stock_weapon([[wpn_pm\wpn_pm_actor]], 1, -0.021, -0.085, 0),
+    wpn_pb = stock_weapon([[wpn_pb\wpn_pb]], 1, -0.021, -0.070, 0),
+    wpn_fort = stock_weapon([[wpn_fort\wpn_fort]], 1, -0.021, -0.100, 0),
+    wpn_beretta = stock_weapon([[wpn_beretta92fs\wpn_beretta92fs]], 1, -0.021, -0.085, 0),
+    wpn_colt1911 = stock_weapon([[wpn_colt1911\wpn_colt1911]], 1, -0.021, -0.085, 0),
+    wpn_ak74 = stock_weapon([[wpn_ak74\wpn_ak74]], 2, -0.026, -0.175, 0),
+    wpn_fal = stock_weapon([[wpn_fal\wpn_fal]], 2, -0.026, -0.097, 0),
+    wpn_g3 = stock_weapon([[wpn_g3\wpn_g3]], 2, -0.026, -0.097, 0),
+    wpn_g3sg1 = stock_weapon([[wpn_g3sg1\wpn_g3sg1]], 2, -0.026, -0.097, -0.021),
+    wpn_scar = stock_weapon([[wpn_scar\wpn_scar]], 2, -0.026, -0.097, -0.003479, 0.134046),
+    wpn_svd = stock_weapon([[wpn_svd\wpn_svd]], 2, -0.026, -0.077, 0),
+    wpn_saiga12s = stock_weapon([[wpn_saiga\wpn_saiga12s]], 2, -0.026, -0.175, 0),
+    wpn_bm16 = stock_weapon([[wpn_bm16\wpn_bm16]], 3, -0.026, -0.096, 0.045, 30),
+    wpn_toz34 = stock_weapon([[wpn_toz34\wpn_toz34]], 3, -0.023, -0.140, 0, 30),
+    wpn_ak74u = stock_weapon([[wpn_ak74u\wpn_ak74u]], 8, -0.026, -0.175, 0),
+    wpn_bizon = stock_weapon([[wpn_bizon\wpn_bizon]], 8, -0.026, -0.175, 0),
+    wpn_mp5 = stock_weapon([[wpn_mp5\wpn_mp5]], 8, -0.026, -0.125, -0.030, -10),
+    wpn_mp7 = stock_weapon([[wpn_mp7\wpn_mp7]], 8, -0.026, -0.125, -0.030, -10),
+    wpn_p90 = stock_weapon([[wpn_p90\wpn_p90]], 8, -0.026, -0.130, 0),
+    wpn_ump45 = stock_weapon([[wpn_ump45\wpn_ump45]], 8, -0.026, -0.125, -0.030, -10),
+    wpn_vityaz = stock_weapon([[wpn_vityaz\wpn_vityaz]], 8, -0.026, -0.175, 0),
+    wpn_mp153 = stock_weapon([[wpn_mp153\wpn_mp153]], 9, -0.024, -0.097, 0, -4),
+    wpn_spas12 = stock_weapon([[wpn_spas12\wpn_spas12]], 9, -0.024, -0.081, 0),
+    wpn_remington870 = stock_weapon([[wpn_remington870\wpn_remington870]], 9, -0.024, -0.097, -0.020, -4),
+    wpn_protecta = stock_weapon([[wpn_protecta\wpn_protecta]], 10, -0.024, -0.097, 0, -4),
 }
+local npc_weapons = {wpn_pm=player_weapons.wpn_pm, wpn_ak74=player_weapons.wpn_ak74, wpn_bm16=player_weapons.wpn_bm16}
 local aim_variant = {idle=0, crouch=0, walk=2, lowwalk=2, run=3}
 local ready_variant = {idle="idle_0", walk="walk_0", run="run_0"}
 -- Slots 9 and 10 use the stock stalker reload substates.
 local staged_reload_slots = {[9]=true, [10]=true}
 local reload_suffix = {open="_reload_0", insert="_reload_1", close="_reload_2"}
 
--- Additional stock variants use only the local game database. The network
--- supplies a section identifier, never a model, attachment offset or path.
+-- The host's native NPC stream can still resolve additional sections from local INIs.
 local function read_weapon(section)
     if not ini_sys or not ini_sys:section_exist(section) then return end
     local function field(name) return ini_sys:r_string_ex(section,name) end
@@ -69,13 +94,17 @@ local function read_weapon(section)
     return {model=path,offset=pos,pitch=rot[2],slot=slot}
 end
 
-local function held_section(section)
+local function player_held_section(section)
+    if type(section) == "string" and player_weapons[section] then return section end
+end
+
+local function npc_held_section(section)
     if type(section)~='string' or #section>63 or not section:match('^wpn_[a-z0-9_]+$') then return end
-    if held_models[section]==nil then
+    if npc_weapons[section]==nil then
         local ok,spec=pcall(read_weapon,section)
-        if ok and spec then held_models[section]=spec end
+        if ok and spec then npc_weapons[section]=spec end
     end
-    if held_models[section] then return section end
+    if npc_weapons[section] then return section end
 end
 
 local function attack_serial(value)
@@ -123,7 +152,8 @@ local function sync_held(track, body, section)
     if state and state.section == section and (state.disabled or body:get_attachment(gun_child)) then return end
     if state then remove_held(body) end
     track.held = nil
-    local spec = held_models[section]
+    local weapons = track.kind == "s" and npc_weapons or player_weapons
+    local spec = weapons[section]
     if not spec then return end
 
     state = {section=section, slot=spec.slot}
@@ -475,7 +505,7 @@ end
 
 function equip(id, section, attack, aim, now, reload)
     if not valid_peer_id(id) then return end
-    section = held_section(section)
+    section = player_held_section(section)
     attack = attack_serial(attack)
     if type(aim) ~= "boolean" then aim = nil end
     local scene = scene_equipment[id] or {}
@@ -501,7 +531,7 @@ local function pose_combat(p)
     if held == nil then held = scene.held end
     local aim = p.aim
     if type(aim) ~= "boolean" then aim = scene.aim end
-    return held_section(held), attack_serial(p.attack) or scene.attack, aim
+    return player_held_section(held), attack_serial(p.attack) or scene.attack, aim
 end
 
 local function stop(object, t)
@@ -590,7 +620,7 @@ function accept(peers, now)
             -- Pose rows may be reused while their scene metadata advances.
             if t.target ~= p or now < t.sample_at or
                 (attack_serial(p.attack) and p.attack > (t.attack or -1)) or
-                (p.held ~= nil and held_section(p.held) ~= t.weapon) or (type(p.aim) == "boolean" and p.aim ~= t.aim) then
+                (p.held ~= nil and player_held_section(p.held) ~= t.weapon) or (type(p.aim) == "boolean" and p.aim ~= t.aim) then
                 local weapon, attack, aim = pose_combat(p)
                 if now < t.sample_at then clear_reaction(t) end
                 player_combat(body, t, weapon, attack, aim, now >= t.sample_at and now or nil, p.flags)
@@ -787,7 +817,7 @@ end
 
 local function population_held(body, t, p)
     if t.kind ~= "s" then return end
-    local held = not t.dead and held_section(p.held) or nil
+    local held = not t.dead and npc_held_section(p.held) or nil
     cancel_changed_weapon(t, held)
     -- An omitted aim bit on NPC rows means the weapon stays lowered.
     t.aim = p.aim == true
