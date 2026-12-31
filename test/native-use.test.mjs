@@ -30,9 +30,9 @@ function fixture(t,count) {
 
 test('native use spends once through lost responses, late samples and a reopened world', t=>{
   const {gear,db,alpha,bravo,run,spent}=fixture(t,2);
-  const {offer}=gear.use();
+  const offer=gear.use().offers.bread;
   assert.match(offer,/^[0-9a-f]{32}$/);
-  assert.equal(gear.use().offer,offer);
+  assert.equal(gear.use().offers.bread,offer);
   assert.equal(gear.use(offer,{bread:2}).approved,true);
   assert.equal(spent(),1);
   gear.observe({bread:2});
@@ -49,7 +49,7 @@ test('native use spends once through lost responses, late samples and a reopened
   again.observe({bread:2});
   again.observe({bread:1});
   assert.equal(spent(),1);
-  const next=again.use().offer;
+  const next=again.use().offers.bread;
   assert.notEqual(next,offer);
   assert.equal(again.use(next,{bread:1}).approved,true);
   assert.equal(spent(),2);
@@ -61,10 +61,10 @@ test('invalid, stale, mismatched or downed requests cannot burn a second unit',t
   const {gear,spent}=fixture(t,2);
   assert.equal(gear.use({}),undefined);
   assert.equal(gear.use('0'.repeat(32),{bread:2}).approved,false);
-  assert.equal(gear.use(gear.use().offer,{bread:2},false).approved,false);
-  assert.equal(gear.use(gear.use().offer,{}).approved,false);
+  assert.equal(gear.use(gear.use().offers.bread,{bread:2},false).approved,false);
+  assert.equal(gear.use(gear.use().offers.bread,{}).approved,false);
   assert.equal(spent(),0);
-  const stale=gear.use().offer;
+  const stale=gear.use().offers.bread;
   gear.observe({bread:1});
   assert.equal(gear.use(stale,{bread:1}).approved,false);
   assert.equal(spent(),1);
@@ -128,4 +128,59 @@ assert(eaten==1)
 check()
 `);
   } finally { lua.global.close(); }
+});
+
+test('different single-use foods have separate approvals and stock debits through a mixed inventory sample',t=>{
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  const world=openWorld(db),character=world.character('alpha').id;
+  world.checkpoint([{characterId:character,pose:{...cordonSpawn(0),id:'alpha'}}]);
+  const items=['bread','sausage','mre'].map(section=>({section,count:2,condition:1,ammo:0,id:randomUUID()}));
+  for(const item of items)world.confirmLoot(character,item);
+  const gear=world.liveInventory(character,randomUUID());
+  const receipts=gear.next().map(row=>row.id);
+  world.loot.acknowledge(character,receipts);
+  gear.acknowledge(receipts);
+  gear.track();
+  const stock={bread:2,sausage:2,mre:2};
+  gear.observe(stock);
+  const {offers}=gear.use();
+  assert.deepEqual(Object.keys(offers).sort(),['bread','sausage']);
+  assert.notEqual(offers.bread,offers.sausage);
+  assert.equal(gear.use(offers.sausage,stock).approved,true);
+  gear.observe(stock);
+  assert.deepEqual(gear.use().offers,{bread:offers.bread});
+  assert.equal(gear.use(offers.bread,stock).approved,true);
+  gear.observe({...stock,bread:1});
+  assert.deepEqual(Object.keys(gear.use().offers),['bread']);
+  gear.observe({...stock,bread:1,sausage:1});
+  assert.equal(gear.use(offers.sausage,stock).approved,true);
+  assert.deepEqual(items.map(item=>world.inventory.depletion.remaining(item)[0].count),[1,1,2]);
+});
+
+test('only stock reviewed foods get approval tokens even across inventory sampling pages',async t=>{
+  const {singleUseFood}=await import('../src/food.mjs');
+  const {foodSections}=await import('../harness/food-sections.mjs');
+  assert.deepEqual(singleUseFood,foodSections);
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  const world=openWorld(db),character=world.character('alpha').id;
+  world.checkpoint([{characterId:character,pose:{...cordonSpawn(0),id:'alpha'}}]);
+  const all=[...singleUseFood,'chocolate','kolbasa','mre'];
+  for(const section of all)world.confirmLoot(character,{id:randomUUID(),section,count:1,condition:1,ammo:0});
+  const gear=world.liveInventory(character,randomUUID());
+  for(let i=0;i<5;i++) {
+    const ids=gear.next().map(row=>row.id);
+    if(!ids.length)break;
+    world.loot.acknowledge(character,ids);
+    gear.acknowledge(ids);
+  }
+  for(let i=0;i<3;i++)gear.observe(Object.fromEntries(gear.track().map(name=>[name,1])));
+  const {offers}=gear.use();
+  assert.deepEqual(Object.keys(offers).sort(),[...foodSections].sort());
+  assert.equal(new Set(Object.values(offers)).size,foodSections.length);
+  assert.equal(gear.use(offers.nuts,{bread:1}).approved,false);
+  assert.equal(gear.use(offers.beans,{beans:1}).approved,true);
+  assert.deepEqual(db.prepare('SELECT section FROM inventory_items JOIN inventory_consumption ON id=item_id')
+    .all().map(r=>r.section),['beans']);
 });

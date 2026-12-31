@@ -196,6 +196,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Restore the [starter PM](docs/loadout.md) on a fresh game after firing, reloading and transferring rounds. Verify one pickup after owner disconnect and server restart in SQLite tests.
 - [x] Deduct a [native medkit use](docs/medical.md) and restore the remaining dose after server and game restarts. Verify that the recipient retains zero kits.
 - [x] Verify [one stock consumable](docs/consume-live.md) across connection loss, receipt replay, same-process recovery and cold client restart in two games.
+- [x] Verify [14 one-use food sections](docs/food-sections.md) against the stock extraction and test independent approvals, delayed counts and retries. Native trials of the expanded path are pending.
 - [x] Connect a [single-use stock bread request](docs/consume-live.md) to the normal authenticated scene and server inventory ledger. Verify denial, identity changes, retries and delayed inventory counts in automated tests. The online DX11 run remains pending.
 - [ ] Reconcile use, loss and consumption of all native gear against server ownership. Keep personal game saves out of the multiplayer lifecycle.
 - [x] Inspect real corpse contents and contest one selected stock item in two games with a single acknowledged receipt. [Loot checks](docs/loot.md)

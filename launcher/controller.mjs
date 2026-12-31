@@ -50,6 +50,7 @@ export const payloadFiles = [
   'client/bridge.mjs',
   'dedicated/admin-items.json',
   'src/identity.mjs',
+  'src/food.mjs',
   'master/directory.mjs',
   'master/official.json',
   'launcher/browser.mjs',

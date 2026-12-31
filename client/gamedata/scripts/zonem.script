@@ -1803,33 +1803,35 @@ end
 -- use the stock script Eat entry point (which does not recurse into the veto).
 local native_food = {}
 do
-    local installed, current, pending, last
-    local function valid(actor,item)
-        if not actor or not actor:alive() or not item or item:section()~='bread' then return false end
+    local installed, pending, last
+    local current,managed={},{}
+    local function valid(actor,item,section)
+        if not actor or not actor:alive() or not item or item:section()~=section then return false end
         local parent=item:parent()
         local server=alife():object(item:id())
         return parent and parent:id()==actor:id() and server and server.parent_id==actor:id()
-            and server:section_name()=='bread' and server:name()==item:name()
+            and server:section_name()==section and server:name()==item:name()
             and item:get_remaining_uses()==1
     end
     local function install()
         local previous=_G.CInventory__eat
         if type(previous)~='function' then return false end
         _G.CInventory__eat=function(item)
-            if not item or item:section()~='bread' then return previous(item) end
-            if pending or not current or not scene_key or downed or read_file('link.txt',32)~='online'
-                or time_global()-current.at>1800 or not valid(db.actor,item) then return false end
+            local section=item and item:section()
+            if not managed[section] then return previous(item) end
+            local offer=current[section]
+            if pending or not offer or not scene_key or downed or read_file('link.txt',32)~='online'
+                or time_global()-offer.at>1800 or not valid(db.actor,item,section) then return false end
             if not previous(item) then return false end
-            pending={token=current.token,id=item:id(),name=item:name(),actor=db.actor:id(),
+            pending={token=offer.token,section=section,id=item:id(),name=item:name(),actor=db.actor:id(),
                 level=level.name(),at=time_global()}
-            current=nil
+            current[section]=nil
             return false
         end
         return true
     end
     function native_food.step(data,now)
-        local token=data:match('\nu bread (%x+)\n')
-        current=nil
+        current={}
         if pending then
             local job=pending
             local response,ok=data:match('\nU (%x+) ([01])\n')
@@ -1839,21 +1841,31 @@ do
                 last,pending=job.token,nil
                 if ok=='1' and not downed then
                     local item=level.object_by_id(job.id)
-                    if valid(db.actor,item) and item:name()==job.name then db.actor:eat(item) end
+                    if valid(db.actor,item,job.section) and item:name()==job.name then db.actor:eat(item) end
                 end
             end
         end
-        if not pending and token and #token==32 and token~=last then
-            installed=installed or install()
-            if installed then current={token=token,at=now} end
+        for section,token in data:gmatch('\nu ([a-z0-9_]+) (%x+)') do
+            if #token==32 and token~=last then
+                installed=installed or install()
+                if installed then
+                    managed[section]=true
+                    current[section]={token=token,at=now}
+                end
+            end
         end
     end
     function native_food.append(lines,inv)
+        for section in pairs(managed) do
+            if not pending and not current[section] and (inv.items[section] or 0)==0 then
+                managed[section]=nil
+            end
+        end
         if pending then
             lines[#lines+1]='u '..pending.token
             -- Include the current count even when the rotating check is
             -- sampling eight other item types.
-            lines[#lines+1]='q bread '..(inv.items.bread or 0)
+            lines[#lines+1]='q '..pending.section..' '..(inv.items[pending.section] or 0)
         end
     end
 end

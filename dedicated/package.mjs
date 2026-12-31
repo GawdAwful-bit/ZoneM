@@ -85,6 +85,7 @@ for (const file of [
   'simulation.mjs',
   'squad-publication.mjs',
   'training.mjs',
+  'food.mjs',
   'squad-authority.mjs',
   'scene.mjs',
   'shot-policy.mjs',

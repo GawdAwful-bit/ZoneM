@@ -1,5 +1,7 @@
 # Stock consumable across a paired reconnect
 
+The harness uses bread as a representative item. The development server and bridge exchange independent one-use tokens for [14 stock sections](food-sections.md). Use matching server and client builds. A token is issued only after the stock count matches the server ledger. Other sections retain their ordinary Anomaly path. The paired bread result below does not certify the expanded list.
+
 Run from the ZoneM checkout on Windows with Node 24 or newer and two matching, idle, disposable playtest launcher installations. Use a new report directory outside both launchers. Each launcher must start without a `Game/appdata/zonem` directory.
 
 ```powershell

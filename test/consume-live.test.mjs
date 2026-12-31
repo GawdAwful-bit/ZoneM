@@ -199,7 +199,7 @@ for (const onlineMode of [false,true]) test(`paired ${onlineMode ? 'online use' 
               c.gear.next();
               c.gear.track();
               c.gear.observe({bread:1});
-              offered = {token:c.gear.use().offer,key:sceneKey};
+              offered = {token:c.gear.use().offers.bread,key:sceneKey};
               writeFileSync(join(alpha,'Game','appdata','zonem','scene.txt'),offerFrame.replace(breadToken,offered.token));
             }
           }
@@ -391,7 +391,7 @@ test('authenticated TCP scene returns the ordinary use receipt only after the du
   scene({bread:1},{received:[itemId]});
   await next('scene');
   scene({bread:1});
-  const {offer} = (await next('scene')).use;
+  const offer = (await next('scene')).use.offers.bread;
   assert.match(offer,/^[0-9a-f]{32}$/);
   assert.equal(readOnlineConsumeReceipt(db,character,itemId,offer,run),undefined);
   scene({bread:1},{},{use:offer});

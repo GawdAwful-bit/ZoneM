@@ -1,3 +1,4 @@
+import { singleUseFood } from '../src/food.mjs';
 import {surfaceLevels} from '../src/maps.mjs';
 import { mkdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -110,9 +111,16 @@ function writeScene(frame, connection, pending, loot, vitals, pm, kits, stashRow
     }
   }
   if(frame?.use) {
-    const {offer,request,approved}=frame.use;
-    if(typeof offer==='string' && /^[0-9a-f]{32}$/.test(offer)) lines.push('u bread '+offer);
-    else if(typeof request==='string' && /^[0-9a-f]{32}$/.test(request) && typeof approved==='boolean')
+    const {offers,request,approved}=frame.use;
+    if(offers && typeof offers==='object' && !Array.isArray(offers)) {
+      const tokens=new Set();
+      for(const [section,token] of Object.entries(offers)){
+        if(!singleUseFood.includes(section)||typeof token!=='string'||!/^[0-9a-f]{32}$/.test(token)||tokens.has(token))
+          throw Error('Invalid native use offer');
+        tokens.add(token);
+        lines.push('u '+section+' '+token);
+      }
+    } else if(typeof request==='string' && /^[0-9a-f]{32}$/.test(request) && typeof approved==='boolean')
       lines.push('U '+request+' '+(approved?1:0));
     else throw Error('Invalid native use receipt');
   }

@@ -1,3 +1,4 @@
+import { singleUseFood } from './food.mjs';
 import {openMedical} from './medical.mjs';
 import {openLoadouts} from './loadout.mjs';
 import {openGround} from './ground.mjs';
@@ -181,46 +182,53 @@ export function openWorld(db) {
     const pending=new Map(), seen=new Map();
     // One-use stock food only. The game keeps its normal eligibility checks
     // and effects. The server chooses both the item type and the debit.
-    const food='bread';
-    let offer, settling, lastUse;
+    const offers=new Map(), settling=new Set();
+    let lastUse;
     function use(request, stock, active=true) {
       if(!run || !/^[A-Za-z0-9_-]{1,64}$/.test(run))return;
-      const held=holdings?.get(food)??0;
-      const ready=active && !restoring && !pending.size && !settling &&
-        held>0 && seen.get(food)===held;
-      if(!ready)offer=undefined;
+      const ready=active && !restoring && !pending.size;
+      for(const section of singleUseFood) {
+        const held=holdings?.get(section);
+        if(!ready || !held || settling.has(section) || seen.get(section)!==held)
+          offers.delete(section);
+        else if(request===undefined && !offers.has(section))
+          offers.set(section,randomUUID().replaceAll('-',''));
+      }
       if(request===undefined) {
-        if(!ready)return;
-        offer??=randomUUID().replaceAll('-','');
-        return {offer};
+        if(offers.size)return {offers:Object.fromEntries(offers)};
+        return;
       }
       if(typeof request!=='string'||!/^[0-9a-f]{32}$/.test(request))return;
       const key='use_'+request;
       const reply=approved=>({request,approved});
-      if(request!==offer) {
-        if(request===lastUse)return reply(true);
+      if(request===lastUse)return reply(true);
+      let section=singleUseFood.find(name=>offers.get(name)===request);
+      if(!section) {
         // A dropped response can cross a socket or server restart. Only
         // replay a committed decision for this exact character and game.
-        if(useReceipt.get(characterId,key)?.payload!==JSON.stringify(['consume',food,1,run]))
-          return reply(false);
+        const payload=useReceipt.get(characterId,key)?.payload;
+        if(!payload)return reply(false);
+        section=singleUseFood.find(name=>payload===JSON.stringify(['consume',name,1,run]));
+        if(!section)return reply(false);
       } else {
-        offer=undefined;
-        if(stock?.[food]!==held)return reply(false);
+        offers.delete(section);
+        const held=holdings.get(section);
+        if(stock?.[section]!==held)return reply(false);
         try {
-          inventory.depletion.consume(characterId,food,1,key,run);
+          inventory.depletion.consume(characterId,section,1,key,run);
         } catch(error) {
           if(error.code==='INSUFFICIENT_UNITS'||error.code==='REQUEST_CONFLICT')return reply(false);
           throw error;
         }
-        if(held===1)holdings.delete(food);
-        else holdings.set(food,held-1);
+        if(held===1)holdings.delete(section);
+        else holdings.set(section,held-1);
       }
       lastUse=request;
-      // Frames captured before the native callback can still include the
-      // spent unit. Do not charge it a second time when it disappears.
-      const remaining=holdings?.get(food)??0;
-      settling=remaining>0 && stock?.[food]>remaining;
-      seen.set(food,remaining);
+      // A later frame may still contain the spent item until the native
+      // callback finishes. Ignore only that section's delayed count.
+      const remaining=holdings?.get(section)??0;
+      if(remaining>0 && stock?.[section]>remaining)settling.add(section);
+      seen.set(section,remaining);
       return reply(true);
     }
     function acknowledge(ids) {
@@ -259,12 +267,12 @@ export function openWorld(db) {
       for(const [section,units] of Object.entries(samples)) {
         const held=holdings?.get(section);
         if(!held || !Number.isSafeInteger(units) || units<0 || units>100000)continue;
-        if(section===food && settling) {
+        if(settling.has(section)) {
           if(units>held)continue;
-          settling=false;
+          settling.delete(section);
         }
         const before=seen.get(section);
-        if(section===food && units!==before)offer=undefined;
+        if(units!==before)offers.delete(section);
         if(before!==undefined && units<before){
           const used=Math.min(held,before-units);
           inventory.depletion.consume(characterId,section,used,randomUUID());
