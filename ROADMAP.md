@@ -83,6 +83,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Verify that a stock bandit can hit one player on the host and only that client takes native damage. [Experimental targeting](docs/targeting.md).
 - [x] Verify actual ranged return fire from a wounded bandit. Only the exposed game received a ballistic hit and lost health. [Targeting and limits](docs/targeting.md).
 - [x] Route a live dog pack’s melee damage to the attacked player only. [Two-client evidence](docs/targeting.md).
+- [x] Run the [stock dead-stalker first search](docs/loot.md#first-search-of-a-dead-stalker) on the worker. With network delay, both clients saw the same six eligible rows and only one received the contested faction patch.
 - [ ] Expand individual player targeting to the full host population. Verify independent targeting, return fire, mutant attacks and damage received by the correct player. Preserve Anomaly's loot menu, tool requirements and item metadata.
 - [x] Preserve a native stalker corpse and its identity through a clean, full process restart using automatic [server world snapshots](docs/worker-saves.md). Reproduce with the [restart harness](harness/native-save.mjs).
 - [x] Drain temporary combat targets before a native save and restore the same corpse after a host restart. [Host save test](docs/targeting.md#shutdown-and-restoration)

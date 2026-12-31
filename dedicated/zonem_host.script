@@ -858,13 +858,54 @@ local function serve(verb,npc,weapon,ray)
     return 'none'
 end
 
-local function commands()
+-- Match the stock xr_motivator first search. Only an authorized inspect
+-- prepares drops. Claims, snapshots and deaths must never roll inventory.
+local function prepare_search(npc)
+    if not npc or npc:alive() or not IsStalker(npc) then return end
+    local state,current=corpse_state(npc,true)
+    if not state then return end
+    if se_load_var(state.id,state.name,'death_dropped') then return end
+    if state.attempted then error('Unconfirmed stock corpse preparation') end
+    state.attempted=true
+    death_manager.create_release_item(current)
+    if not se_load_var(state.id,state.name,'death_dropped') then error('Missing stock death marker') end
+    return state
+end
+
+local preparing
+local function commands(now)
     local line=read_file('commands.txt',256)
     if not line then return end
     local seq,verb,id,weapon,ray=line:match('^(%d+) (%a+) ([%w_]+) ([%w_%-]+)([^\n]*)\n$')
     if not seq or tonumber(seq)<=last_command then return end
-    last_command=tonumber(seq)
     local npc=worker_lookup(id)
+    if preparing and preparing.seq~=seq then preparing=nil end
+    if preparing then
+        -- Newly created ALife children attach asynchronously. Allow two
+        -- update intervals, then resolve and check the same registered body.
+        local pending=preparing
+        if line~=pending.line or not npc or corpse_state(npc,false)~=pending.state or
+            now<pending.start or now-pending.start>3000 then
+            preparing=nil
+            last_command=tonumber(seq)
+            respond(seq..' error')
+            return
+        end
+        if now-pending.start<160 then return end
+        preparing=nil
+    elseif verb=='inspect' then
+        local ok,state=pcall(prepare_search,npc)
+        if not ok then
+            last_command=tonumber(seq)
+            respond(seq..' error')
+            return
+        end
+        if state then
+            preparing={seq=seq,line=line,state=state,start=now}
+            return
+        end
+    end
+    last_command=tonumber(seq)
     local ok,result=pcall(serve,verb,npc,weapon,ray)
     respond(seq..' '..(ok and result or 'error'))
 end
@@ -964,7 +1005,7 @@ local function run()
     combat_paused=worker_snapshot(now)
     if not combat_paused then
         target_step(now)
-        commands()
+        commands(now)
     end
     worker_step(now)
 end

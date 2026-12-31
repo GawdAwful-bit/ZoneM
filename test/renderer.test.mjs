@@ -11,6 +11,8 @@ async function withRenderer(checks) {
     await lua.doString(String.raw`
       local objects, reject_motion = {}, nil
       local reject_gun, reject_grip, reject_spine, reject_outfit_asset, reject_outfit_mount
+      local reject_visual_body
+      local stock_roots, visual_roots = 0, 0
       local key = 'zonem_player_peer'
       local idle, walk, run = 'idle_0_idle_1', 'norm_walk_fwd_0', 'norm_run_fwd_0'
       local unarmed = {[idle]=true,[walk]=true,[run]=true,cr_idle_0_1=true,cr_walk_fwd_0=true}
@@ -36,7 +38,6 @@ async function withRenderer(checks) {
         stand_attack_0=417,critical_hit_torso_0=667,death_init=333,
         idle_to_wounded_0=1017,wounded_idle_0=6033,wounded_to_idle_0=2033}
       local mutant_cycles = {stand_idle_0=true,stand_walk_fwd_0=true,stand_run_0=true}
-      local function noop() end
       local function xyz(x,y,z) return {x=x,y=y,z=z} end
       local function plus(a,b) return xyz(a.x+b.x,a.y+b.y,a.z+b.z) end
       local function scale(v,s) return xyz(v.x*s,v.y*s,v.z*s) end
@@ -71,6 +72,14 @@ async function withRenderer(checks) {
       local function attachment_visible(self) return self.visible~=false end
       local function set_visible(self,visible) self.visible=visible end
       local function collision_off(_,on) assert(on==false) end
+      local function root_physics(method, expected)
+        return function(self, value)
+          assert(not self.visual_only, method)
+          if method=='set_ph_contact_callback' then assert(type(value)=='function' and value()==false)
+          else assert(value==expected) end
+          self.physics_calls[#self.physics_calls+1]=method
+        end
+      end
       level = {
         get_attachment=function(name) return objects[name] end,
         remove_attachment=function(name) objects[name]=nil end,
@@ -78,8 +87,12 @@ async function withRenderer(checks) {
           assert(not objects[name])
           assert(model==[[dynamics\devices\dev_bolt\dev_bolt]])
           local object = {
-            ph_freeze=noop, set_collidable=noop, set_obstacle=noop, set_cam_collide=noop,
-            set_ph_contact_callback=noop,
+            physics_calls={},
+            ph_freeze=root_physics('ph_freeze',true),
+            set_collidable=root_physics('set_collidable',false),
+            set_obstacle=root_physics('set_obstacle',false),
+            set_cam_collide=root_physics('set_cam_collide',false),
+            set_ph_contact_callback=root_physics('set_ph_contact_callback'),
             set_position=function(self, x, y, z) self.x, self.y, self.z=x, y, z end,
             set_rotation=function(self, yaw) self.yaw=yaw end,
             get_rotation=function(self) return xyz(self.yaw,0,0) end,
@@ -90,6 +103,7 @@ async function withRenderer(checks) {
             end,
             add_attachment=function(self, child, asset)
               assert(child=='body' and (body_models[asset] or asset==bandit or asset==dog))
+              if self.visual_only and name==reject_visual_body then return nil end
               if asset==reject_outfit_mount then error('outfit mount failed') end
               if self.body then self.body.gun=nil end
               self.body = {
@@ -176,6 +190,22 @@ async function withRenderer(checks) {
           return object
         end
       }
+      local make_root=level.add_attachment
+      level.add_attachment=function(name,model)
+        stock_roots=stock_roots+1
+        return make_root(name,model)
+      end
+      local function enable_visual_roots(reject)
+        level.add_visual_attachment=function(name,model)
+          visual_roots=visual_roots+1
+          local failure=reject and reject[name]
+          if failure=='raise' then error('visual constructor failed') end
+          if failure=='nil' then return nil end
+          local root=make_root(name,model)
+          root.visual_only=true
+          return root
+        end
+      end
       assert(loadstring(source))()
       local function pose(x, yaw, y, z, weapon, flags)
         return {{id='peer', x=x, y=y or 0, z=z or 0, yaw=yaw or 0, weapon=weapon, flags=flags}}
@@ -240,6 +270,80 @@ async function withRenderer(checks) {
     lua.global.close();
   }
 }
+
+test('stock peer and NPC roots retain the original physics setup in order', () => withRenderer(`
+  local setup='ph_freeze,set_collidable,set_obstacle,set_cam_collide,set_ph_contact_callback'
+  accept(pose(1), 0)
+  accept_population(npc_row('s', 2), 0)
+  assert(stock_roots==2 and visual_roots==0)
+  assert(table.concat(objects[key].physics_calls, ',')==setup)
+  assert(table.concat(objects.zonem_population_npc.physics_calls, ',')==setup)
+  assert(objects[key].body.calls[1][1]==idle)
+  assert(objects.zonem_population_npc.body.asset==bandit)
+`));
+
+test('visual-only roots retain the body carrier, animation, held gear and teardown', () => withRenderer(String.raw`
+  enable_visual_roots()
+  accept(peer_row(1, true, 0), 0)
+  local npc=npc_row('s', 2)
+  local invalid=npc_row('s', 3)[1]
+  invalid.id,invalid.model='invalid',[[actors\..\bad]]
+  npc[2]=invalid
+  accept_population(npc, 0)
+  local peer, replica=objects[key],objects.zonem_population_npc
+  assert(stock_roots==0 and visual_roots==2 and not objects.zonem_population_invalid)
+  assert(peer.visual_only and replica.visual_only)
+  assert(#peer.physics_calls==0 and #replica.physics_calls==0)
+  near(peer.x,1)
+  near(replica.x,2)
+  assert(peer.body.calls[1][1]==idle and peer.body.gun.model==pm)
+  assert(replica.body.asset==bandit and replica.body.gun.model==ak74 and #replica.body.calls>0)
+  assert(checks_by_asset[bandit]==1)
+  clear()
+  assert(not next(objects))
+`));
+
+test('a present unusable visual-only constructor never falls back to stock physics', () => withRenderer(`
+  local reject={[key]='nil',zonem_population_npc='raise'}
+  enable_visual_roots(reject)
+  local peers=pose(1)
+  peers[2]=pose(2)[1]
+  peers[2].id='other'
+  local npcs=npc_row('s', 3)
+  npcs[2]=npc_row('m', 4)[1]
+  npcs[2].id='dog'
+  accept(peers, 0)
+  accept_population(npcs, 0)
+  assert(not objects[key] and not objects.zonem_population_npc)
+  assert(objects.zonem_player_other and objects.zonem_population_dog)
+  assert(stock_roots==0 and visual_roots==4)
+  reject[key],reject.zonem_population_npc=nil,nil
+  accept(peers, 100)
+  accept_population(npcs, 100)
+  assert(objects[key] and objects.zonem_population_npc)
+  assert(stock_roots==0 and visual_roots==6)
+  clear()
+  level.add_visual_attachment=false
+  accept(peers, 200)
+  accept_population(npcs, 200)
+  assert(stock_roots==0 and visual_roots==6 and not next(objects))
+`));
+
+test('a rejected render-only body removes the partial root and retries cleanly', () => withRenderer(`
+  enable_visual_roots()
+  local npcs=npc_row('s', 2)
+  reject_visual_body=key
+  accept(pose(1), 0)
+  assert(not objects[key])
+  reject_visual_body='zonem_population_npc'
+  accept_population(npcs, 0)
+  assert(not objects.zonem_population_npc)
+  reject_visual_body=nil
+  accept(pose(1), 100)
+  accept_population(npcs, 100)
+  assert(objects[key].body and objects.zonem_population_npc.body)
+  assert(stock_roots==0 and visual_roots==4)
+`));
 
 test('renderer blends gait changes without restarting cycles on repeated poses or threshold jitter', () => withRenderer(`
   accept(pose(0), 0)

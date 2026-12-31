@@ -267,6 +267,26 @@ end
 
 local function key(id) return "zonem_player_" .. id end
 local function no_contact() return false end
+
+local function create_root(name)
+    -- The bolt carries the body so its independent skeleton drives animation.
+    local model = [[dynamics\devices\dev_bolt\dev_bolt]]
+    local add_visual = level.add_visual_attachment
+    if add_visual ~= nil then
+        if type(add_visual) ~= "function" then return end
+        local ok, root = pcall(add_visual, name, model)
+        if ok and root then return root, true end
+        return
+    end
+    local root = level.add_attachment(name, model)
+    root:ph_freeze(true)
+    root:set_collidable(false)
+    root:set_obstacle(false)
+    root:set_cam_collide(false)
+    root:set_ph_contact_callback(no_contact)
+    return root
+end
+
 local function drop(id)
     if level.get_attachment(key(id)) then level.remove_attachment(key(id)) end
     tracks[id] = nil
@@ -284,17 +304,15 @@ local function player_body(object, p, previous)
 end
 
 local function create(p)
-    -- Monolith assigns a physics shell to a level root. Keep that shell off
-    -- the human skeleton so physics cannot override the animation bones.
-    local object = level.add_attachment(key(p.id), "dynamics\\devices\\dev_bolt\\dev_bolt")
-    object:ph_freeze(true)
-    object:set_collidable(false)
-    object:set_obstacle(false)
-    object:set_cam_collide(false)
-    object:set_ph_contact_callback(no_contact)
+    local object, visual_only = create_root(key(p.id))
+    if not object then return end
     object:set_position(p.x, p.y, p.z)
     object:set_rotation(math.deg(p.yaw), 0, 0)
     local body, asset = player_body(object, p)
+    if visual_only and not body then
+        drop(p.id)
+        return
+    end
     body:play_motion(motions.idle, false, 1)
     return object, body, asset
 end
@@ -545,15 +563,17 @@ function accept(peers, now)
             drop(p.id)
             local asset
             object, body, asset = create(p)
-            t = {current=p, target=p, sample_at=now, gait="idle", clip=motions.idle, model=asset}
-            tracks[p.id] = t
-            local scene = scene_equipment[p.id]
-            local weapon, attack, aim = pose_combat(p)
-            if scene and scene.down then begin_wound(body, t, now, false) end
-            t.reload = scene and scene.reload and scene.held == weapon and weapon or nil
-            player_combat(body, t, weapon, attack, aim)
-            player_reload(body, t, nil, now)
-            set_gait(object, t, "idle")
+            if object then
+                t = {current=p, target=p, sample_at=now, gait="idle", clip=motions.idle, model=asset}
+                tracks[p.id] = t
+                local scene = scene_equipment[p.id]
+                local weapon, attack, aim = pose_combat(p)
+                if scene and scene.down then begin_wound(body, t, now, false) end
+                t.reload = scene and scene.reload and scene.held == weapon and weapon or nil
+                player_combat(body, t, weapon, attack, aim)
+                player_reload(body, t, nil, now)
+                set_gait(object, t, "idle")
+            end
         else
             body = replace_player_body(object, t, p, now) or body
             -- Pose rows may be reused while their scene metadata advances.
@@ -774,16 +794,17 @@ local function place_population(object, t, p)
 end
 
 local function create_population(p, path, asset, now)
-    local object = level.add_attachment(population_key(p.id), [[dynamics\devices\dev_bolt\dev_bolt]])
-    object:ph_freeze(true)
-    object:set_collidable(false)
-    object:set_obstacle(false)
-    object:set_cam_collide(false)
-    object:set_ph_contact_callback(no_contact)
+    local object, visual_only = create_root(population_key(p.id))
+    if not object then return end
     local t = {target=p, at=now, asset=asset, path=path, kind=p.kind, dead=p.hp<=0,
         attack=attack_serial(p.attack), impact=attack_serial(p.impact) or 0}
     place_population(object, t, p)
-    population_held(object:add_attachment("body", path), t, p)
+    local body = object:add_attachment("body", path)
+    if visual_only and not body then
+        drop_population(p.id)
+        return
+    end
+    population_held(body, t, p)
     population_motion(object, t, "idle", now)
     return t
 end

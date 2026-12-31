@@ -1,62 +1,53 @@
-# ZoneM 0.5 Cordon playtest · Windows x64
+# ZoneM 0.6 private playtest on Windows x64
 
-Use matching 0.5 clients and server for a two-player test in Rookie Village. Anomaly populates Cordon through its normal simulation. ZoneM shares movement, time, weather, player health, PM pistol shots and dropped 9×18 FMJ ammunition. Nearby named NPCs such as Wolf and Fanatic share movement corrections and nonlethal damage. Random squads, mutants, NPC deaths, most inventory, camps, stashes and quests still run separately on each PC. Use disposable characters and stay in Cordon.
+Use matching 0.6 candidate builds for both players and the server. Start in Cordon near Rookie Village and use the same personal invites you already have for this server. See [earlier releases and playtest results](releases.md).
 
 ## Joining with a private invite
 
-1. Download **ZoneM-launcher-win-x64.zip** and extract the whole ZIP into a writable folder. Most 0.2 builds need this manual upgrade. [ZoneM releases](https://github.com/GawdAwful-bit/ZoneM/releases)
-2. Run **ZoneM.exe**. Drag the full official Anomaly 1.5.3 `.7z` onto the launcher while it is still compressed. To import an existing Anomaly 1.5.3 installation, drag its `AnomalyLauncher.exe` or `bin/AnomalyDX11.exe` instead. Allow at least 25 GiB free. ZoneM verifies the source and downloads Monolith MT separately. [Installation details](launcher.md#installation)
-3. Drag your own `player-*.json` invite onto the launcher or use **Import invite or directory**. The launcher opens **Private**. Use one invite per player and keep it private. It contains a login token and the server certificate.
-4. Select your profile in **Private** and choose **Join server**. Wait through the loading screens. The first join starts in Rookie Village. Subsequent joins restore the last accepted Cordon position by default. Check the ZoneM line at the top for nearby players or connection status.
-5. Exit Anomaly before joining another session. The launcher stays open to run the connection. Each launch creates a fresh local Anomaly game and uses isolated playtest autosaves. The server remembers your ZoneM character separately.
+1. Extract the full candidate **ZoneM-launcher-win-x64.zip** into a writable folder and run **ZoneM.exe**. If you already use launcher 0.3 or later with Anomaly installed, use **Refresh**, select **Update**, and confirm once the signed 0.6 release is published and offered. The updater verifies the full ZIP, replaces `ZoneM.exe` and its bundled files, then reopens the launcher. For 0.2 or when the update is unavailable, extract the full ZIP into a new folder. [Update details](launcher.md#updates)
+2. If the launcher needs a game installation, drop the full compressed Anomaly 1.5.3 `.7z` or drop `AnomalyLauncher.exe` or `bin/AnomalyDX11.exe` from an existing 1.5.3 installation. Allow at least 25 GiB free. The launcher verifies the source and downloads the pinned Monolith MT files. [Installation details](launcher.md#installation)
+3. Open **Private** and select your saved invite. To add it on a fresh launcher, drop your own `player-*.json` onto the window or use **Import invite or directory**. Give each player a distinct invite and keep the files private.
+4. Select **Join server** and wait through the loading screens. The first join normally starts near Rookie Village. Keep the launcher open while playing and exit Anomaly before joining again.
 
 ## Playing together
 
-- Start close to each other. Look for Wolf and Fanatic in the village. The server chooses one game to report each recognized NPC's movement. The other game keeps its own AI, so paths and combat decisions can still differ.
-- Use your PM normally. Your teammate receives the gunshot event. Remote player models are visual only. There is no shared PvP hit detection.
-- In the downloadable **0.5** build, stand within 2.5 metres and press **Z** to revive. Development builds instead use the named first aid interaction below.
-- On **main**, aim at the downed player's torso within 2.5 metres. Check their name in the lower-center prompt. Press the displayed **Use** key and confirm the first aid offer. Anomaly takes one use of a standard, army or scientific medkit. A player without a kit sees a missing-kit prompt. A downed player can still press **Z** after 20 seconds for self-recovery.
-- Drop a box of standard **9×18 FMJ** from your backpack onto level ground nearby. Wait for it to settle. Your friend can pick it up using Anomaly's usual interaction. Other items and storage remain local.
-- The server saves positions. Health, NPC state and ammo transfers are session-only. Avoid disconnecting during a transfer. Each new game starts with a PDA and PM.
+- Each join starts a fresh local Anomaly session. With server persistence enabled, the same invite restores your accepted map and position, health, downed state, supported PM ammunition and wear, confirmed loot and medkit doses. Use the same server and invite when testing a reconnect. [Server persistence](dedicated.md#persistent-play)
+- Start in Cordon. Travel to Garbage when the host has enabled it. Agroprom, Darkscape and additional [verified surface maps](catalogue.md#running-extra-maps) require host setup. Use stock crossings between enabled maps and confirm the destination with your teammate.
+- **First aid.** Stand within 2.5 metres of the downed player and aim at their torso. Check their name in the prompt, press your bound **Use** key and confirm. Successful aid spends one approved use of a standard, army or scientific medkit. If you see the missing-kit prompt, the downed player can press **Z** after 20 seconds to recover.
+- **Stock loot.** With a worker running, approach within 2.5 metres of a shared corpse and press your bound **Use** key. Move your aim off any other Anomaly interaction target. Take eligible stock food, attachments, ammunition or medkits from a stalker. Supported mutant parts require the appropriate knife. Guns and quest items stay out of the shared loot list. When both players claim the same item, only one should receive it. [Loot coverage](loot.md#inspecting-an-existing-body)
+- To test a player transfer, drop a box of standard **9×18 FMJ** from the backpack on level ground. Let it settle, then have your teammate pick it up normally.
 
 ## Joining through the browser
 
-For an advertised server, select it in **Internet**. Only custom directories need a separate descriptor. Use the **Player** field and **Save** to set your display name. Your player ID stays the same when you rename it. **Favorites** and **History** let you return to servers. If the host gives you an address, use **Direct Connect** and check the first-use certificate fingerprint with the host. [Browser and identity details](launcher.md#server-browser)
-
-After installation, **Update** becomes available when the launcher finds a newer signed full launcher ZIP from a GitHub prerelease. Select **Update** and confirm. The launcher verifies and stages the download, closes so the updater can replace `ZoneM.exe` and the bundled files, then reopens. [Update details](launcher.md#updates)
+Use **Private** for the two-player invite test. For a separate browser test, select an advertised server in **Internet** or use **Direct Connect** if the host enabled profile joins. Compare the first-use certificate fingerprint with the host. Set your display name in **Player** and select **Save**. Renaming keeps your player ID. [Browser and identity details](launcher.md#server-browser)
 
 ## Upgrading an older host
 
-Stop the old server cleanly. Keep the previous folder intact as a rollback copy. Extract the 0.5 server into a new folder. Copy your existing `server.cfg`, account file, TLS files, configured data directory and private `playtest-*` folders into the new server, keeping their relative paths. Copy any custom directory override and password file you use. Start the new server. Preserve the old world before its first 0.5 start. Never run two servers against the same database. Existing personal invites keep working when the game endpoint, certificate and credentials are unchanged.
+1. Stop the old server with Ctrl+C and keep the entire folder as a rollback copy. Extract the 0.6 candidate **ZoneM-server-win-x64.zip** into a new folder.
+2. Copy `server.cfg`, the account file, TLS files, configured world data, and private `playtest-*` folders. Include any worker directories and their committed saves, plus custom directory, password and ban files where configured. Keep relative paths intact. Update absolute paths to point to the copied data.
+3. Keep the game address, port, TLS certificate and account tokens unchanged to reuse existing invites. Start only the new server against the copied world. Verify both players can rejoin with their original invites before retiring the old installation. [Server backup and restore](backups.md)
 
 ## Hosting
 
-Extract **ZoneM-server-win-x64.zip** to a different folder. For a private test, create accounts and TLS invites using the private setup. If you use router forwarding, configure the game server’s TCP port, which defaults to 25370. The optional `allow-port.bat` helper lets you review and approve a scoped Windows Firewall rule or undo it. [Private server setup](dedicated.md)
-
-Run `start.bat` and leave the console open. On the server PC, use your own invite from the `invites/local/` subfolder. Send each friend their own file from `invites/`. Keep the server folder private. Stop with Ctrl+C. Remove the forwarding and firewall rule when finished if you do not plan to keep hosting.
+1. Extract the full candidate **ZoneM-server-win-x64.zip** to a writable folder separate from the launcher. For a new private server, run `setup.bat` and enter a server name, a reachable address, two player IDs and a TCP port. Use a LAN or VPN address on that network. For router forwarding, use the public address and forward the chosen TCP port, which defaults to `25370`. Keep `public=false` and `allowProfiles=false` for invite-only access. [Private server setup](dedicated.md#set-up-a-private-playtest)
+2. To opt into shared native population, close Anomaly and provide the installed launcher `Game` folder at setup. The private worker is configured by `simulationGame`. Keep `persistSimulation=true` to save its world and `persistCharacters=true` to save players. Answer **yes** to experimental shared NPC combat only if testing it. This sets `npcCombat=true`. Leave the Game prompt blank for a new network-only server or to keep an existing worker. [Worker setup](setup-worker.md)
+3. For travel, provision a separate `garbageGame` worker and set `portalDir` to verified stock route data. Add further maps only after the Cordon and Garbage pair works. Give each enabled map its own private worker folder. [Map setup](catalogue.md#running-extra-maps)
+4. Run `start.bat` and leave the console open. On the server PC, use your personal invite from `playtest-*/invites/local/`. Give the remote player only their own file from `playtest-*/invites/`. For a remote TCP test, `allow-port.bat` can add a scoped Windows Firewall rule after review. Stop with Ctrl+C and remove any temporary firewall rule or router forwarding when finished.
 
 ## First two-player check
 
-- Confirm the host and remote client each see a standing player about two metres away. Take turns rotating, walking, sprinting and stopping. Check that the other player's direction and motion look correct.
-- Walk out of the room into the village together. Look for sliding feet, hovering, clipping, sudden position corrections or disappearing models. Remote models are visual and do not block passage.
-- Have one player quit. The other should see the model disappear. Rejoin with the same invite. Check that exactly one model returns.
-- If the host sees the server but the friend sees **Offline**, check the remote invite, TCP forwarding, Windows rule and whether the public address has changed. A local test cannot verify inbound internet reachability. A carrier-grade NAT or second router may prevent forwarding.
-- Report the build, both players' observed behavior and the last successful step. Remove tokens, addresses and personal information from any logs or screenshots before sharing. Never attach an invite.
+- Join with both invites and meet about two metres apart. Take turns turning, walking, sprinting and stopping. Watch for sliding, hovering, clipping or disappearing models.
+- Have one player quit and rejoin with the same invite. Check that their model disappears and returns once, and that their saved position and recorded progress return. Repeat after a clean server stop and restart.
+- If a worker is enabled, compare one eligible corpse pickup in both sessions. If a player goes down and the other has an approved kit, check that the aid prompt names the right player and one dose is spent. If both Cordon and Garbage are enabled, try one crossing and return together.
+- If the remote player sees **Offline**, check the invite, TCP forwarding, the Windows Firewall rule and the public address. A loopback join verifies only the local path. Carrier-grade NAT or a second router can block inbound forwarding.
+- Report the candidate build, what each player saw and the last successful step. Remove tokens, addresses and personal information from logs and screenshots. Keep invite files private.
 
 ## Unattended developer check
 
-Use Node.js 24, two disposable 0.5 launcher installations with Anomaly already installed, and a separate extracted 0.5 server package. Run from the repository root. The default mode uses private TLS invites over loopback. The harness checks both clients’ movement and recovery after a server restart, then closes both games.
+Use Node.js 24, two separate disposable 0.6 launcher installations with Anomaly installed, and a separately extracted matching server package. Run from the repository root. The default harness uses private TLS invites over loopback. `--native` adds native PM, first aid and ammunition transfer checks using disposable fixture data.
 
 ```powershell
 npm run playtest -- --alpha C:/Test/A --bravo C:/Test/B --server C:/Test/Server --native
 ```
 
-With `--native`, the harness fires a real pistol, triggers the before-death callback, revives the second actor and transfers a box through the engine pickup callback. It compares NPC positions, adjusts Fanatic’s health in one disposable game and reads both health values back. Never use this option on a personal save.
-
-Add `--internet` to test the **Internet** discovery and player identity path. The harness starts a temporary HTTPS directory on loopback, advertises the game server, verifies that each client discovers it and retains its own player ID, and checks that the listing disappears after shutdown.
-
-```powershell
-npm run playtest -- --alpha C:/Test/A --bravo C:/Test/B --server C:/Test/Server --native --internet
-```
-
-Both modes run the launcher backend directly. Test the WPF controls, an actual remote connection and how animations look separately. Keep reports under `artifacts/playtest-*/` private because the harness stores temporary credentials there.
+Add `--internet` to exercise directory discovery and persistent player identities through a temporary loopback HTTPS directory. The harness runs the launcher backend. Test the WPF controls, remote connectivity and how animations look in the manual check. Keep `artifacts/playtest-*/` private because it contains temporary credentials.

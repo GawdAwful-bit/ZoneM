@@ -69,7 +69,7 @@ const fixture = String.raw`
         return native, server
     end
 
-    host = assert(loadstring(source .. '\nreturn {items=body_items, release=body_release, serve=serve}'))()
+    host = assert(loadstring(source .. '\nreturn {items=body_items, release=body_release, serve=serve, commands=commands, prepare=prepare_search, wire=function(read,lookup,reply) read_file=read;worker_lookup=lookup;respond=reply end}'))()
     function by_section(body)
         local rows = {}
         for _, row in ipairs(host.items(body)) do rows[row.section] = row end
@@ -219,5 +219,62 @@ test('native medical results still enforce the stock class and quest filter', as
     assert(offered(wire, 'medkit_scientic') == rows.medkit_scientic.token)
     assert(host.serve('claim', body, rows.medkit.token) == 'none')
     assert(host.serve('claim', body, rows.medkit_army.token) == 'none' and #releases == 0)
+  `);
+});
+
+test('stock first search waits for native attachments and does not reroll an empty body or repeated inspect', async () => {
+  await scenario(`
+    local victim=corpse(11)
+    local markers, calls, replies={},0,{}
+    function se_load_var(id,name,key)
+        assert(name=='body_'..id and key=='death_dropped')
+        return markers[id]
+    end
+    death_manager={create_release_item=function(obj)
+        calls=calls+1
+        assert(obj==victim and not markers[obj:id()])
+        markers[obj:id()]=true
+    end}
+    local line='1 inspect e11_2 -\\n'
+    host.wire(function() return line end, function() return victim end,
+        function(reply) replies[#replies+1]=reply end)
+    host.commands(100)
+    host.commands(180)
+    assert(calls==1 and #replies==0)
+    add(victim,23,'ammo_9x18_fmj',{class='AMMO_S',rounds=3})
+    host.commands(260)
+    assert(offered(replies[1],'ammo_9x18_fmj'))
+    line='2 inspect e11_2 -\\n'
+    host.commands(340)
+    assert(calls==1 and replies[1]:sub(2)==replies[2]:sub(2))
+    victim=corpse(12)
+    line='3 inspect e12_2 -\\n'
+    host.commands(430)
+    host.commands(600)
+    assert(calls==2 and replies[3]=='3 none')
+    line='4 inspect e12_2 -\\n'
+    host.commands(680)
+    assert(calls==2 and replies[4]=='4 none')
+    victim=corpse(13)
+    line='5 inspect e13_2 -\\n'
+    host.commands(780)
+    victim=corpse(14)
+    host.commands(950)
+    assert(calls==3 and replies[5]=='5 error')
+    victim.living=true
+    assert(not host.prepare(victim))
+    assert(not host.prepare(corpse(15,'mutant')))
+    assert(calls==3)
+  `);
+});
+
+test('a failing native first search cannot reroll partially prepared loot', async () => {
+  await scenario(`
+    local body=corpse(21)
+    local calls=0
+    death_manager={create_release_item=function() calls=calls+1;error('aborted') end}
+    assert(not pcall(host.prepare,body))
+    assert(not pcall(host.prepare,body))
+    assert(calls==1)
   `);
 });

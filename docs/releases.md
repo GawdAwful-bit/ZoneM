@@ -1,4 +1,16 @@
-# ZoneM 0.5 release and rollback guide
+# ZoneM Windows playtests
+
+## 0.6 candidate
+
+Use the same 0.6 client and server. The protocol changed. Back up the entire old server before migration. Extract the new server to a separate folder and use copies of its configuration, accounts, TLS keys and data. Check that absolute paths point into the new copy. Never share a worker directory or live world database between two hosts. An unchanged address, certificate and account keep the private invite valid.
+
+The dedicated package starts with AI off. For host-owned characters and mutants, follow the [simulation setup](simulation.md) and provision game files separately for each enabled level. Select `npcCombat=true` for native attacks against players. Use `persistSimulation=true` to checkpoint native worlds. Shut down with Ctrl+C and wait for the worker to finish. A server without a game worker can still run movement and connection tests.
+
+After publication, installed 0.3 through 0.5 launchers can check for the signed update with **Refresh** and **Update**. Early 0.2 installations need a new launcher extraction. Keep the matching client and server folders for rollback. Restore a pre-upgrade copy of the database if reverting. The server keeps supported character and loot state, while progression and some inventory still lack coverage. Use disposable characters for this test.
+
+See the [paired test](playtest.md), [worker verification](worker-mode.md#travel-on-the-patched-workers), [update rehearsal](update-rehearsal.md) and [known gameplay limits](simulation.md#current-limits). The experimental native binaries used for local rendering tests are separate from the downloadable packages.
+
+## 0.5 release and rollback guide
 
 Use the [Windows x64 playtest release](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.5.0-playtest.1) for both participants and the host. Only the clients need game files.
 
