@@ -1,0 +1,44 @@
+name: Pinned Monolith build
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/monolith.yml'
+      - 'native/**'
+permissions:
+  contents: read
+concurrency:
+  group: zonem-engine-baseline
+  cancel-in-progress: true
+jobs:
+  baseline:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/checkout@v4
+        with:
+          repository: themrdemonized/xray-monolith
+          ref: 5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12
+          path: engine
+          lfs: true
+          submodules: recursive
+          persist-credentials: false
+      - name: Check exact source inputs and toolchain
+        run: node harness/engine-probe.mjs --source engine --require-baseline
+      - name: Compile the upstream DX11 control
+        working-directory: engine
+        shell: pwsh
+        run: |
+          $probe = node ../harness/engine-probe.mjs --source . | ConvertFrom-Json
+          if (-not $probe.tools.baseline) { throw 'Missing C++ build tools' }
+          & $probe.tools.msbuild src/engine-vs2026.sln /p:Configuration=DX11 /verbosity:minimal
+          if ($LASTEXITCODE) { throw "Baseline MSBuild exited $LASTEXITCODE" }
+      - name: Inspect the control executable
+        run: node harness/engine-probe.mjs --binary engine/_build/_game/bin_dbg/AnomalyDX11.exe

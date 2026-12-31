@@ -55,3 +55,9 @@ node --test test/engine-probe.test.mjs
 Without a gate, the probe emits diagnostic JSON. `--require-baseline` requires the exact Git pin, representative populated build inputs, Visual Studio 2026 C++ tools, x64 MSBuild, a Windows SDK and Git LFS. It is a preflight rather than a build or a cleanliness check. `--reject-graphics-imports` requires AMD64 and rejects recognized graphics DLL names in both PE tables. It only examines the specified file, so dynamic loads, imports of companion binaries, and actual GPU initialization still require runtime evidence. Gates exit with status 1 on a failed check. Invalid arguments and unreadable or malformed artifacts exit with status 2.
 
 On this workstation the probe found Node 24, Git and Git LFS. It did not find a Visual Studio 2026 C++ installation, x64 MSBuild or a Windows SDK in the standard locations. No pinned checkout, candidate binary, game assets or dependency download were used for the probe run. The focused tests use synthetic PE data and a temporary source tree.
+
+## Build verification
+
+The [native CI workflow](../.github/workflows/monolith.yml) checks out the upstream revision by full commit ID, initializes submodules and LFS, checks the toolchain, and builds the upstream DX11 control. It inspects the finished PE in place. No binaries, third-party source or game files are published. It runs on changes to the native build or by manual dispatch. A successful build of this control only establishes a reproducible baseline for future engine changes.
+
+The local sparse checkout matches the pin. Its static R1 branch still calls the renderer entry point followed by Device.ConnectToRender. Device creation queries the display even before world startup. These dependencies must be removed or replaced before the stricter graphics import check and a display-free runtime test can pass.
