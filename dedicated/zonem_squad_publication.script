@@ -20,7 +20,47 @@ local function record_matches(record, object)
         record.section == object:section_name()
 end
 
-local function describe(sim, engine_id, section)
+-- The prefix comes from this worker's managed boot. Save the tags through
+-- Anomaly's normal CSE storage before publishing the first tagged member.
+local serial = 0
+local function enroll(sim, group, prefix, story, proxies)
+    if not prefix or not story or not se_save_var or not
+        (group:section_name():match('^simulation_') or group:section_name():match('^%w+_sim_squad_')) or
+        #prefix ~= 24 or not prefix:match('^[a-f0-9]+$') or story(sim, group.id, group:section_name()) then return end
+    local count, leader = group:npc_count(), group:commander_id()
+    if count < 1 or count > 64 or not id(leader) or serial + count + 1 > 4294967295 then return end
+    local seen, members = {}, {}
+    for pair in group:squad_members() do
+        if not id(pair.id) or seen[pair.id] or not pair.object or pair.object.id ~= pair.id or
+            (proxies and proxies.owns(pair.id)) then return end
+        local candidate = sim:object(pair.id)
+        local live = level.object_by_id(pair.id)
+        if not candidate or candidate.id ~= pair.id or candidate.group_id ~= group.id or
+            not IsStalker(candidate) or not candidate:alive() or not candidate.online or
+            not live or live:id() ~= pair.id or not live:alive() then return end
+        local name, section = candidate:name(), candidate:section_name()
+        if not section:match('^sim_default_') or live:name() ~= name or live:section() ~= section or
+            story(sim, pair.id, section) or se_load_var(pair.id, name, member_key) ~= nil then return end
+        seen[pair.id] = true
+        members[#members+1] = { id = pair.id, name = name, section = section }
+    end
+    if #members ~= count or not seen[leader] then return end
+    local function allocate()
+        serial = serial + 1
+        return prefix .. string.format('%08x', serial)
+    end
+    local tracked = { tag = allocate(), name = group:name(), section = group:section_name() }
+    se_save_var(group.id, tracked.name, group_key, tracked)
+    local saved = se_load_var(group.id, tracked.name, group_key)
+    if not record_matches(saved, group) or saved.tag ~= tracked.tag then error('Missing saved group identity') end
+    for _, candidate in ipairs(members) do
+        local record = { group = tracked.tag, tag = allocate(), name = candidate.name, section = candidate.section }
+        se_save_var(candidate.id, candidate.name, member_key, record)
+    end
+    return saved
+end
+
+local function describe(sim, engine_id, section, prefix, story, proxies)
     if not USE_MARSHAL or not sim then return '?' end
     local object = sim:object(engine_id)
     if not object or object.id ~= engine_id or object:section_name() ~= section then return '?' end
@@ -45,7 +85,11 @@ local function describe(sim, engine_id, section)
     end
     if group.id ~= group_id or group:clsid() ~= clsid.online_offline_group_s then return '?' end
     local tracked = se_load_var(group_id, group:name(), group_key)
-    if member == nil and tracked == nil then return '-' end
+    if member == nil and tracked == nil then
+        tracked = enroll(sim, group, prefix, story, proxies)
+        if not tracked then return '-' end
+        member = se_load_var(engine_id, object:name(), member_key)
+    end
     local group_tag = alias(tracked, 'tag')
     if group_tag == '-' then group_tag = alias(member, 'group') end
     local ambiguous = '?:' .. group_tag .. ':' .. alias(member, 'tag')
@@ -76,7 +120,7 @@ local function describe(sim, engine_id, section)
     return table.concat({tracked.tag, own, commander, table.concat(roster, ',')}, ':')
 end
 
-function evidence(sim, engine_id, section)
-    local ok, value = pcall(describe, sim, engine_id, section)
+function evidence(sim, engine_id, section, prefix, story, proxies)
+    local ok, value = pcall(describe, sim, engine_id, section, prefix, story, proxies)
     return ' squad=' .. (ok and value or '?')
 end

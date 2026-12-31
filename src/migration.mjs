@@ -26,13 +26,13 @@ export function openStoryWorld(databasePath,{squadTracking=false}={}) {
     let closed = false;
     return {
       registry,
-      forWorker(level,root,epoch) {
+      forWorker(level,root,epoch,enrollment) {
         if(closed) throw Error('Worker world is closed');
         if(!publication) {
           if(epoch!==undefined)throw Error('Unexpected squad writer');
           return {registry};
         }
-        return {squadBinding:publication.forWorker({...authority.worker(level,root),epoch})};
+        return {squadBinding:publication.forWorker({...authority.worker(level,root),epoch,enrollment})};
       },
       close() {
         if (closed) return;

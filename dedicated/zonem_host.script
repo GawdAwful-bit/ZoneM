@@ -179,7 +179,7 @@ local function worker_engine_id(id)
     return worker_number(id, 65534) and id >= 0 and id % 1 == 0
 end
 
-local squad_epoch
+local squad_epoch, squad_enrollment
 local function worker_init_sequence()
     if worker_seq then return end
     local previous = read_file('population-out.txt', 8 * 1024 * 1024)
@@ -193,6 +193,11 @@ local function worker_init_sequence()
     if requested then
         if not seed or requested~=seed then error('Stale squad publication epoch') end
         squad_epoch=prefix
+        local mode=read_file('squad-enroll.txt',64)
+        if mode then
+            squad_enrollment=mode:match('^'..prefix..' ([0-9a-f]+)\n$')
+            if not squad_enrollment or #squad_enrollment~=24 then error('Invalid squad enrollment namespace') end
+        end
         if previous and previous:sub(-4)=='END\n' then
             local last=tonumber(previous:match('^(%d+) squad%-v1 '..prefix..'\n'))
             if worker_number(last,9007199254740990) then seq=last end
@@ -425,7 +430,7 @@ local function worker_sample(sim, engine_id)
         hp = math.max(0, math.min(1, hp)), kind = record.kind, section = record.section,
         model = record.model, target = target, held = held, impact = record.impact, attack = record.attack,
         story = story_ok and story or nil,
-        squad = squad_epoch and zonem_squad_publication.evidence(sim,engine_id,record.section) or nil,
+        squad = squad_epoch and zonem_squad_publication.evidence(sim,engine_id,record.section,squad_enrollment,worker_story_token,targets) or nil,
     }
 end
 

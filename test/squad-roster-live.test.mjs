@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { Lua } from 'wasmoon-lua5.1';
-import { parseNativeRoster, projectNativeRoster, verifiedRoster } from '../harness/squad-roster-live.mjs';
+import { enrolledSquad, parseNativeRoster, projectNativeRoster, verifiedRoster } from '../harness/squad-roster-live.mjs';
 import { openSquadAuthority } from '../src/squad-authority.mjs';
 
 const group = 'a'.repeat(32);
@@ -41,6 +41,14 @@ test('same-checkpoint same-map clone cannot publish or register the owner’s na
   const initial = openSquadAuthority(path);
   try {
     initial.register(roster, owner);
+    const lines = tags.map((tag,i) => 'n e' + (21+i) + '_123 squad=' + group + ':' + tag);
+    const records = new Map(tags.map((tag, i) => ['e'+(21+i)+'_123', {
+      id: 'e'+(21+i)+'_123', hp:1, section:'sim_default_stalker_0', storyKey:'squad:'+group+':'+tag
+    }]));
+    const observed = (worker, count=3) => enrolledSquad(lines.slice(0,count).join('\n'), records, 1, initial, worker, group.slice(0,24));
+    assert.equal(observed(clone), undefined);
+    assert.equal(observed(owner, 2), undefined);
+    assert.equal(observed(owner).native.leader, 22);
     assert.deepEqual(projectNativeRoster(initial, owner, roster), { ...roster, revision: 1 });
     assert.equal(projectNativeRoster(initial, clone, restored), undefined);
     const falseGroup = { ...restored, id: 'e'.repeat(32) };

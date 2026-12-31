@@ -34,6 +34,14 @@ Switch the worker writer and reader together for the opt-in path. The adapter's 
 - `squad=<group-tag>:<member-tag>:<commander-tag>:<sorted-comma-separated-member-tags>` describes one sampled member. The Lua exporter verifies the CSE section, Marshal records, current native group registration, exact member links and unique tag roster. It emits uncertainty if the native roster is incomplete or has changed. The gate compares the tag roster with SQLite and checks the durable owner and revision. Conflicting evidence for a group or duplicate claims of a member tag fence the affected groups.
 - Cached managed rows are invalidated by a lease change even without a new population frame. The gate also changes the internal action revision when a binding disappears and returns. Population views strip these fields and clear edges to suppressed NPCs. An incomplete file read retains the prior snapshot under the usual expiry and authority checks. A complete malformed frame fences cached managed rows until a new valid frame arrives.
 
+## Automatic enrollment
+
+On a disposable world with tracking enabled, set `squadEnrollment=true` to enroll existing stock simulation squads. This opt-in changes worker save metadata. Keep the database and workers together. The server creates a fresh 96-bit random prefix per boot and writes it with the worker epoch under the existing exclusive lock. The Lua exporter checks the stock commander, living online members, class, links, story identifiers, proxy ownership and previous tags before storing new IDs in Marshal. It accepts ordinary stalker simulation sections with `sim_default_` members. A tagged identity is never reassigned.
+
+The existing registry accepts a new roster only when every distinct member appears together in an authorized worker frame and all roster tags carry that boot's prefix. A partial first frame cannot register a roster. A copied save cannot claim an unknown old roster under the new prefix. If the native save and database diverge, missing registrations can suppress a tagged squad and lost tags can leave an ordinary duplicate. Enrollment does not deduplicate independently spawned worlds. Leave it off on player servers for now.
+
+CoP's `xrServer_process_spawn.cpp` uses `PerformIDgen` for match object IDs. xrRazom's `xrr_squad_sync.cpp` upserts squad rows from one host. Both depend on a single authority. ZoneM preserves Monolith's `CSE_ALifeOnlineOfflineGroup::register_member`, membership and commander selection and adds persistent identity at the managed worker boundary. Sixty-three focused tests passed including Lua enrollment, duplicate authority, stale boot, worker restart and server configuration. For the native Windows check run `node harness/squad-roster-live.mjs --live --enroll --casualty --source STOPPED_WORKER --root NEW_DIRECTORY`. This mode does not install squad selection or tag assignment fixtures.
+
 ## Member deaths
 
 Stock Anomaly's `sim_squad_scripted:remove_npc` and Monolith's `CSE_ALifeOnlineOfflineGroup::unregister_member` can unlink a body and release an empty squad. The PvP server handles `GE_DIE` separately from ownership rejection in `xrServer_process_event.cpp`. xrRazom maintains host membership with `unlist` and `set_wanted` in `xrr_squad_rows.cpp`. Removing an ID from the active list is insufficient when a previous native save can still load that member alive.
@@ -42,7 +50,7 @@ For a tracked stalker, `squad=<group-tag>:<member-tag>:dead` requires the saved 
 
 The 26 focused publication, roster, reconciliation and migration tests passed, including two SQLite connections, obsolete rosters, simultaneous losses, invalid evidence and an in-flight lease. Run the optional native check on fresh disposable workers with `node harness/squad-roster-live.mjs --live --casualty --source STOPPED_WORKER --root NEW_DIRECTORY`. It uses the worker's PM hit command against a previously verified three-member squad commander, checks that the owner alone publishes the corpse and two survivors, then reopens the database and the saved owner world.
 
-The native harness owns tag enrollment. Untagged production squads, total loss of tags, unobserved offline deaths, independent ALife execution and cross-world import remain open. The registry cannot reconstruct a missing corpse or its inventory from a stale checkpoint. [Native roster clone](squad-roster-live.md) · [Authority handoff](squad-reconcile.md)
+Untagged production squads, total loss of tags, unobserved offline deaths, independent ALife execution and cross-world import remain open. The registry cannot reconstruct a missing corpse or its inventory from a stale checkpoint. [Native roster clone](squad-roster-live.md) · [Authority handoff](squad-reconcile.md)
 
 ## Reference decisions and evidence
 

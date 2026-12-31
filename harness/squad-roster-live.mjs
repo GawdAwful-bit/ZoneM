@@ -228,11 +228,105 @@ async function casualtyView(node, owner, baseline, gate, previous, signal) {
   }
 }
 
-export async function runNativeSquadRoster({ source, root, publication=false, casualty=false, signal = new AbortController().signal }) {
+// No squad selection or tagging scripts run in this mode. Wait for ordinary
+// stock members and the production worker/authority to establish the binding.
+export function enrolledSquad(raw, population, now, authority, owner, prefix) {
+  const candidates = new Map();
+  for (const line of raw.split('\n')) {
+    if (!line.includes(' squad=' + prefix)) continue;
+    const row = population.get(line.split(' ')[1], now);
+    if (!row?.storyKey?.startsWith('squad:') || row.hp <= 0 || !row.section.startsWith('sim_default_')) continue;
+    const [, group, member] = row.storyKey.split(':');
+    if (!candidates.has(group)) candidates.set(group, new Map());
+    candidates.get(group).set(member, row.id);
+  }
+  for (const [id, members] of candidates) {
+    if (members.size !== 3) continue;
+    const roster = authority.inspect(id)?.squad;
+    if (!roster || roster.members.length !== 3 || !roster.members.every(tag => members.has(tag)) ||
+        authority.revision(id, owner) !== 1) continue;
+    const leader = Number(/^e(\d+)_/.exec(members.get(roster.commander))?.[1]);
+    if (leader > 0 && leader < 65535) return { roster, native: { leader } };
+  }
+}
+
+async function runEnrollment({source, root, signal, casualty}) {
+  const directory = join(root, 'owner');
+  const database = join(root, 'squads.sqlite');
+  const report = { passed:false, samples:[] };
+  let worker, authority, view;
+  async function boot() {
+    signal.throwIfAborted();
+    authority = openSquadAuthority(database);
+    const owner = authority.worker(level, directory);
+    worker = await startWorker(directory, { level, persist:true, squadTracking:true, squadEnrollment:true });
+    requireEvidence(worker.squadEnrollment?.length === 24, 'Worker did not start with an enrollment namespace');
+    const gate = createSquadPublication({ authority });
+    const node = {host:worker,epoch:worker.squadEpoch};
+    const scope = {...owner,epoch:node.epoch,enrollment:worker.squadEnrollment};
+    return {node, owner, gate, scope};
+  }
+  async function close() {
+    view?.close();
+    view = undefined;
+    const active = worker;
+    worker = undefined;
+    try { await active?.stop(); }
+    finally { authority?.close(); authority = undefined; }
+  }
+  try {
+    provisionWorker(source, directory);
+    const initial = await boot();
+    view = attachSquadPopulation(initial.gate, initial.scope);
+    const deadline = performance.now() + deadlineMs;
+    let raw;
+    while (performance.now() < deadline) {
+      await delay(100, undefined, { signal });
+      raw = read(join(worker.dir, 'population-out.txt'), 4*1024*1024);
+      const now = performance.now();
+      if (!raw || !view.ingest(raw, now)) continue;
+      report.baseline = enrolledSquad(raw, view, now, authority, initial.owner, initial.scope.enrollment);
+      if (report.baseline) break;
+    }
+    requireEvidence(report.baseline, 'No complete production-enrolled three-member stalker squad');
+    report.samples.push('enrolled');
+    view.close();
+    view = undefined;
+    if (casualty) {
+      report.casualty = await casualtyView(initial.node, initial.owner, report.baseline, initial.gate, undefined, signal);
+      requireEvidence(authority.revision(report.baseline.roster.id, initial.owner) === 2, 'Missing durable casualty');
+    }
+    await close();
+    const cold = await boot();
+    requireEvidence(initial.owner.world === cold.owner.world && cold.scope.enrollment !== initial.scope.enrollment &&
+      cold.node.epoch !== initial.node.epoch, 'Restored owner identity or boot namespace mismatch');
+    const roster = report.baseline.roster;
+    if (casualty) {
+      report.restoredCasualty = await casualtyView(cold.node, cold.owner, report.baseline, cold.gate, report.casualty, signal);
+      requireEvidence(authority.revision(roster.id, cold.owner) === 2, 'Restored casualty revision changed');
+    } else {
+      report.restored = await verifyView(cold.node, cold.owner, roster, true, cold.gate, signal);
+      requireEvidence(authority.revision(roster.id, cold.owner) === 1, 'Restored roster revision changed');
+    }
+    report.samples.push('restored');
+    await close();
+    report.passed = true;
+    return report;
+  } catch (error) {
+    report.error = error.message;
+    throw error;
+  } finally {
+    try { await close(); }
+    finally { writeFileSync(join(root, 'report.json'), JSON.stringify(report, null, 2) + '\n', {flag:'wx'}); }
+  }
+}
+
+export async function runNativeSquadRoster({ source, root, publication=false, casualty=false, enroll=false, signal = new AbortController().signal }) {
   if (casualty) publication = true;
   signal = AbortSignal.any([signal, AbortSignal.timeout(480000)]);
   signal.throwIfAborted();
   ({ source, root } = allocate(source, root));
+  if (enroll) return runEnrollment({source, root, signal, casualty});
   const ownerDir = join(root, 'owner'), cloneDir = join(root, 'clone');
   const journalPath = join(root, 'squad-authority.sqlite');
   const owner = {}, clone = {}, tag = randomTag();
@@ -364,9 +458,9 @@ export async function runNativeSquadRoster({ source, root, publication=false, ca
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { values } = parseArgs({ options: { live: { type: 'boolean' }, publication: {type:'boolean'}, casualty: {type:'boolean'}, source: { type: 'string' }, root: { type: 'string' } } });
+  const { values } = parseArgs({ options: { live: { type: 'boolean' }, publication: {type:'boolean'}, casualty: {type:'boolean'}, enroll: {type:'boolean'}, source: { type: 'string' }, root: { type: 'string' } } });
   if (!values.live || !values.source || !values.root) {
-    console.error('Usage: node harness/squad-roster-live.mjs --live [--publication] [--casualty] --source DIR --root NEW_DIR');
+    console.error('Usage: node harness/squad-roster-live.mjs --live [--publication] [--casualty] [--enroll] --source DIR --root NEW_DIR');
     process.exitCode = 1;
   } else {
     const controller = new AbortController();

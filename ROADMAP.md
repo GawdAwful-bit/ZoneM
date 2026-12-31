@@ -161,6 +161,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] [Bind managed squad publication to the dedicated host](docs/squad-publication.md#dedicated-server-setting) across restarts and reject duplicate ownership after a worker directory copy. This requires explicit roster registration.
 - [x] Add [inline worker squad evidence](docs/squad-publication.md) to the managed simulation adapter. A native pair passed five checks through an owner restart. Only the original worker published the three tagged members. Both retained unrelated NPCs.
 - [x] Track [tagged squad casualties](docs/squad-publication.md#member-deaths) in SQLite. Fixture tests preserve a detached commander and both survivors and reject older live rosters. Native verification is pending.
+- [x] [Enroll eligible stock simulation squads](docs/squad-publication.md#automatic-enrollment) in an opt-in managed worker. Verified in Lua and SQLite tests. Native startup, restore and incomplete checkpoint recovery remain open.
 - [ ] Unify the underlying ALife worlds before relying on cross-map NPC identity, squad migration, story state or durable corpses. Verify native trigger contact on remaining routes, quest gates and paired travel beyond the enabled routes.
 - [x] Trace the pinned engine startup and [check native build prerequisites and graphics imports](docs/engine.md).
 - [x] Compile a [pinned Monolith DX11 baseline and measure live graphics dependencies](docs/native-engine.md).

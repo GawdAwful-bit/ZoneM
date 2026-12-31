@@ -325,3 +325,74 @@ test('wrong owners, duplicate tags, live bodies, foreign members and transfers c
   assert.equal(source.get('victim', 6), undefined);
   assert.equal(authority.inspect(squad.id).revision, 2);
 });
+
+test('automatic enrollment requires every stock tag from this worker boot and survives an owner restart', async (t) => {
+  const { authority, gate } = fixture(t);
+  const prefix = 'cdef'.repeat(6);
+  const lua = await Lua.create();
+  t.after(() => lua.global.close());
+  lua.ctx.code = readFileSync(new URL('../dedicated/zonem_squad_publication.script', import.meta.url), 'utf8');
+  lua.ctx.prefix = prefix;
+  await lua.doString(`
+    assert(loadstring(code))()
+    USE_MARSHAL = true
+    clsid = { online_offline_group_s = 99 }
+    local saved, objects, living, members = {}, {}, {}, {}
+    local writes, authored, proxy = 0, false, false
+    local function story(sim,id) if authored and id == 22 then return 'authored' end end
+    local proxies = { owns = function(id) return proxy and id == 22 end }
+    function IsStalker(obj) return obj.id > 20 end
+    function se_load_var(id) return saved[id] end
+    function se_save_var(id, name, key, value)
+        assert(not saved[id] and name == objects[id]:name())
+        writes, saved[id] = writes + 1, value
+    end
+    local group = { id=17, name=function() return 'group_17' end, clsid=function() return 99 end,
+        section_name=function() return 'stalker_sim_squad_novice' end,
+        commander_id=function() return 21 end, npc_count=function() return 2 end,
+        squad_members=function() local i=0; return function() i=i+1;return members[i] end end }
+    objects[17] = group
+    for i=21,22 do
+        local obj = {id=i, group_id=17, online=true, name=function() return 'ordinary_'..i end,
+            section_name=function() return 'sim_default_stalker_0' end, alive=function() return true end}
+        objects[i] = obj
+        living[i] = {id=function() return i end, name=obj.name, section=obj.section_name, alive=obj.alive}
+        members[#members+1] = {id=i,object=obj}
+    end
+    level = {object_by_id=function(id) return living[id] end}
+    local sim = {object=function(_,id) return objects[id] end}
+    local function sample(id,ns) return evidence(sim,id,'sim_default_stalker_0',ns,story,proxies) end
+    assert(sample(21,nil)==' squad=-')
+    authored=true; assert(sample(21,prefix)==' squad=-'); authored=false
+    proxy=true; assert(sample(21,prefix)==' squad=-'); proxy=false
+    objects[22].online=false; assert(sample(21,prefix)==' squad=-'); objects[22].online=true
+    assert(writes==0)
+    first=sample(21,prefix); second=sample(22,prefix)
+    assert(writes==3 and #first>100)
+    assert(first==sample(21,nil) and second==sample(22,string.rep('e',24)) and writes==3)
+    groupTag=saved[17].tag
+  `);
+  const roster = [lua.ctx.first, lua.ctx.second].map((data,i) =>
+    row('npc'+i, data.slice(7)).replace(' stock ', ' sim_default_stalker_0 '));
+  const id = lua.ctx.groupTag;
+  const stale = attachSquadPopulation(gate, {...owner, world:key('9'), enrollment:'e'.repeat(24)});
+  t.after(stale.close);
+  assert.ok(stale.ingest(frame(1, roster), 1));
+  assert.equal(stale.get('npc0', 1), undefined);
+  const current = attachSquadPopulation(gate, {...owner, enrollment:prefix});
+  t.after(current.close);
+  assert.ok(current.ingest(frame(1, [roster[0]]), 1));
+  assert.equal(authority.inspect(id), undefined);
+  assert.ok(current.ingest(frame(2, roster), 2));
+  assert.equal(current.get('npc0', 2).hp, 1);
+  assert.equal(current.get('npc1', 2).hp, 1);
+  assert.equal(authority.revision(id, owner), 1);
+  assert.ok(stale.ingest(frame(2, roster), 2));
+  assert.equal(stale.get('npc0', 2), undefined);
+  const restored = attachSquadPopulation(gate, {...owner,epoch:epoch('3'),enrollment:'b'.repeat(24)});
+  t.after(restored.close);
+  assert.ok(restored.ingest(frame(1, roster, epoch('3')), 3));
+  assert.equal(restored.get('npc1',3).hp, 1);
+  assert.equal(current.get('npc1',3), undefined);
+  assert.equal(authority.revision(id, owner), 1);
+});

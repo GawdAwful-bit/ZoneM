@@ -20,7 +20,7 @@ const zoneFile = 'worker-level.txt';
 const savedFile = 'worker-saved.txt';
 const snapshotFile = 'snapshot.txt';
 const snapshotReceipt = 'worker-snapshot-saved.txt';
-const mailboxes = ['clock-mode.txt','clock-target.txt','clock-target.txt.tmp','clock-sample.txt','squad-epoch.txt','duel-watch.txt','duel-sample.txt','level-graph.bin','target-status.txt','targets.txt','attacks.txt','population-out.txt', 'commands.txt', 'quit.txt', 'inventory.txt', 'results.txt', 'worker-error.txt', zoneFile, epochFile, savedFile, snapshotFile, snapshotReceipt];
+const mailboxes = ['clock-mode.txt','clock-target.txt','clock-target.txt.tmp','clock-sample.txt','squad-epoch.txt','squad-enroll.txt','duel-watch.txt','duel-sample.txt','level-graph.bin','target-status.txt','targets.txt','attacks.txt','population-out.txt', 'commands.txt', 'quit.txt', 'inventory.txt', 'results.txt', 'worker-error.txt', zoneFile, epochFile, savedFile, snapshotFile, snapshotReceipt];
 const executable = join('bin', 'AnomalyDX11.exe');
 const startLocations = new Map(surfaceLevels.map(level=>[level,surfaceMaps[level].label]));
 const maxSaveBytes = 512 * 1024 * 1024;
@@ -377,13 +377,14 @@ async function fingerprintGeneration(saves, level, stem, mode, current) {
   return next;
 }
 
-export async function startWorker(root, { level = 'l01_escape', persist = false, spawnPath, peerBones = false, peerVision = false, squadTracking = false, workerClock = 'off', authorizeBoot, recoverReceipts } = {}) {
+export async function startWorker(root, { level = 'l01_escape', persist = false, spawnPath, peerBones = false, peerVision = false, squadTracking = false, squadEnrollment = false, workerClock = 'off', authorizeBoot, recoverReceipts } = {}) {
   const location = startLocations.get(level);
   if (!location) throw Error('Unsupported worker level');
   if (typeof persist !== 'boolean') throw Error('Worker persist must be a boolean.');
   if (recoverReceipts !== undefined && (!persist || typeof recoverReceipts !== 'function'))
     throw Error('Native receipt recovery requires a persistent worker and a recovery function.');
   if (!['off','observe','align'].includes(workerClock)) throw Error('Invalid worker clock policy');
+  if (typeof squadEnrollment !== 'boolean' || (squadEnrollment && !squadTracking)) throw Error('Squad enrollment requires squad tracking.');
   if (typeof squadTracking !== 'boolean' || (squadTracking && !persist)) throw Error('Squad tracking requires a persistent worker.');
   if (typeof peerVision !== 'boolean') throw Error('Worker peerVision must be a boolean.');
   if (typeof peerBones !== 'boolean' || (peerBones && !peerVision && process.env.ZONEM_WORKER_PEER_SCHEDULE !== '1'))
@@ -395,6 +396,7 @@ export async function startWorker(root, { level = 'l01_escape', persist = false,
   const lock = join(game, lockName);
   acquireWorkerLock(lock);
   let boot, child, dir, saves, manifest, journal, current, epoch;
+  const enrollment = squadEnrollment ? randomBytes(12).toString('hex') : undefined;
   let overlay;
   const cleanup = () => {
     try {
@@ -463,6 +465,7 @@ export async function startWorker(root, { level = 'l01_escape', persist = false,
     writeFileSync(join(dir, epochFile), epoch + '\n', {flag:'wx'});
     if (workerClock!=='off') writeFileSync(join(dir,'clock-mode.txt'),workerClock+' '+epoch+(workerClock==='align' && !resume?' fresh':'')+'\n',{flag:'wx'});
     if (squadTracking) writeFileSync(join(dir, 'squad-epoch.txt'), epoch + '\n', {flag:'wx'});
+    if (enrollment) writeFileSync(join(dir, 'squad-enroll.txt'), epoch + ' ' + enrollment + '\n', {flag:'wx'});
     // An opt-in controller can bind a checkpoint or a one-shot native action
     // to this exact process namespace while the worker lock is held.
     if (authorizeBoot!==undefined && authorizeBoot({level,epoch})!==true)
@@ -664,7 +667,7 @@ export async function startWorker(root, { level = 'l01_escape', persist = false,
       if (saveError || cleanupError) throw saveError ?? cleanupError;
     })());
   }
-  return { dir, snapshot, stop, child, ...(squadTracking && {squadEpoch:epoch}), ...(workerClock!=='off' && {clockEpoch:epoch}),
+  return { dir, snapshot, stop, child, ...(squadTracking && {squadEpoch:epoch}), ...(enrollment && {squadEnrollment:enrollment}), ...(workerClock!=='off' && {clockEpoch:epoch}),
     ...(recoverReceipts && {receiptEpoch:epoch}) };
 }
 

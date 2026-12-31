@@ -59,13 +59,14 @@ function conflicts(evidence) {
   return { badGroups, badMembers };
 }
 
-function authorizedClaims(authority, worker, rows, evidence) {
+function authorizedClaims(authority, worker, rows, evidence, enrollment) {
   const { badGroups, badMembers } = conflicts(evidence);
   const claims = new Map(), groups = new Map();
   for (const row of rows) {
     const proof = evidence.get(row.id);
     if (!proof?.signature || badGroups.has(proof.group) || badMembers.has(proof.member)) continue;
-    if (row.kind !== 's' || (!!proof.dead !== (row.hp === 0))) {
+    if (row.kind !== 's' || row.nativeStoryId !== undefined || row.scriptStoryId !== undefined ||
+        (!!proof.dead !== (row.hp === 0))) {
       badGroups.add(proof.group);
       continue;
     }
@@ -75,6 +76,14 @@ function authorizedClaims(authority, worker, rows, evidence) {
   for (const [group, proofs] of groups) {
     if (badGroups.has(group)) continue;
     const deaths = proofs.filter((p) => p.dead).map((p) => p.member);
+    const first = proofs[0];
+    if (enrollment && group.startsWith(enrollment) && !deaths.length &&
+        first.roster.length === proofs.length && first.roster.every((tag) => tag.startsWith(enrollment)) &&
+        !authority.inspect(group)) {
+      // All tags must belong to this boot. A restored or copied roster never
+      // grants a new worker ownership just by appearing in its saved game.
+      authority.register({ id: group, commander: first.commander, members: first.roster }, worker);
+    }
     const state = authority.observeRoster(group, worker, deaths);
     if (!state) continue;
     const { squad, dead, revision } = state;
@@ -95,7 +104,9 @@ export function createSquadPublication({ authority, storyRegistry } = {}) {
     throw new TypeError('A durable squad authority is required');
   const workers = new Map();
 
-  function forWorker({ level, world, epoch: workerEpoch }) {
+  function forWorker({ level, world, epoch: workerEpoch, enrollment }) {
+    if (enrollment !== undefined && (typeof enrollment !== 'string' || enrollment.length !== 24 ||
+        /[^a-f0-9]/.test(enrollment))) throw Error('Invalid squad enrollment namespace');
     if (!surfaceLevels.includes(level) || !hex(world) || !epoch(workerEpoch))
       throw new TypeError('Expected a trusted managed worker level, world and epoch');
     const handle = Object.freeze({ level, world, epoch: workerEpoch });
@@ -114,7 +125,7 @@ export function createSquadPublication({ authority, storyRegistry } = {}) {
       }
       const accepted = storyRegistry ? storyRegistry.project(storyHandle, rows) : rows;
       const allowed = [];
-      const revisions = authorizedClaims(authority, handle, accepted, evidence);
+      const revisions = authorizedClaims(authority, handle, accepted, evidence, enrollment);
       for (const row of accepted) {
         const proof = evidence.get(row.id);
         if (!proof) continue;

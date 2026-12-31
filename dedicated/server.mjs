@@ -98,7 +98,7 @@ export function loadConfig(directory) {
     persistCharacters: 'true',
     operatorReports: 'false',
     localAdmin:'false',
-    persistSimulation:'true',snapshotSeconds:'120',npcCombat:'false',npcTargetLimit:'8',workerClock:'off',squadTracking:'false',nativeCheckpoints:'false',
+    persistSimulation:'true',snapshotSeconds:'120',npcCombat:'false',npcTargetLimit:'8',workerClock:'off',squadTracking:'false',squadEnrollment:'false',nativeCheckpoints:'false',
     nativeLootReceipts: 'false',
     enabledModules: '',
     accounts: 'accounts.json',
@@ -164,10 +164,11 @@ export function loadConfig(directory) {
   if (!!config.tlsCert !== !!config.tlsKey) throw Error('Set both tlsCert and tlsKey, or leave both empty');
   if (!config.tlsCert && !['127.0.0.1', '::1'].includes(config.host))
     throw Error('A non-loopback host requires tlsCert and tlsKey');
-  for (const key of ['public', 'allowProfiles', 'persistCharacters', 'operatorReports','localAdmin','persistSimulation','npcCombat','squadTracking','nativeCheckpoints', 'nativeLootReceipts']) {
+  for (const key of ['public', 'allowProfiles', 'persistCharacters', 'operatorReports','localAdmin','persistSimulation','npcCombat','squadTracking','squadEnrollment','nativeCheckpoints', 'nativeLootReceipts']) {
     if (!['true', 'false'].includes(config[key])) throw Error(key + ' must be true or false');
     config[key] = config[key] === 'true';
   }
+  if (config.squadEnrollment && !config.squadTracking) throw Error('squadEnrollment requires squadTracking');
   if (config.squadTracking && !config.persistSimulation) throw Error('squadTracking requires persistSimulation');
   if (config.nativeLootReceipts && (!config.persistSimulation || !config.persistCharacters || !config.simulationGame))
     throw Error('nativeLootReceipts requires persistent characters and managed persistent simulation');
@@ -427,7 +428,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
         const path = workers[level];
         if (!path) throw Error('No worker installed for ' + level);
         const receiptWorker = receiptRuntime?.forWorker(level, path);
-        const worker = await startWorker(path, { level,persist:config.persistSimulation,peerVision:config.npcCombat,workerClock:config.workerClock,squadTracking:config.squadTracking,
+        const worker = await startWorker(path, { level,persist:config.persistSimulation,peerVision:config.npcCombat,workerClock:config.workerClock,squadTracking:config.squadTracking,squadEnrollment:config.squadEnrollment,
           ...receiptWorker?.workerOptions,
           ...(config.portalDir && {spawnPath:resolve(config.portalDir,'spawns/all.spawn')}) });
         async function stopWorker() {
@@ -437,7 +438,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
         let instance;
         try {
           instance=connectSimulation(worker.dir,level,{clockEpoch:worker.clockEpoch,npcCombat:config.npcCombat,targetLimit:config.npcTargetLimit,
-            ...storyWorld.forWorker(level,path,worker.squadEpoch), ...receiptWorker?.simulationOptions(worker)});
+            ...storyWorld.forWorker(level,path,worker.squadEpoch,worker.squadEnrollment), ...receiptWorker?.simulationOptions(worker)});
           if (receiptRuntime) instance=receiptRuntime.bindSimulation(instance);
         } catch(error) {
           await stopWorker();
