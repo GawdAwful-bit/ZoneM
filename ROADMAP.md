@@ -92,6 +92,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Add optional Agroprom and Darkscape host directories. Start each map separately and verify a native population frame. [Zone lifecycle tests](test/zones.test.mjs)
 - [x] Check stock graph and collision data for [24 surface maps and 71 directed routes](docs/geometry-catalogue.md) offline. Live transitions still need separate verification.
 - [x] Enforce single-map publication and reject stale combat and loot commands for [audited stock story actors](docs/migration.md) using persistent ownership and native story evidence.
+- [x] Trace native [offline squad movement](docs/alife-audit.md) and [visual replication](docs/proxy-audit.md) through Monolith. Native ALife tracks offscreen groups in one world. Each map process currently has its own registry.
 - [ ] Unify the underlying ALife worlds before relying on cross-map NPC identity, squad migration, story state or durable corpses. Extend portal coverage and geometry checks to the remaining maps.
 - [x] Trace the pinned engine startup and [check native build prerequisites and graphics imports](docs/engine.md).
 - [x] Compile a [pinned Monolith DX11 baseline and measure live graphics dependencies](docs/native-engine.md).

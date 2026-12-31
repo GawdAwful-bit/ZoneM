@@ -2,6 +2,20 @@
 
 This private harness places one stock `inv_backpack` in a persistent Monolith worker in exchange for one exact `itm_backpack` lot already tracked by the server. It uses the normal world SQLite database and the container registry from `openContainers`. No game content is copied into the harness.
 
+## Run the standalone live worker check
+
+On Windows with an idle ZoneM-compatible Anomaly Game directory and a **new** worker destination, run the following from the repo root. Substitute the path to your source Game as needed.
+
+```powershell
+node harness/native-stash.mjs "E:/ZoneM/.local/Anomaly" "E:/ZoneM/.local/native-stash-live" --live
+```
+
+This provisions and launches an isolated Cordon worker twice. The test creates a separate `native-stash.sqlite` database inside the new destination and admits two simulated identities at the verified Rookie Village floor positions. The single backpack fixture exists only in that database. The check uses the trusted stash command dispatcher in-process with opaque sessions.
+
+The runner exercises unauthenticated and wrong-owner placement, out-of-range placement, Bravo's allowed and denied reads, one exact backpack spend, and two fingerprinted live snapshots. It verifies the final shutdown save retained the latest live checkpoint, reopens SQLite, launches the worker from the saved world, and checks the same stash UUID and native position. A replay after restart must return that stash without issuing another placement or save.
+
+The runner stops the disposable worker, closes the test channel and database, and removes its overlay when the worker has exited. It keeps the worker directory and saves for inspection. Read `native-stash-report.json` in that directory for checks, native box IDs, checkpoint generations and any failure. The standalone check launches a real worker and uses simulated identities. To exercise real client transport and game interaction, use the paired integration below.
+
 ## Stage the disposable worker
 
 1. Provision a disposable worker using `provisionWorker(source, newRoot)`. Call `stageStashHost(root, { disposable: true })` before the worker's first launch. The returned cleanup function removes the overlay if it still matches the staged file.
@@ -41,7 +55,7 @@ The server verifies a one-to-one match between the native report and current led
 For the paired live check, place through Alpha, list from Bravo in reach, reject Bravo out of reach, and confirm exactly one spend and an empty native/ledger list. Restart the persistent worker, switch the channel, and list the same UUID from the test session. Repeat Alpha's placement request and confirm the same UUID and no second spend. Use the same SQLite world throughout.
 
 ```powershell
-node --test test/stash-world.test.mjs test/containers.test.mjs test/inventory.test.mjs test/depletion.test.mjs
+node --test test/native-stash.test.mjs test/stash-world.test.mjs test/containers.test.mjs test/inventory.test.mjs test/depletion.test.mjs
 ```
 
 The focused tests use SQLite and a mocked Lua 5.1 worker. Live worker creation, checkpoint publication and restart remain to be verified in the paired harness.
