@@ -229,7 +229,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Confirm the [Fanatic tutorial acceptance callbacks](docs/progression.md) in a real isolated Cordon worker with a separate observer for Lua status, native task state and story flags.
 - [x] Verify [owner-specific tutorial state](docs/progression.md#character-bound-acceptance-and-reconnect) across a server restart with SQLite and two TCP logins. Native checkpoint recovery is verified below. The in-game PDA display remains a separate check.
 - [x] Pass [native checkpoint and character recovery](docs/progression-recovery.md) across two Cordon boots and two TCP logins. Only the owner retained the task and no acceptance effects replayed.
-- [x] Pass the [private stock PDA marker test](docs/task-projection.md#authenticated-scene-test) with a server-confirmed owner and a second TCP login. Verify the native display separately.
+- [x] Pass the [native stock PDA marker check](docs/task-display.md) with a restored Cordon worker, one receiving game and a second TCP login. Verify owner-only delivery and removal on expiry. Visual hover checks remain open.
 - [ ] Synchronize world interactions, dialogue and baseline progression. Test conflicts and resynchronization after a client reload.
 
 ## 5. Persistence, operations and mod contracts · active

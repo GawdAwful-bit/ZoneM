@@ -9,7 +9,7 @@ const active = Object.freeze({ active: true, task: 'task_fanat_training_1', leve
   title: 'task_fanat_training_1_1', target: 'esc_2_14_boars_kmb_restr' });
 const activeRow = ['active', active.task, active.level, active.stage, active.title, active.target].join(' ');
 const states = new Set(['visible', 'empty', 'expired', 'anchor-unavailable', 'local-task', 'occupied',
-  'map-hooks', 'title-unavailable', 'marker-unavailable', 'disconnected', 'cleanup-pending']);
+  'title-unavailable', 'marker-unavailable', 'disconnected', 'cleanup-pending']);
 const sequence = (seq) => Number.isInteger(seq) && seq >= 1 && seq <= 2147483647;
 const isNonce = (value) => typeof value === 'string' && nonce.test(value);
 const entry = (path) => lstatSync(path, { throwIfNoEntry: false });

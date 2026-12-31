@@ -1,0 +1,72 @@
+-- Read-only observation in the receiving game's actor update.
+local task_id = "task_fanat_training_1"
+local story_id = "esc_2_14_boars_kmb_restr"
+local title_key = "task_fanat_training_1_1"
+local run = "__TASK_DISPLAY_RUN__"
+local seq, last, registered = 0
+
+local function file(name)
+    return getFS():update_path("$app_data_root$", "zonem/" .. name)
+end
+
+local function receive_path()
+    local flag = io.open(file("task-display.flag"), "rb")
+    if not flag then return false end
+    local value = flag:read(34)
+    flag:close()
+    return value == run .. "\n"
+end
+
+local function sample()
+    local id = get_story_object_id(story_id)
+    if type(id) ~= "number" or id < 0 or id >= 65535 or id%1 ~= 0 or
+        get_object_story_id(id) ~= story_id then return "no-anchor", 0 end
+    local entity = alife():object(id)
+    if not entity or entity:section_name() ~= "space_restrictor" or
+        entity.m_game_vertex_id ~= 630 or entity.m_level_vertex_id ~= 260611 then
+        return "no-anchor", 0
+    end
+    local title = game.translate_string(title_key)
+    if type(title) ~= "string" or #title == 0 or #title > 512 or title == title_key then
+        return "no-title", id
+    end
+    local manager = task_manager.get_task_manager()
+    if not manager or type(manager.task_info) ~= "table" then return "error", id end
+    if db.actor:get_task(task_id, false) or manager.task_info[task_id] or
+        has_alife_info("fanat_training_start_done") or
+        has_alife_info("fanat_training_artefact_taken_done") or
+        has_alife_info("fanat_training_back_to_village_done") then
+        return "local-task", id
+    end
+    local count, matches = 0, 0
+    for _, row in ipairs(level.map_get_object_spots_by_id(id)) do
+        if row.spot_type == "secondary_task_location" then
+            count = count + 1
+            if row.text == "[ZoneM] " .. title then matches = matches + 1 end
+        end
+    end
+    if count == 0 then return "absent", id end
+    if count == 1 and matches == 1 then return "visible", id end
+    return "unexpected-spot", id
+end
+
+local function tick()
+    if not db or not db.actor or not db.actor:alive() or not level.present() or
+        level.name() ~= "l01_escape" or not receive_path() then return end
+    local now = time_global()
+    if last and now - last < 100 and now >= last then return end
+    last = now
+    local ok, state, id = pcall(sample)
+    if not ok then state, id = "error", 0 end
+    local out = io.open(file("task-display-" .. run .. ".native"), "wb")
+    if not out then return end
+    seq = seq + 1
+    out:write(string.format("ZM_TASK_DISPLAY_1 %s %d %s %d\nEND\n", run, seq, state, id))
+    out:close()
+end
+
+function on_game_start()
+    if registered then return end
+    registered = true
+    RegisterScriptCallback("actor_on_update", tick)
+end

@@ -79,7 +79,6 @@ local function remove_marker()
     end
     local entry = first_spot(marker.id)
     if entry and entry.text == marker.hint then
-        if type(_G.COnMapLocationRemoved) == "function" then return false end
         level.map_remove_object_spot(marker.id,spot)
     end
     if has_owned_spot() then return false end
@@ -144,7 +143,8 @@ local function update_marker(state, now)
     local current = first_spot(id)
     if current and marker and current.text == marker.hint then return "visible" end
     if current then return "occupied" end
-    if type(_G.COnMapLocationAdded) == "function" or type(_G.COnMapLocationRemoved) == "function" then return "map-hooks" end
+    -- Stock Monolith dispatches map notifications on every add and remove.
+    -- Re-read ownership after dispatch instead of blocking those callbacks.
     local title = game.translate_string(title_key)
     if type(title) ~= "string" or #title == 0 or #title > 512 or title == title_key then return "title-unavailable" end
     local hint = "[ZoneM] " .. title

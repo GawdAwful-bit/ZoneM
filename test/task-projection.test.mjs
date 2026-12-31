@@ -85,6 +85,7 @@ function level.map_add_object_spot(id, kind, hint)
     rows[id]=rows[id] or {}
     table.insert(rows[id],{spot_type=kind,text=hint})
     added=added+1
+    if _G.COnMapLocationAdded then _G.COnMapLocationAdded(kind,id) end
 end
 function level.map_remove_object_spot(id, kind)
     assert(id==120 and kind=='secondary_task_location')
@@ -162,6 +163,23 @@ test('projection is opt-in, deduplicated, withdrawn by inactive snapshots and ex
     view(run,2,active);tick(100);check(run,2,'visible');assert(added==2)
     view(run,3,'inactive');tick(100);check(run,3,'empty');assert(removed==2)
     view(run,2,active);tick(100);check(run,3,'empty');assert(added==2)
+`));
+
+test('stock event dispatch stays enabled and a changed spot is never removed', () => luaCase(String.raw`
+    local notified=0
+    _G.COnMapLocationAdded=function(kind,id)
+        assert(kind=='secondary_task_location' and id==120)
+        notified=notified+1
+    end
+    _G.COnMapLocationRemoved=function() end
+    flag(run,epoch);view(run,1,active);tick(100);check(run,1,'visible')
+    assert(notified==1)
+    view(run,2,'inactive');tick(100);check(run,2,'empty')
+    assert(removed==1)
+    view(run,3,active);tick(100);check(run,3,'visible')
+    rows[120][1].text='Stock objective'
+    view(run,4,'inactive');tick(100)
+    assert(notified==2 and removed==1 and rows[120][1].text=='Stock objective')
 `));
 
 test('disconnect and actor teardown clear the native marker and fence a retired connection', () => luaCase(String.raw`
