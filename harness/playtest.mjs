@@ -37,6 +37,7 @@ const { values } = parseArgs({
     rejoin: {type:'boolean',default:false},
     mixed: {type:'string'},
     'mixed-seconds': {type:'string'},
+    loadout: {type:'boolean',default:false},
     pacing: {type:'boolean',default:false},
     background: {type:'boolean',default:false},
     'mixed-restart': {type:'boolean',default:false},
@@ -111,6 +112,9 @@ if(values.death)values.combat=true;
 if(values.retaliate)values.ballistic=true;
 if(values.contest&&(values.rejoin||values.reactions||values.incoming||values.mutant))throw Error('Use contest with a human victim and two looters');
 if(values.rejoin||values.contest) values.combat=true;
+if(values.loadout && (!values.native || values.internet || values.garbage || values.gear || values.rejoin ||
+    values.mixed || values.pacing || values.stash || stashPair || values.combat || values.patrols || values.duplicate))
+  throw Error('Use --loadout in a disposable private native Cordon game without combat or other inventory trials');
 if(values.pacing && (!values.native || values.internet || values.garbage || values.gear || values.rejoin)) throw Error('Use --pacing in a disposable private native Cordon game without a cold client restart');
 if(values.compact && (!values.lag || !values.native)) throw Error('Use --compact with --native --lag');
 if(values.lag && (values.internet||(values.garbage && !values.mixed))) throw Error('Use --lag with the private Cordon fixture');
@@ -489,6 +493,10 @@ try {
       const {stageDisposableStashProjection}=await import('./stash-projection.mjs');
       c.removeProjection=stageDisposableStashProjection(join(c.path,'Game'),{disposable:true});
     }
+    if(values.loadout) {
+      const {stageLoadoutLive}=await import('./loadout-live.mjs');
+      c.removeLoadout=stageLoadoutLive(join(c.path,'Game'),{disposable:true});
+    }
     if(values.pacing) {
       const {stagePacing}=await import('./frame-pacing.mjs');
       c.stopPacing=stagePacing(join(c.path,'Game'));
@@ -797,6 +805,15 @@ try {
         const path=join(c.dir,'pacing.txt');
         c.startBytes=existsSync(path)?statSync(path).size:0;
       }
+    }
+    if(values.loadout) {
+      const {exerciseLoadoutLive}=await import('./loadout-live.mjs');
+      await check('both native peers visible for AK-74 inspection',both);
+      result.loadout=await exerciseLoadoutLive({
+        alpha:a,bravo:b,disposable:true,signal,
+        moveAlpha:()=>issue(a,'walk'),restoreAlpha:()=>issue(a,'restore')
+      });
+      await check('stock AK-74 has no upgrades or remote attachments while walking',()=>!!result.loadout);
     }
     if(mixed) await exerciseMixed();
     if(values.pacing && !mixed) await sleep(20000);
@@ -1471,7 +1488,7 @@ try {
   control.abort();
   await relay?.close();
   await Promise.allSettled(clients.map((c) => c.task));
-  for(const c of clients){ c.removeStash?.(); c.removeProjection?.(); }
+  for(const c of clients){ c.removeStash?.(); c.removeProjection?.(); c.removeLoadout?.(); }
   await stop();
   if(values.clearance){
     const log=readFileSync(join(root,'logs/server.log'),'utf8');

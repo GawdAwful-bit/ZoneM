@@ -20,7 +20,7 @@ const zoneFile = 'worker-level.txt';
 const savedFile = 'worker-saved.txt';
 const snapshotFile = 'snapshot.txt';
 const snapshotReceipt = 'worker-snapshot-saved.txt';
-const mailboxes = ['duel-watch.txt','duel-sample.txt','level-graph.bin','target-status.txt','targets.txt','attacks.txt','population-out.txt', 'commands.txt', 'quit.txt', 'inventory.txt', 'results.txt', 'worker-error.txt', zoneFile, epochFile, savedFile, snapshotFile, snapshotReceipt];
+const mailboxes = ['squad-epoch.txt','duel-watch.txt','duel-sample.txt','level-graph.bin','target-status.txt','targets.txt','attacks.txt','population-out.txt', 'commands.txt', 'quit.txt', 'inventory.txt', 'results.txt', 'worker-error.txt', zoneFile, epochFile, savedFile, snapshotFile, snapshotReceipt];
 const executable = join('bin', 'AnomalyDX11.exe');
 const startLocations = new Map(surfaceLevels.map(level=>[level,surfaceMaps[level].label]));
 const maxSaveBytes = 512 * 1024 * 1024;
@@ -377,10 +377,11 @@ async function fingerprintGeneration(saves, level, stem, mode, current) {
   return next;
 }
 
-export async function startWorker(root, { level = 'l01_escape', persist = false, spawnPath, peerBones = false, peerVision = false } = {}) {
+export async function startWorker(root, { level = 'l01_escape', persist = false, spawnPath, peerBones = false, peerVision = false, squadTracking = false } = {}) {
   const location = startLocations.get(level);
   if (!location) throw Error('Unsupported worker level');
   if (typeof persist !== 'boolean') throw Error('Worker persist must be a boolean.');
+  if (typeof squadTracking !== 'boolean' || (squadTracking && !persist)) throw Error('Squad tracking requires a persistent worker.');
   if (typeof peerVision !== 'boolean') throw Error('Worker peerVision must be a boolean.');
   if (typeof peerBones !== 'boolean' || (peerBones && !peerVision && process.env.ZONEM_WORKER_PEER_SCHEDULE !== '1'))
     throw Error('The peer bone experiment requires the peer scheduler');
@@ -428,6 +429,7 @@ export async function startWorker(root, { level = 'l01_escape', persist = false,
       overlay=startFile;
     }
     for (const file of [hostScript, 'zonem_targets.script']) installScript(directory(join(gamedata, 'scripts')),file);
+    if (squadTracking) installScript(directory(join(gamedata, 'scripts')), 'zonem_squad_publication.script');
     for (const name of mailboxes) rmSync(join(dir, name), { force: true });
     if (spawnPath) {
       const {loadLevelCrossTable} = await import('../src/portals.mjs');
@@ -453,6 +455,7 @@ export async function startWorker(root, { level = 'l01_escape', persist = false,
     // Independent level processes can start in the same second with matching engine IDs.
     const epoch = BigInt('0x' + randomBytes(12).toString('hex')).toString().padStart(29, '0');
     writeFileSync(join(dir, epochFile), epoch + '\n', {flag:'wx'});
+    if (squadTracking) writeFileSync(join(dir, 'squad-epoch.txt'), epoch + '\n', {flag:'wx'});
     writeFileSync(join(dir, zoneFile), level + '\n', { flag: 'wx' });
     if (peerBones) boot.args.unshift('-zonem_peer_bones');
     child = spawn(join(game, executable), boot.args, {

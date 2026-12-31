@@ -13,10 +13,11 @@ function readScene(data, connection) {
   const [header, ...lines] = data.trimEnd().split('\n');
   const [key, seq, hp, weapon, loaded, reserve, condition, aim, compatible, reload, kit, army, scientific] = header.split(' ');
   if (key !== connection || !Number.isSafeInteger(+seq) || !sceneID(weapon)) return;
-  let strikeAck,pm,outfit,addons;
+  let strikeAck,pm,outfit,addons,use;
   const actions = [], received=[], stock=Object.create(null);
   for (const line of lines.slice(0, -1)) {
     const [type, id, x, y, z, yaw, health, last] = line.split(' ');
+    if(type==='u' && /^[0-9a-f]{32}$/.test(id))use=id;
     if(type==='addons' && /^[1-7]$/.test(id) && equipment(weapon))addons=+id;
     if(type==='outfit' && /^[a-z0-9_]{1,64}$/.test(id))outfit=id;
     if(type==='pm' && Number.isSafeInteger(+id) && +id>=0 && +id<=8 &&
@@ -38,7 +39,7 @@ function readScene(data, connection) {
   const message = {
     type: 'scene',
     seq: +seq,
-    inventory: { ...(addons && {addons}), ...(outfit && {outfit}), ...(pm && {pm}), ...(Object.keys(stock).length && {stock}), ...(kit!==undefined && {kits:{medkit:+kit,medkit_army:+army,medkit_scientic:+scientific}}), hp: +hp, weapon, loaded: +loaded, reserve: +reserve, ...(compatible!==undefined && {compatible:+compatible}), ...(condition!==undefined && {condition:+condition}), ...(aim==='1' && {aim:true}), ...(reload==='1' && {reload:true}) },
+    inventory: { ...(use && {use}), ...(addons && {addons}), ...(outfit && {outfit}), ...(pm && {pm}), ...(Object.keys(stock).length && {stock}), ...(kit!==undefined && {kits:{medkit:+kit,medkit_army:+army,medkit_scientic:+scientific}}), hp: +hp, weapon, loaded: +loaded, reserve: +reserve, ...(compatible!==undefined && {compatible:+compatible}), ...(condition!==undefined && {condition:+condition}), ...(aim==='1' && {aim:true}), ...(reload==='1' && {reload:true}) },
     actions,
     ...(lines.includes("v") && {restored:true}), ...(received.length && {received}), ...(strikeAck && {strikeAck}),
   };
@@ -107,6 +108,13 @@ function writeScene(frame, connection, pending, loot, vitals, pm, kits, stashRow
       if (!sceneID(p.id) || !Number.isFinite(p.hp) || !Number.isSafeInteger(p.shots)) continue;
       lines.push(['p', p.id, p.hp, p.shots, equipment(p.weapon)?p.weapon:'-',p.aim?1:0,p.reload?1:0,/^[a-z0-9_]{1,64}$/.test(p.outfit??'')?p.outfit:'-', ...(Number.isInteger(p.addons) && p.addons>0 && p.addons<=7 ? [p.addons] : [])].join(' '));
     }
+  }
+  if(frame?.use) {
+    const {offer,request,approved}=frame.use;
+    if(typeof offer==='string' && /^[0-9a-f]{32}$/.test(offer)) lines.push('u bread '+offer);
+    else if(typeof request==='string' && /^[0-9a-f]{32}$/.test(request) && typeof approved==='boolean')
+      lines.push('U '+request+' '+(approved?1:0));
+    else throw Error('Invalid native use receipt');
   }
   if(frame?.track) {
     if(!Array.isArray(frame.track)||frame.track.length>8) throw Error('Invalid inventory check');

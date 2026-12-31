@@ -40,6 +40,7 @@ cpSync(resolve(root,'launcher/controller.mjs'),resolve(out,'controller.mjs'));
 for (const file of [
   'zonem_host.script',
   'zonem_targets.script',
+  'zonem_squad_publication.script',
   'start.bat',
   'supervisor.mjs',
   'setup.bat',
@@ -82,6 +83,8 @@ for (const file of [
   'portals.mjs',
   'receipt-journal.mjs',
   'simulation.mjs',
+  'squad-publication.mjs',
+  'squad-authority.mjs',
   'scene.mjs',
   'shot-policy.mjs',
   'corpses.mjs',

@@ -1,0 +1,143 @@
+-- Disposable Cordon movement driver. Trial movement uses stock keyboard input.
+local tag, trials, key, active, index, motion_start, last_sample, previous, stable, deadline
+local pressing, finished
+
+local function path(name)
+    return getFS():update_path('$app_data_root$', 'zonem/movement-obstructions-' .. name .. '.txt')
+end
+
+local function read(name, limit)
+    local file = io.open(path(name), 'rb')
+    if not file then return end
+    local text = file:read(limit + 1)
+    file:close()
+    if text and #text <= limit then return text end
+end
+
+local function write(name, mode, text)
+    local file = assert(io.open(path(name), mode))
+    assert(file:write(text))
+    assert(file:close())
+end
+
+local function release()
+    if pressing then
+        pressing = false
+        level.release_action(key)
+    end
+end
+
+local function load_plan()
+    local plan = read('plan', 8192)
+    local stamp = plan and plan:match('^([a-f0-9]+)\n')
+    if not stamp or #stamp ~= 32 then return end
+    local rows = {}
+    for row in plan:sub(34):gmatch('([^\r\n]+)\n') do
+        local id, kind, ax, ay, az, bx, by, bz = row:match('^(%d+) (%a+) ([^ ]+) ([^ ]+) ([^ ]+) ([^ ]+) ([^ ]+) ([^ ]+)$')
+        if tonumber(id) ~= #rows + 1 or (kind ~= 'brush' and kind ~= 'wall') or #rows >= 40 then return end
+        local function finite(n)
+            n = tonumber(n)
+            assert(n and math.abs(n) <= 100000)
+            return n
+        end
+        local from = vector():set(finite(ax), finite(ay), finite(az))
+        local to = vector():set(finite(bx), finite(by), finite(bz))
+        rows[#rows + 1] = { id = tonumber(id), kind = kind, from = from, to = to }
+    end
+    if #rows > 0 then return stamp, rows end
+end
+
+local function distance(a, b)
+    local x, y, z = a.x-b.x, a.y-b.y, a.z-b.z
+    return math.sqrt(x*x + y*y + z*z)
+end
+
+local function sample(at, actor)
+    local p = actor:position()
+    write('trace', 'ab', string.format('move %d %d %.8f %.8f %.8f %d\n', active.id, at, p.x, p.y, p.z,
+        IsMoveState('mcCrouch') and 1 or 0))
+end
+
+local function start_next(actor, now)
+    index = index + 1
+    active = trials[index]
+    if not active then
+        write('trace', 'ab', 'END\n')
+        finished = true
+        return
+    end
+    -- Only initial placement is forced. It is excluded from the movement samples.
+    actor:set_actor_position(active.from)
+    previous, stable, motion_start, last_sample = nil, 0, nil, now
+    deadline = now + 3500
+end
+
+local function drive()
+    if read('quit', 33) == tag .. '\n' then
+        release()
+        get_console():execute('quit')
+        return
+    end
+    if finished or level.name() ~= 'l01_escape' or device().precache_frame > 0 then return end
+    local actor = db.actor
+    if not actor then return end
+    assert(actor:alive() and not actor:get_current_holder())
+    local now = time_global()
+    if not index then
+        key = bind_to_dik(key_bindings.kFWD)
+        assert(type(key) == 'number' and key > 0)
+        write('trace', 'wb', 'movement-obstructions-v1 ' .. tag .. '\n')
+        index = 0
+        start_next(actor, now)
+        return
+    end
+
+    local p = actor:position()
+    if not motion_start then
+        assert(now < deadline)
+        if now - last_sample < 80 then return end
+        last_sample = now
+        if previous and distance(p, previous) <= 0.035 and distance(p, active.from) <= 0.4 then stable = stable + 1
+        else stable = 0 end
+        previous = vector():set(p.x, p.y, p.z)
+        if stable < 3 then return end
+        local dir = vector():set(active.to.x-active.from.x, 0, active.to.z-active.from.z)
+        actor:set_actor_direction(-dir:getH(), 0)
+        motion_start = now
+        sample(0, actor)
+        pressing = true
+        level.press_action(key)
+        return
+    end
+
+    local elapsed = now - motion_start
+    local reached = distance(p, active.to) <= 0.22
+    local stop = reached or elapsed >= 2000
+    if now > last_sample and (now - last_sample >= 50 or stop) then
+        sample(elapsed, actor)
+        last_sample = now
+    end
+    if stop then
+        release()
+        write('trace', 'ab', string.format('stop %d %s\n', active.id, reached and 'reached' or 'elapsed'))
+        start_next(actor, now)
+    else
+        level.hold_action(key)
+    end
+end
+
+local function update()
+    local ok = pcall(drive)
+    if not ok then
+        pcall(release)
+        finished = true
+        write('error', 'wb', tag .. ' native-input-or-settle-failed\n')
+    end
+end
+
+function on_game_start()
+    tag, trials = load_plan()
+    if not tag then return end
+    RegisterScriptCallback('actor_on_update', update)
+    RegisterScriptCallback('actor_on_net_destroy', release)
+end

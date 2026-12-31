@@ -38,6 +38,7 @@ For every task and follow-up, trace the [original PvP and xrRazom paths](docs/re
 - [x] Run two [patched Monolith clients](docs/visual-only.md#native-dx11-result) from fresh directories. Verify independent render transforms and fix an intermittent stock DX11 shader compile failure on cold startup.
 - [x] Map 26 [stock weapon sections](docs/player-visuals.md) to remote meshes and test animation changes and interrupted reloads. Live grip coverage is partial.
 - [x] Package [13 stock outfits and 17 AK-74 variant mappings](docs/renderer-loadout.md) and verify accessory bone selection and failed-update recovery in Lua. Live character verification remains open.
+- [x] Add a [paired stock rifle check](docs/loadout-live.md) for native upgrades, attachment visibility and grip during movement. The DX11 trial remains pending.
 - [ ] Match additional outfits, aiming, other reload styles and held weapons. Confirm remote representations cannot independently fight, talk, loot, alter saves or block simulation. Test large crowds and define visual budgets.
 
 ## 1B. Installation and server browser · playtest
@@ -81,6 +82,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Exercise standing and crouched [capsule collision](docs/clearance.md), including in-place posture changes and optional server audit and enforcement. Verify static obstruction samples on 24 surface maps.
 - [x] [Replay movement corrections and wall contact](docs/movement-clearance.md). Check 198 foliage crossing directions in Rookie Village and eight portal departures. Keep enforcement optional while native settling is under review.
 - [x] Match stock [bush collision](docs/geometry.md#bush-collision) in the movement and capsule checks and verify both directions against Rookie Village geometry.
+- [x] Select and validate [stock Cordon brush and wall courses](docs/movement-obstructions.md) for repeated native movement. Verify the live movement traces separately.
 - [ ] Expand server authority beyond Cordon spawn and speed checks to collision, level portals and movement prediction. Handle predictions, teleports, death, respawn and reconnect without duplicate actors.
 - [x] [Replay identical traces](docs/replay.md) under latency, jitter, disconnects and slow receivers. Bound simulated queues and measure recovery and correction error. Extend these measurements to external players.
 
@@ -120,6 +122,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] [Measure light updates for all 32 scheduled targets](docs/target-capacity.md#per-target-light-updates) together and verify cleanup.
 - [ ] Resolve inconsistent return fire across distant engagements and verify it repeatedly with real clients.
 - [x] [Measure 32 distinct native player targets](docs/target-capacity.md) in one Cordon worker with synthetic positions, explicit removal, timeout, frozen input and a clean save. The server default remains eight per level.
+- [x] Test [combat target handoff](docs/zone-combat.md) over TCP across Cordon and Garbage. The fixture uses simulated attacks and tests failed transfers, reconnects and a server restart.
 - [ ] Expand individual player targeting to the full host population. Verify independent targeting, return fire, mutant attacks and damage received by the correct player. Use Anomaly's shared mutant loot panel for both humans and mutants. Preserve tool requirements and item metadata.
 - [x] Preserve a native stalker corpse and its identity through a clean, full process restart using automatic [server world snapshots](docs/worker-saves.md). Reproduce with the [restart harness](harness/native-save.mjs).
 - [x] Drain temporary combat targets before a native save and restore the same corpse after a host restart. [Host save test](docs/targeting.md#shutdown-and-restoration)
@@ -145,6 +148,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Verify [native level changer contact](docs/portal-contact.md) in both directions between Cordon and Garbage, including packet destinations and settled arrivals.
 - [x] Recover a three-member [squad handoff across two interrupted fixture processes](docs/squad-reconcile.md) and prevent shared membership across squads, including after database upgrade. Native integration remains open.
 - [x] [Check native squad ownership](docs/squad-roster-live.md) with two copies of a native checkpoint and an owner restart. Only the bound worker published the tracked squad in the harness.
+- [x] Add [inline worker squad evidence](docs/squad-publication.md) to the managed simulation adapter. An opt-in worker must demonstrate current ownership before publishing tagged members. Live pairing pending.
 - [ ] Unify the underlying ALife worlds before relying on cross-map NPC identity, squad migration, story state or durable corpses. Verify native trigger contact on remaining routes, quest gates and paired travel beyond the enabled routes.
 - [x] Trace the pinned engine startup and [check native build prerequisites and graphics imports](docs/engine.md).
 - [x] Compile a [pinned Monolith DX11 baseline and measure live graphics dependencies](docs/native-engine.md).
@@ -174,6 +178,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Verify [crash recovery](docs/transfer-recovery.md) for contested pickup, direct transfer and consumption before and after SQLite commit.
 - [x] [Retire one tracked native backpack and reopen its stash](docs/custody-live.md) with one total spend after retry on a trusted worker actor. Exercise the [stock dialog and transport](docs/stash-client-transport.md) with simulated native state. Separate player actors still require authoritative lot tracking.
 - [x] Verify [one native stash visual](docs/stash-projection.md) in two experimental games, including Use, withdrawal, missing model and no local pickup.
+- [x] Route the [stock backpack placement dialog](docs/stash-placement.md) through the private test adapter and check denial and replay. Live custody remains open.
 - [ ] Exercise lethal player damage and interrupted contested transfers. Synchronize existing camps and stashes through native interactions.
 
 - [x] Queue confirmed NPC loot for the authenticated character in SQLite and deduplicate completed deliveries. [Receipts and boundaries](docs/loot.md) and [reconnect tests](test/limits.test.mjs).
@@ -188,6 +193,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Restore the [starter PM](docs/loadout.md) on a fresh game after firing, reloading and transferring rounds. Verify one pickup after owner disconnect and server restart in SQLite tests.
 - [x] Deduct a [native medkit use](docs/medical.md) and restore the remaining dose after server and game restarts. Verify that the recipient retains zero kits.
 - [x] Verify [one stock consumable](docs/consume-live.md) across connection loss, receipt replay, same-process recovery and cold client restart in two games.
+- [x] Connect a [single-use stock bread request](docs/consume-live.md) to the normal authenticated scene and server inventory ledger. Verify denial, identity changes, retries and delayed inventory counts in automated tests. The online DX11 run remains pending.
 - [ ] Reconcile use, loss and consumption of all native gear against server ownership. Keep personal game saves out of the multiplayer lifecycle.
 - [x] Inspect real corpse contents and contest one selected stock item in two games with a single acknowledged receipt. [Loot checks](docs/loot.md)
 - [x] Share the stock panel across corpse types, show the bound Search body prompt and stabilize small corpse movements for viewers and loot checks. [Evidence and limits](docs/loot.md#search-prompt-and-corpse-position)
@@ -225,7 +231,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Verify [supervised recovery with two live Monolith players](docs/game-supervised.md) following a forced dedicated process exit.
 - [x] Test a bounded shutdown grace only for a matching [completed save receipt](docs/worker-saves.md). Require clean exit and verified files before publishing a generation.
 - [x] Verify [automatic recovery after native worker loss](docs/worker-crash.md#native-result) from the last scheduled snapshot, including the same tagged three-member squad.
-- [ ] Test delegated OS accounts.
+- [x] Test [delegated OS accounts](docs/delegated-os.md) under three distinct Linux user IDs. The owner, moderator and observer controls passed on [GitHub Actions](https://github.com/GawdAwful-bit/ZoneM/actions/runs/52941980881). Windows account ACLs still need independent verification.
 - [x] Add [versioned lifecycle events and private module settings](docs/modules.md) on main after 0.4. Verify a [separate example](examples/visits.mjs) upgrading from schema 1 to 2, stable character IDs, observer rollback and failure reports on a [dedicated server](test/dedicated.test.mjs). The signed 0.4 playtest remains unchanged.
 
 ## 6. Scale and release · active

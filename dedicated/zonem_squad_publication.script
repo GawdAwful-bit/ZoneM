@@ -1,0 +1,71 @@
+-- Optional worker evidence exporter. The host adds its result inline to the sampled population row.
+local group_key = 'zonem_squad_world_probe'
+local member_key = 'zonem_squad_roster_live_member'
+
+local function tag(value)
+    return type(value) == 'string' and #value == 32 and value:match('^[a-f0-9]+$')
+end
+
+local function id(value)
+    return type(value) == 'number' and value > 0 and value < 65535 and value % 1 == 0
+end
+
+local function alias(record, key)
+    local value = type(record) == 'table' and record[key]
+    return tag(value) and value or '-'
+end
+
+local function record_matches(record, object)
+    return type(record) == 'table' and tag(record.tag) and record.name == object:name() and
+        record.section == object:section_name()
+end
+
+local function describe(sim, engine_id, section)
+    if not USE_MARSHAL or not sim then return '?' end
+    local object = sim:object(engine_id)
+    if not object or object.id ~= engine_id or object:section_name() ~= section then return '?' end
+    local member = se_load_var(engine_id, object:name(), member_key)
+    local group_id = object.group_id
+    local group = id(group_id) and sim:object(group_id)
+    if not group then
+        if member ~= nil then return '?:' .. alias(member, 'group') .. ':' .. alias(member, 'tag') end
+        if id(group_id) then return '?' end
+        return '-'
+    end
+    if group.id ~= group_id or group:clsid() ~= clsid.online_offline_group_s then return '?' end
+    local tracked = se_load_var(group_id, group:name(), group_key)
+    if member == nil and tracked == nil then return '-' end
+    local group_tag = alias(tracked, 'tag')
+    if group_tag == '-' then group_tag = alias(member, 'group') end
+    local ambiguous = '?:' .. group_tag .. ':' .. alias(member, 'tag')
+    if not record_matches(tracked, group) or not record_matches(member, object) or member.group ~= tracked.tag then
+        return ambiguous
+    end
+
+    local count, leader = group:npc_count(), group:commander_id()
+    if type(count) ~= 'number' or count < 1 or count > 64 or not id(leader) then return ambiguous end
+    local roster, used, members = {}, {}, {}
+    local own, commander
+    for pair in group:squad_members() do
+        if #roster >= count or not id(pair.id) or members[pair.id] then return ambiguous end
+        local candidate = sim:object(pair.id)
+        if not candidate or not pair.object or pair.object.id ~= candidate.id or candidate.id ~= pair.id or
+            candidate.group_id ~= group_id then return ambiguous end
+        local saved = se_load_var(pair.id, candidate:name(), member_key)
+        if not record_matches(saved, candidate) or saved.group ~= tracked.tag or saved.tag == tracked.tag or used[saved.tag] then
+            return ambiguous
+        end
+        used[saved.tag], members[pair.id] = true, true
+        roster[#roster + 1] = saved.tag
+        if pair.id == engine_id then own = saved.tag end
+        if pair.id == leader then commander = saved.tag end
+    end
+    if #roster ~= count or own ~= member.tag or not commander then return ambiguous end
+    table.sort(roster)
+    return table.concat({tracked.tag, own, commander, table.concat(roster, ',')}, ':')
+end
+
+function evidence(sim, engine_id, section)
+    local ok, value = pcall(describe, sim, engine_id, section)
+    return ' squad=' .. (ok and value or '?')
+end

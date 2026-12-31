@@ -53,14 +53,21 @@ export function trace(pose, ray, rows, geometry) {
   return victim;
 }
 
-export function connectSimulation(dir,level = populationLevel,{npcCombat=false,registry,receiptJournal,workerEpoch,targetLimit=8}={}) {
+export function connectSimulation(dir,level = populationLevel,{npcCombat=false,registry,squadBinding,receiptJournal,workerEpoch,targetLimit=8}={}) {
   if (!Number.isInteger(targetLimit) || targetLimit<1 || targetLimit>32)
     throw new RangeError('Expected a native target limit from 1 to 32');
   if ((receiptJournal === undefined) !== (workerEpoch === undefined))
     throw new TypeError('A native receipt journal requires its worker epoch');
   const receiptWorker = receiptJournal === undefined ? undefined : { level, epoch: workerEpoch };
+  if (squadBinding) {
+    if (registry || !/^[0-9]{29}$/.test(squadBinding.epoch) || (receiptWorker && workerEpoch!==squadBinding.epoch))
+      throw Error('Invalid squad binding or duplicate registry');
+    registry=squadBinding.registry;
+  }
   const commandFile = join(dir, 'commands.txt');
   function checkReceiptEpoch() {
+    if (squadBinding && readFileSync(join(dir, 'worker-epoch.txt'), 'utf8') !== squadBinding.epoch + '\n')
+      throw Error('Native squad worker epoch changed');
     if (receiptWorker && readFileSync(join(dir, 'worker-epoch.txt'), 'utf8') !== workerEpoch + '\n')
       throw Error('Native receipt worker epoch changed');
   }
@@ -335,7 +342,10 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
     checkReceiptEpoch();
     targetTick(now);
     const raw = read('population-out.txt');
-    if (raw) population.ingest(raw,now);
+    if (raw) {
+      if (squadBinding) squadBinding.ingest(population,raw,now);
+      else population.ingest(raw,now);
+    }
     if (recovered) {
       const result = read('results.txt');
       if (confirmMailbox(recovered, result, now)) recovered = undefined;

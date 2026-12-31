@@ -81,14 +81,16 @@ export function openDepletion(db) {
     ON CONFLICT (item_id) DO UPDATE SET units = units + excluded.units
   `);
 
-  function consume(characterId, section, units, requestId) {
+  function consume(characterId, section, units, requestId, nativeRun) {
     checkId(characterId);
     if (!identifier(section, 96, /[^A-Za-z0-9_.-]/) ||
         !Number.isSafeInteger(units) || units <= 0 ||
         !identifier(requestId, 64, /[^A-Za-z0-9_-]/))
       throw new RangeError('Invalid inventory consumption request');
 
-    const payload = JSON.stringify(['consume', section, units]);
+    if (nativeRun !== undefined && !identifier(nativeRun, 64, /[^A-Za-z0-9_-]/))
+      throw new RangeError('Invalid native use scope');
+    const payload = JSON.stringify(['consume', section, units, ...(nativeRun ? [nativeRun] : [])]);
     return transaction(db, () => {
       const receipt = findRequest.get(characterId, requestId);
       if (receipt) {

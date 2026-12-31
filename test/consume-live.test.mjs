@@ -1,16 +1,23 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import net from 'node:net';
 import { dirname, join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { Lua } from 'wasmoon-lua5.1';
 import { openWorld } from '../src/persistence.mjs';
-import { cordonSpawn } from '../src/world.mjs';
-import { authorizeConsume, parseConsumeReply, runConsumeLive } from '../harness/consume-live.mjs';
+import { cordonSpawn, PLAYTEST } from '../src/world.mjs';
+import { startServer } from '../src/server.mjs';
+import { authorizeConsume, parseBreadOffer, parseConsumeReply, readOnlineConsumeReceipt, runConsumeLive } from '../harness/consume-live.mjs';
 
 const nonce = '1'.repeat(32);
 const stock = {section:'bread',count:1,condition:1,ammo:0};
+const sceneKey = '52b41f76-af99-4ebe-96a4-ab0d53052b93';
+const breadToken = 'a'.repeat(32);
+const offerFrame = `${sceneKey} 0 0 0 0\nu bread ${breadToken}\nEND\n`;
 
 test('native sample and use evidence are scoped to their command and exact object', () => {
   const frame = (row) => `CONSUME1 ${nonce}\n${row}\nEND\n`;
@@ -23,6 +30,37 @@ test('native sample and use evidence are scoped to their command and exact objec
   assert.equal(parseConsumeReply(frame('SAMPLE 0 0 - -'),'2'.repeat(32)),undefined);
   assert.throws(() => parseConsumeReply(frame('SAMPLE 0 1 0 bread0021'),nonce),/identity/);
   assert.throws(() => parseConsumeReply(frame('USED 0 21 bread0021 1 1'),nonce),/Unexpected/);
+  assert.deepEqual(parseConsumeReply(frame('ONLINE 0 21 bread0021 1 0 ' + breadToken + ' 1'),nonce),{
+    status:'USED',actorNativeId:0,itemNativeId:21,nativeName:'bread0021',before:1,after:0,
+    token:breadToken,callbacks:1,hookBlocked:true,
+  });
+  assert.throws(() => parseConsumeReply(frame('ONLINE 0 21 bread0021 1 0 ' + breadToken + ' 2'),nonce),/Unexpected/);
+});
+
+test('the playtest consumes only a complete, unique, current bread offer and its matching SQLite receipt', () => {
+  assert.deepEqual(parseBreadOffer(offerFrame),{key:sceneKey,token:breadToken});
+  assert.equal(parseBreadOffer(offerFrame.replace('END\n','')),undefined);
+  assert.equal(parseBreadOffer(offerFrame.replace('0 0 0 0','0 1 0 0')),undefined);
+  assert.equal(parseBreadOffer(offerFrame.replace('END',`u bread ${'b'.repeat(32)}\nEND`)),undefined);
+  assert.equal(parseBreadOffer(offerFrame.replace(breadToken,breadToken.toUpperCase())),undefined);
+  const db = new DatabaseSync(':memory:');
+  try {
+    const world = openWorld(db);
+    const alpha = world.character('alpha').id, bravo = world.character('bravo').id;
+    world.checkpoint([{characterId:alpha,pose:{...cordonSpawn(0),id:'alpha'}},
+      {characterId:bravo,pose:{...cordonSpawn(1),id:'bravo'}}]);
+    const itemId = randomUUID();
+    world.confirmLoot(alpha,{...stock,id:itemId});
+    const run = randomUUID();
+    assert.equal(readOnlineConsumeReceipt(db,alpha,itemId,breadToken,run),undefined);
+    world.inventory.depletion.consume(alpha,stock.section,1,'use_' + breadToken,run);
+    assert.equal(readOnlineConsumeReceipt(db,bravo,itemId,breadToken,run),undefined);
+    assert.throws(() => readOnlineConsumeReceipt(db,alpha,randomUUID(),breadToken,run));
+    assert.throws(() => readOnlineConsumeReceipt(db,alpha,itemId,breadToken,randomUUID()));
+    assert.deepEqual(readOnlineConsumeReceipt(db,alpha,itemId,breadToken,run),{
+      request:'use_' + breadToken,section:stock.section,units:1,allocations:[{id:itemId,units:1}],
+    });
+  } finally { db.close(); }
 });
 
 test('control debit requires offline authorization, exact owner, acknowledged delivery and stable retry', () => {
@@ -111,7 +149,7 @@ test('Lua requires exact offline native use callback and later removal from all 
   } finally { lua.global.close(); }
 });
 
-test('the paired orchestration leaves Bravo online and checks no delivery after Alpha reconnect and cold relaunch', async (t) => {
+for (const onlineMode of [false,true]) test(`paired ${onlineMode ? 'online use' : 'offline control'} retains one spend through reconnect`, async (t) => {
   const workspace = realpathSync(process.cwd());
   const scratch = mkdtempSync(join(workspace,'.consume-live-test-'));
   assert.equal(dirname(scratch),workspace);
@@ -126,7 +164,7 @@ test('the paired orchestration leaves Bravo online and checks no delivery after 
   await assert.rejects(runConsumeLive({alpha,bravo,root}),/Usage/);
 
   const online = new Map(), native = new Map();
-  let world, db, audit, tick, reconnect, proxyResume, pid = 100, nativeUses = 0;
+  let world, db, audit, tick, reconnect, proxyResume, offered, pid = 100, nativeUses = 0;
   const count = () => online.size;
   const peers = () => {
     for (const [id,c] of online) c.options.onEvent({type:'actor',peers:count()-1,id});
@@ -142,7 +180,7 @@ test('the paired orchestration leaves Bravo online and checks no delivery after 
     c.options.onEvent({type:'scene'});
     peers();
   }
-  const result = await runConsumeLive({alpha,bravo,root,live:true},{
+  const result = await runConsumeLive({alpha,bravo,root,live:true,online:onlineMode},{
     progress:() => {},
     async serve(options) {
       db = new DatabaseSync(options.dbPath);
@@ -157,6 +195,13 @@ test('the paired orchestration leaves Bravo online and checks no delivery after 
             native.set(id,{status:'SAMPLE',actorNativeId:0,count:1,itemNativeId:21,nativeName:'bread0021'});
             c.gear.acknowledge([row.id]);
             world.loot.acknowledge(c.characterId,[row.id]);
+            if (onlineMode) {
+              c.gear.next();
+              c.gear.track();
+              c.gear.observe({bread:1});
+              offered = {token:c.gear.use().offer,key:sceneKey};
+              writeFileSync(join(alpha,'Game','appdata','zonem','scene.txt'),offerFrame.replace(breadToken,offered.token));
+            }
           }
         }
       },10);
@@ -171,12 +216,16 @@ test('the paired orchestration leaves Bravo online and checks no delivery after 
         audit({type:'leave',id:'alpha'});
         reconnect.options.onEvent({type:'retry'});
         peers();
+        if (onlineMode) {
+          assert.equal(native.has('alpha'),false);
+          setTimeout(() => { joinGame('alpha',reconnect); proxyResume(true); },20);
+        }
         return pending.promise;
       },async close() {}};
     },
     async prepare(path,id) {
       return {
-        dir:id,mark() {},unmark() {},cleanup() {},
+        dir:join(path,'Game','appdata','zonem'),mark() {},unmark() {},cleanup() {},
         launch(options) {
           const state = {options,run:randomUUID()};
           const stopped = Promise.withResolvers();
@@ -187,22 +236,30 @@ test('the paired orchestration leaves Bravo online and checks no delivery after 
             stopped.resolve();
           }
           options.signal.addEventListener('abort',quit,{once:true});
-          options.onStart({dir:id,child:{pid:++pid},bridge:{issue:quit}});
+          if (!existsSync(this.dir)) mkdirSync(this.dir,{recursive:true});
+          options.onStart({dir:this.dir,child:{pid:++pid},bridge:{issue:quit}});
           joinGame(id,state);
           return stopped.promise;
         },
       };
     },
-    async command(client,target) {
+    async command(directory,target) {
+      const client = directory.includes(join('alpha','Game')) ? 'alpha' : 'bravo';
       if (!target) return native.get(client) ?? {status:'SAMPLE',actorNativeId:0,count:0};
       assert.equal(client,'alpha');
-      assert.ok(!online.has('alpha') && online.has('bravo'));
+      if (onlineMode) {
+        assert.ok(online.has('alpha') && online.has('bravo'));
+        assert.deepEqual(target.offer,offered);
+        assert.equal(db.prepare('SELECT count(*) AS n FROM inventory_consumption').get().n,0);
+        assert.deepEqual(online.get('alpha').gear.use(offered.token,{bread:1}),{request:offered.token,approved:true});
+      } else assert.ok(!online.has('alpha') && online.has('bravo'));
       assert.equal(db.prepare('SELECT units FROM inventory_consumption').get().units,1);
       assert.equal(target.itemNativeId,native.get(client).itemNativeId);
       native.delete(client);
       nativeUses++;
-      setTimeout(() => { joinGame('alpha',reconnect); proxyResume(true); },20);
-      return {status:'USED',actorNativeId:0,itemNativeId:21,nativeName:'bread0021',before:1,after:0};
+      if (!onlineMode) setTimeout(() => { joinGame('alpha',reconnect); proxyResume(true); },20);
+      return {status:'USED',actorNativeId:0,itemNativeId:21,nativeName:'bread0021',before:1,after:0,
+        ...(onlineMode && {token:offered.token,callbacks:1,hookBlocked:true})};
     },
   });
   assert.equal(result.ok,true);
@@ -210,4 +267,141 @@ test('the paired orchestration leaves Bravo online and checks no delivery after 
   assert.notEqual(result.pids.alphaBefore,result.pids.alphaAfter);
   assert.equal(result.consumed.length,1);
   assert.ok(JSON.parse(readFileSync(join(root,'consume-live-report.json'))).ok);
+});
+
+test('the Lua probe drives the production bread gate once and requires its deferred receipt and callback', async () => {
+  const lua = await Lua.create();
+  try {
+    const client = readFileSync(new URL('../client/gamedata/scripts/zonem.script',import.meta.url),'utf8');
+    const food = client.slice(client.indexOf('local native_food ='),client.indexOf('local scene_interval ='));
+    await lua.doString(readFileSync(new URL('../harness/consume-live.script',import.meta.url),'utf8'));
+    await lua.doString(String.raw`
+      local scene_key,downed = "52b41f76-af99-4ebe-96a4-ab0d53052b93",false
+      local token=string.rep("a",32)
+      local files,hooks={},{}
+      local output,command="zonem/consume-live-output.txt","zonem/consume-live-command.txt"
+      local snapshot,native="zonem/scene.txt","zonem/native.txt"
+      local clock,calls,checks,held=10,0,0,true
+      local actor={id=function() return 0 end,alive=function() return true end}
+      local bag={id=function() return 21 end,name=function() return "bread0021" end,section=function() return "bread" end,
+          parent=function() return actor end,get_remaining_uses=function() return 1 end}
+      local entity={parent_id=0,name=bag.name,section_name=bag.section}
+      local online=bag
+      actor.iterate_inventory=function(_,fn) if held then fn(nil,bag) end end
+      actor.eat=function(_,item) assert(item==bag);calls=calls+1;hooks.actor_on_item_use(item) end
+      db={actor=actor}
+      alife=function() return {object=function(_,id) if id==21 then return entity end end} end
+      level={name=function() return "l01_escape" end,object_by_id=function(id) if id==21 then return online end end}
+      time_global=function() return clock end
+      RegisterScriptCallback=function(n,fn) hooks[n]=fn end
+      getFS=function() return {update_path=function(_,_,name) return name end} end
+      io.open=function(path,mode)
+          if mode=="rb" and not files[path] then return end
+          return {read=function() return files[path] end,close=function() return true end,
+              write=function(_,...) files[path]=table.concat({...});return true end}
+      end
+      printf=function(...) error(string.format(...)) end
+      local function read_file(file) return files["zonem/"..file] end
+      _G.CInventory__eat=function() checks=checks+1;return true end
+      ${food}
+      local function scene(row) files[snapshot]=scene_key.." 0 0 0 0\n"..row.."\nEND\n" end
+      local function native_frame(seq) files[native]=scene_key.." "..seq.." 1 bread 0 0\nEND\n" end
+      on_game_start()
+      files["zonem/test.flag"],files["zonem/link.txt"]="","online"
+      files[command]="CONSUME1 "..string.rep("1",32).." online 21 bread0021 "..token.." "..scene_key.."\nEND\n"
+      scene("u bread "..token)
+      native_frame(4)
+      hooks.actor_on_update()
+      assert(checks==0 and calls==0 and not files[output])
+      native_food.step(files[snapshot],clock)
+      native_frame(5)
+      hooks.actor_on_update()
+      assert(checks==1 and calls==0 and not files[output])
+      hooks.actor_on_update()
+      assert(checks==1 and calls==0)
+      local rows={}
+      native_food.append(rows,{items={bread=1}})
+      assert(rows[1]=="u "..token)
+      clock=120
+      scene("U "..string.rep("b",32).." 1")
+      native_food.step(files[snapshot],clock)
+      hooks.actor_on_update()
+      assert(calls==0 and not files[output])
+      scene("U "..token.." 1")
+      native_food.step(files[snapshot],clock)
+      hooks.actor_on_update()
+      assert(calls==1 and not files[output])
+      clock=130
+      native_food.step(files[snapshot],clock)
+      held,online,entity=false,nil,nil
+      hooks.actor_on_update()
+      assert(calls==1 and checks==1)
+      assert(files[output]:find("ONLINE 0 21 bread0021 1 0 "..token.." 1",1,true))
+      hooks.actor_on_item_use(bag)
+      files[command]="CONSUME1 "..string.rep("2",32).." sample - -\nEND\n"
+      hooks.actor_on_update()
+      assert(files[output]:find("DENIED",1,true))
+    `);
+  } finally { lua.global.close(); }
+});
+
+test('authenticated TCP scene returns the ordinary use receipt only after the durable bread spend', {timeout:7000}, async (t) => {
+  const workspace = realpathSync(process.cwd());
+  const root = mkdtempSync(join(workspace,'.consume-live-tcp-'));
+  assert.equal(dirname(root),workspace);
+  const dbPath = join(root,'world.sqlite');
+  const db = new DatabaseSync(dbPath);
+  let server, socket;
+  t.after(async () => {
+    socket?.destroy();
+    try { await server?.close(); }
+    finally { db.close(); rmSync(root,{recursive:true,force:true}); }
+  });
+  const world = openWorld(db);
+  const character = world.character('alpha').id;
+  const pose = {...cordonSpawn(0),id:'alpha'};
+  world.checkpoint([{characterId:character,pose}]);
+  const itemId = randomUUID();
+  world.confirmLoot(character,{...stock,id:itemId});
+  const token = '1'.repeat(64);
+  const run = randomUUID();
+  server = await startServer({port:0,dbPath,playtest:true,accounts:{alpha:token}});
+  socket = net.connect({host:'127.0.0.1',port:server.port});
+  const lines = createInterface({input:socket,crlfDelay:Infinity})[Symbol.asyncIterator]();
+  await once(socket,'connect');
+  let sequence=0;
+  function send(frame) { socket.write(JSON.stringify(frame)+'\n'); }
+  async function next(type) {
+    for (;;) {
+      const line = await lines.next();
+      assert.equal(line.done,false);
+      const frame = JSON.parse(line.value);
+      if (frame.type === type) return frame;
+      if (frame.type === 'error') throw Error(frame.code);
+    }
+  }
+  function scene(stock,fields,inventory) {
+    send({type:'scene',seq:sequence++,inventory:{weapon:'wpn_pm',hp:1,loaded:8,reserve:0,stock,...inventory},
+      actions:[],...fields});
+  }
+  send({...pose,type:'join',v:1,token,build:PLAYTEST,run,liveWorld:true,npcDelta:1});
+  assert.equal((await next('welcome')).characterId,character);
+  scene({bread:0});
+  assert.equal((await next('scene')).rewards[0].id,itemId);
+  scene({bread:1},{received:[itemId]});
+  await next('scene');
+  scene({bread:1});
+  const {offer} = (await next('scene')).use;
+  assert.match(offer,/^[0-9a-f]{32}$/);
+  assert.equal(readOnlineConsumeReceipt(db,character,itemId,offer,run),undefined);
+  scene({bread:1},{},{use:offer});
+  const approval = await next('scene');
+  assert.deepEqual(approval.npcDelta,[]);
+  assert.deepEqual(approval.use,{request:offer,approved:true});
+  const paid = readOnlineConsumeReceipt(db,character,itemId,offer,run);
+  assert.equal(paid.request,'use_'+offer);
+  scene({bread:0},{},{use:offer});
+  assert.deepEqual((await next('scene')).use,{request:offer,approved:true});
+  assert.deepEqual(readOnlineConsumeReceipt(db,character,itemId,offer,run),paid);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM inventory_consumption').get().n,1);
 });

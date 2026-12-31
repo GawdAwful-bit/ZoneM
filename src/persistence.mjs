@@ -175,9 +175,54 @@ export function openWorld(db) {
       }
     };
   }
+  const useReceipt=db.prepare('SELECT payload FROM inventory_requests WHERE actor=? AND request=?');
   function liveInventory(characterId,run,pm,aid) {
     let cursor='', restoring=true, holdings, offset=0;
     const pending=new Map(), seen=new Map();
+    // One-use stock food only. The game keeps its normal eligibility checks
+    // and effects. The server chooses both the item type and the debit.
+    const food='bread';
+    let offer, settling, lastUse;
+    function use(request, stock, active=true) {
+      if(!run || !/^[A-Za-z0-9_-]{1,64}$/.test(run))return;
+      const held=holdings?.get(food)??0;
+      const ready=active && !restoring && !pending.size && !settling &&
+        held>0 && seen.get(food)===held;
+      if(!ready)offer=undefined;
+      if(request===undefined) {
+        if(!ready)return;
+        offer??=randomUUID().replaceAll('-','');
+        return {offer};
+      }
+      if(typeof request!=='string'||!/^[0-9a-f]{32}$/.test(request))return;
+      const key='use_'+request;
+      const reply=approved=>({request,approved});
+      if(request!==offer) {
+        if(request===lastUse)return reply(true);
+        // A dropped response can cross a socket or server restart. Only
+        // replay a committed decision for this exact character and game.
+        if(useReceipt.get(characterId,key)?.payload!==JSON.stringify(['consume',food,1,run]))
+          return reply(false);
+      } else {
+        offer=undefined;
+        if(stock?.[food]!==held)return reply(false);
+        try {
+          inventory.depletion.consume(characterId,food,1,key,run);
+        } catch(error) {
+          if(error.code==='INSUFFICIENT_UNITS'||error.code==='REQUEST_CONFLICT')return reply(false);
+          throw error;
+        }
+        if(held===1)holdings.delete(food);
+        else holdings.set(food,held-1);
+      }
+      lastUse=request;
+      // Frames captured before the native callback can still include the
+      // spent unit. Do not charge it a second time when it disappears.
+      const remaining=holdings?.get(food)??0;
+      settling=remaining>0 && stock?.[food]>remaining;
+      seen.set(food,remaining);
+      return reply(true);
+    }
     function acknowledge(ids) {
       for(const id of ids) {
         const entry=pending.get(id);
@@ -214,7 +259,12 @@ export function openWorld(db) {
       for(const [section,units] of Object.entries(samples)) {
         const held=holdings?.get(section);
         if(!held || !Number.isSafeInteger(units) || units<0 || units>100000)continue;
+        if(section===food && settling) {
+          if(units>held)continue;
+          settling=false;
+        }
         const before=seen.get(section);
+        if(section===food && units!==before)offer=undefined;
         if(before!==undefined && units<before){
           const used=Math.min(held,before-units);
           inventory.depletion.consume(characterId,section,used,randomUUID());
@@ -236,7 +286,7 @@ export function openWorld(db) {
       offset=(offset+8>=names.length?0:offset+8);
       return slice;
     }
-    return {next,acknowledge,observe,track};
+    return {next,acknowledge,observe,track,use};
   }
   function confirmLoot(characterId,grant) {
     db.exec('SAVEPOINT native_item');

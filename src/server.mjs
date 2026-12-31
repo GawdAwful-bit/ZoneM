@@ -511,6 +511,8 @@ export async function startServer({
             frame.rewards=player.gear.next();
             const track=player.gear.track();
             if(track.length)frame.track=track;
+            const use=player.gear.use?.(m.inventory.use,m.inventory.stock,!frame.down && m.inventory.hp>0);
+            if(use)frame.use=use;
           }else if(recipient)frame.rewards=recipient.pending(player.characterId);
           player.sceneReady = true;
           if (player.god && frame.strikes) {

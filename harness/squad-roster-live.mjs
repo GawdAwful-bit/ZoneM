@@ -140,7 +140,44 @@ function frameReader(host, epoch, tag, signal) {
   };
 }
 
-export async function runNativeSquadRoster({ source, root, signal = new AbortController().signal }) {
+import { connectSimulation } from '../src/simulation.mjs';
+import { createSquadPublication } from '../src/squad-publication.mjs';
+
+// Read the production population view, not a second projection of the roster.
+// Require an ordinary native row to survive in both views so an empty clone
+// cannot accidentally pass the negative assertion.
+async function verifyView(node, scope, roster, owning, gate, signal) {
+  const binding=gate.forWorker({...scope,epoch:node.epoch});
+  const scene=connectSimulation(node.host.dir,scope.level,{squadBinding:binding});
+  try {
+    const deadline=performance.now()+15000;
+    let detail='';
+    while(performance.now()<deadline) {
+      await delay(100,undefined,{signal});
+      const raw=read(join(node.host.dir,'population-out.txt'),4*1024*1024);
+      if(!raw?.endsWith('\nEND\n'))continue;
+      const [header,...lines]=raw.trim().split('\n');
+      if(!header.endsWith(' squad-v1 '+node.epoch))throw Error('Wrong native squad publication header');
+      const members=lines.filter(line=>line.includes(' squad='+roster.id+':'));
+      const ordinary=lines.filter(line=>line.endsWith(' squad=-'));
+      const visible=line=>{
+        const [,id,x,y,z]=line.split(' ');
+        return scene.view({level:scope.level,x:+x,y:+y,z:+z},performance.now())
+          .some(row=>row.id===id && !Object.hasOwn(row,'storyKey'));
+      };
+      const shown=members.filter(visible).length;
+      detail=JSON.stringify({owning,ready:scene.ready(),tagged:members.length,shown,ordinary:ordinary.length});
+      if(!scene.ready()||members.length!==roster.members.length||shown!==(owning?members.length:0)||
+          !ordinary.some(visible))continue;
+      const proofs=members.map(line=>line.split(' squad=')[1].split(':')[1]).sort();
+      requireEvidence(JSON.stringify(proofs)===JSON.stringify([...roster.members].sort()),'Native squad tags changed');
+      return {native:members.length,visible:shown,ordinary:true};
+    }
+    throw Error('Squad view did not converge: '+detail);
+  } finally {scene.close();}
+}
+
+export async function runNativeSquadRoster({ source, root, publication=false, signal = new AbortController().signal }) {
   signal = AbortSignal.any([signal, AbortSignal.timeout(480000)]);
   signal.throwIfAborted();
   ({ source, root } = allocate(source, root));
@@ -157,7 +194,7 @@ export async function runNativeSquadRoster({ source, root, signal = new AbortCon
     mkdirSync(mail, { recursive: true });
     for (const file of [stockOut, rosterOut, rosterControl]) rmSync(join(mail, file), { force: true });
     writeFileSync(join(mail, 'squad-world-control.txt'), stockId ? `restore ${tag} ${stockId}\n` : `select ${tag}\n`);
-    const host = await startWorker(directory, { level, persist: true });
+    const host = await startWorker(directory, { level, persist: true, squadTracking:publication });
     hosts.add(host);
     const epochFile = read(join(host.dir, 'worker-epoch.txt'), 30);
     const epoch = epochFile?.slice(0, -1);
@@ -207,7 +244,13 @@ export async function runNativeSquadRoster({ source, root, signal = new AbortCon
         requireEvidence(Boolean(projected) === (worker === owner), 'The wrong worker could publish the squad roster.');
         if (projected) published.push({ world: worker.world, roster: projected });
       }
-      report.samples.push({ phase, workers: observations.map(([worker, sample]) => ({
+      let views;
+      if(publication) {
+        const gate=createSquadPublication({authority});
+        views=await Promise.all(observations.map(([worker])=>verifyView(
+          worker===owner?ownerWorker:second,worker,baseline.roster,worker===owner,gate,signal)));
+      }
+      report.samples.push({ phase, ...(views && {views}), workers: observations.map(([worker, sample]) => ({
         world: worker.world, epoch: sample.native.epoch, sequence: sample.native.sequence,
       })), published });
     }
@@ -248,9 +291,9 @@ export async function runNativeSquadRoster({ source, root, signal = new AbortCon
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { values } = parseArgs({ options: { live: { type: 'boolean' }, source: { type: 'string' }, root: { type: 'string' } } });
+  const { values } = parseArgs({ options: { live: { type: 'boolean' }, publication: {type:'boolean'}, source: { type: 'string' }, root: { type: 'string' } } });
   if (!values.live || !values.source || !values.root) {
-    console.error('Usage: node harness/squad-roster-live.mjs --live --source DIR --root NEW_DIR');
+    console.error('Usage: node harness/squad-roster-live.mjs --live [--publication] --source DIR --root NEW_DIR');
     process.exitCode = 1;
   } else {
     const controller = new AbortController();

@@ -1798,6 +1798,66 @@ end
 
 
 -- Poll more often than the 250 ms worker tick so phase drift cannot skip a full step.
+-- ActorInput and Actor_Events both consult this stock veto before Eat.
+-- Keep native validation, delay only a server-backed single-use item, then
+-- use the stock script Eat entry point (which does not recurse into the veto).
+local native_food = {}
+do
+    local installed, current, pending, last
+    local function valid(actor,item)
+        if not actor or not actor:alive() or not item or item:section()~='bread' then return false end
+        local parent=item:parent()
+        local server=alife():object(item:id())
+        return parent and parent:id()==actor:id() and server and server.parent_id==actor:id()
+            and server:section_name()=='bread' and server:name()==item:name()
+            and item:get_remaining_uses()==1
+    end
+    local function install()
+        local previous=_G.CInventory__eat
+        if type(previous)~='function' then return false end
+        _G.CInventory__eat=function(item)
+            if not item or item:section()~='bread' then return previous(item) end
+            if pending or not current or not scene_key or downed or read_file('link.txt',32)~='online'
+                or time_global()-current.at>1800 or not valid(db.actor,item) then return false end
+            if not previous(item) then return false end
+            pending={token=current.token,id=item:id(),name=item:name(),actor=db.actor:id(),
+                level=level.name(),at=time_global()}
+            current=nil
+            return false
+        end
+        return true
+    end
+    function native_food.step(data,now)
+        local token=data:match('\nu bread (%x+)\n')
+        current=nil
+        if pending then
+            local job=pending
+            local response,ok=data:match('\nU (%x+) ([01])\n')
+            if now<job.at or now-job.at>45000 or job.level~=level.name() or job.actor~=db.actor:id() then
+                last,pending=job.token,nil
+            elseif response==job.token then
+                last,pending=job.token,nil
+                if ok=='1' and not downed then
+                    local item=level.object_by_id(job.id)
+                    if valid(db.actor,item) and item:name()==job.name then db.actor:eat(item) end
+                end
+            end
+        end
+        if not pending and token and #token==32 and token~=last then
+            installed=installed or install()
+            if installed then current={token=token,at=now} end
+        end
+    end
+    function native_food.append(lines,inv)
+        if pending then
+            lines[#lines+1]='u '..pending.token
+            -- Include the current count even when the rotating check is
+            -- sampling eight other item types.
+            lines[#lines+1]='q bread '..(inv.items.bread or 0)
+        end
+    end
+end
+
 local scene_interval = 165
 local function native_step(lvl,now)
     if not supported_level(lvl) or not refreshed or read_file('link.txt',32)~='online' then
@@ -1883,6 +1943,7 @@ local function native_step(lvl,now)
     zonem_render.accept_population(rows,now)
     replica_probe()
     drops_update(drops,now,tonumber(ack))
+    native_food.step(data,now)
     local inv,err=native_inventory()
     if not inv then error(err) end
     if loot_probe and (not loot_probe.ok or inv.items[loot_probe.section]==loot_probe.expected) then
@@ -1931,6 +1992,7 @@ local function native_step(lvl,now)
     for section in data:gmatch('\nq ([%w%._%-]+)') do
         lines[#lines+1]='q '..section..' '..(inv.items[section] or 0)
     end
+    native_food.append(lines,inv)
     -- Local diagnostic only. The wire encoder excludes these two values.
     if number(db.actor.power) and number(db.actor.bleeding) then
         lines[#lines+1]=string.format('condition %.4f %.5f',db.actor.power,db.actor.bleeding)

@@ -15,7 +15,7 @@ import { startNetworkProxy } from './network-proxy.mjs';
 const stock = {section:'bread',count:1,ammo:0,condition:1};
 const host = '127.0.0.1';
 const ids = ['alpha','bravo'];
-const usage = 'Usage: node harness/consume-live.mjs --alpha LAUNCHER --bravo LAUNCHER --root NEW_REPORT_DIRECTORY --live';
+const usage = 'Usage: node harness/consume-live.mjs --alpha LAUNCHER --bravo LAUNCHER --root NEW_REPORT_DIRECTORY --live [--online]';
 const entry = (path) => lstatSync(path,{throwIfNoEntry:false});
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const name = /^[A-Za-z0-9_.-]{1,96}$/;
@@ -56,6 +56,15 @@ function number(raw,max) {
   return Number(raw);
 }
 
+export function parseBreadOffer(raw) {
+  if (!raw?.endsWith('\nEND\n') || raw.length > 65536) return;
+  const [header,...rows] = raw.split('\n');
+  const [key,,down] = header.split(' ');
+  if (!uuid.test(key) || down !== '0') return;
+  const offers = rows.filter((row) => /^u bread [0-9a-f]{32}$/.test(row));
+  if (offers.length === 1) return {key,token:offers[0].slice(8)};
+}
+
 export function parseConsumeReply(raw, nonce) {
   if (!raw?.endsWith('\nEND\n')) return;
   const [header, row, ...rest] = raw.slice(0,-5).split('\n');
@@ -75,29 +84,35 @@ export function parseConsumeReply(raw, nonce) {
     assert.ok(parts[4] && name.test(parts[4]) && itemNativeId !== actorNativeId,'Invalid bread identity');
     return {status,actorNativeId,count,itemNativeId,nativeName:parts[4]};
   }
-  assert.ok(status === 'USED' && parts.length === 6 && parts[4] === '1' && parts[5] === '0',
+  const online = status === 'ONLINE';
+  assert.ok((online ? parts.length === 8 && noncePattern.test(parts[6]) && parts[7] === '1' :
+    status === 'USED' && parts.length === 6) && parts[4] === '1' && parts[5] === '0',
     'Unexpected stock use evidence');
   const itemNativeId = number(parts[2],65_534);
   assert.ok(parts[3] && name.test(parts[3]) && itemNativeId !== actorNativeId,'Invalid used bread identity');
-  return {status,actorNativeId,itemNativeId,nativeName:parts[3],before:1,after:0};
+  return {status:'USED',actorNativeId,itemNativeId,nativeName:parts[3],before:1,after:0,
+    ...(online && {token:parts[6],callbacks:1,hookBlocked:true})};
 }
 
 async function nativeCommand(dir, target, signal) {
   const nonce = randomBytes(16).toString('hex');
   const path = join(dir,'consume-live-command.txt');
   const output = join(dir,'consume-live-output.txt');
-  const params = target ? ['use',target.itemNativeId,target.nativeName] : ['sample','-','-'];
+  const params = target ? target.offer ?
+    ['online',target.itemNativeId,target.nativeName,target.offer.token,target.offer.key] :
+    ['use',target.itemNativeId,target.nativeName] : ['sample','-','-'];
   const line = ['CONSUME1',nonce,...params].join(' ') + '\nEND\n';
   assert.ok(entry(join(dir,'test.flag'))?.isFile(),'Expected a disposable native session');
   writeFileSync(path,line,{flag:'wx'});
   try {
-    const deadline = performance.now()+8500;
+    const deadline = performance.now()+(target?.offer ? 16500 : 8500);
     while (performance.now() < deadline) {
       signal?.throwIfAborted();
       const result = parseConsumeReply(readOptional(output),nonce);
       if (result) {
         if (target) assert.ok(result.status === 'USED' && result.actorNativeId === target.actorNativeId
-          && result.itemNativeId === target.itemNativeId && result.nativeName === target.nativeName);
+          && result.itemNativeId === target.itemNativeId && result.nativeName === target.nativeName
+          && result.token === target.offer?.token);
         else assert.equal(result.status,'SAMPLE');
         return result;
       }
@@ -114,6 +129,20 @@ function receipt(db,characterId,itemId) {
     JOIN projected_items p ON p.item_id=i.id AND p.character_id=i.owner
     WHERE i.id=? AND i.owner=? AND i.section='bread' AND i.count=1 AND i.ammo=0 AND i.revision=0`)
     .get(itemId,characterId);
+}
+
+export function readOnlineConsumeReceipt(db, characterId, itemId, token, run) {
+  assert.ok(uuid.test(characterId) && uuid.test(itemId) && noncePattern.test(token)
+    && typeof run === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(run));
+  const request = 'use_' + token;
+  const row = db.prepare('SELECT payload,result FROM inventory_requests WHERE actor=? AND request=?')
+    .get(characterId,request);
+  if (!row) return;
+  assert.deepEqual(JSON.parse(row.payload),['consume',stock.section,1,run]);
+  const result = JSON.parse(row.result);
+  assert.deepEqual(result,{section:stock.section,units:1,allocations:[{id:itemId,units:1}]});
+  assert.equal(db.prepare('SELECT units FROM inventory_consumption WHERE item_id=?').get(itemId)?.units,1);
+  return {request,...result};
 }
 
 // Trusted control only. Neither native callback nor client inventory data can
@@ -181,7 +210,8 @@ export async function runConsumeLive(options, {
   const signal = parent ? AbortSignal.any([parent,control.signal]) : control.signal;
   signal.throwIfAborted();
   mkdirSync(output);
-  const result = {ok:false,checks:[]};
+  const online = options.online === true;
+  const result = {ok:false,mode:online ? 'online' : 'offline',checks:[]};
   let server, relay, db, outage, failure;
   const clients = ids.map((id) => ({id,welcomes:0,retries:0}));
   const [alpha,bravo] = clients;
@@ -288,22 +318,43 @@ export async function runConsumeLive(options, {
     result.projection = {itemId,...loaf};
     mark('one existing ledger lot is acknowledged and appears on Alpha alone');
 
+    if (online) {
+      const offer = await waitFor(() => parseBreadOffer(readOptional(join(alpha.runtime.dir,'scene.txt'))),
+        'server bread-use offer after Alpha acknowledges the projection');
+      result.offer = offer;
+      assert.equal(db.prepare('SELECT count(*) AS n FROM inventory_consumption').get().n,0);
+      result.use = await command(alpha.runtime.dir,{...loaf,offer},signal);
+      assert.equal(result.use.token,offer.token);
+      assert.equal(result.use.hookBlocked,true);
+      assert.equal(result.use.callbacks,1);
+      assert.equal(result.use.after,0);
+      result.spend = await waitFor(() => readOnlineConsumeReceipt(db,left.characterId,itemId,offer.token,projection.run),
+        'matching durable bread-use receipt');
+      assert.equal(alpha.welcomes,alphaWelcome);
+      assert.equal(alpha.pid,alphaPid);
+      assert.ok(admitted.has(alpha.id));
+      bravoSurvived(bravoWelcome,bravoPid);
+      mark('stock pre-use was blocked until the server receipt and one deferred native use');
+    }
+
     outage = relay.disconnectFor(26_000);
     outage.catch((error) => control.abort(error));
     await waitFor(() => !admitted.has(alpha.id) && bravo.actor?.peers === 0 && alpha.retries > 0,'Alpha-only outage');
     bravoSurvived(bravoWelcome,bravoPid);
-    const spend = {
-      characterId:left.characterId,itemId,request:randomUUID(),run:projection.run,
-      offline:() => !admitted.has(alpha.id) && admitted.has(bravo.id) && server.stats().online === 1,
-    };
-    result.spend = authorizeConsume(db,world.inventory,spend);
-    assert.equal(result.spend.replayed,false);
-    result.replay = authorizeConsume(db,world.inventory,spend);
-    assert.equal(result.replay.replayed,true);
-    result.use = await command(alpha.runtime.dir,loaf,signal);
-    assert.equal(result.use.after,0);
-    assert.equal(admitted.has(alpha.id),false,'Alpha reconnected before native use settled');
-    mark('trusted SQLite debit precedes one actual stock use during the outage');
+    if (!online) {
+      const spend = {
+        characterId:left.characterId,itemId,request:randomUUID(),run:projection.run,
+        offline:() => !admitted.has(alpha.id) && admitted.has(bravo.id) && server.stats().online === 1,
+      };
+      result.spend = authorizeConsume(db,world.inventory,spend);
+      assert.equal(result.spend.replayed,false);
+      result.replay = authorizeConsume(db,world.inventory,spend);
+      assert.equal(result.replay.replayed,true);
+      result.use = await command(alpha.runtime.dir,loaf,signal);
+      assert.equal(result.use.after,0);
+      assert.equal(admitted.has(alpha.id),false,'Alpha reconnected before native use settled');
+      mark('trusted SQLite debit precedes one actual stock use during the outage');
+    }
 
     await outage;
     await waitFor(() => alpha.welcomes > alphaWelcome && admitted.has(alpha.id) && bravo.actor?.peers === 1,
@@ -327,6 +378,11 @@ export async function runConsumeLive(options, {
     assert.deepEqual((await Promise.all(clients.map(sample))).map((x) => x.count),[0,0]);
     const consumed = db.prepare('SELECT item_id,units FROM inventory_consumption').all().map((row) => ({...row}));
     assert.deepEqual(consumed,[{item_id:itemId,units:1}]);
+    if (online) {
+      assert.deepEqual(readOnlineConsumeReceipt(db,left.characterId,itemId,result.use.token,projection.run),result.spend);
+      const requests = db.prepare("SELECT actor,request FROM inventory_requests WHERE request GLOB 'use_*'").all();
+      assert.deepEqual(requests.map((row) => ({...row})),[{actor:left.characterId,request:result.spend.request}]);
+    }
     assert.equal(db.prepare('SELECT count(*) AS n FROM inventory_items').get().n,1);
     assert.equal(db.prepare('SELECT count(*) AS n FROM loot_receipts').get().n,1);
     assert.equal(db.prepare('SELECT count(*) AS n FROM projected_items').get().n,1);
@@ -357,7 +413,8 @@ export async function runConsumeLive(options, {
 
 if (import.meta.main) {
   const { values } = parseArgs({ options: {
-    alpha:{type:'string'},bravo:{type:'string'},root:{type:'string'},live:{type:'boolean'},background:{type:'string'},
+    alpha:{type:'string'},bravo:{type:'string'},root:{type:'string'},live:{type:'boolean'},
+    online:{type:'boolean'},background:{type:'string'},
   } });
   const control = new AbortController();
   const abort = () => control.abort(Error('Consumable playtest interrupted'));

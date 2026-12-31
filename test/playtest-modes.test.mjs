@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 for (const [options,reason] of [
+  [['--loadout'],/Use --loadout/],
+  [['--loadout','--native','--gear','--worker','test'],/Use --loadout/],
   [['--stash-pair'],/Use --stash-pair/],
   [['--mixed-trips','5'],/Use --mixed-trips/],
   [['--mixed-restart'],/Use --mixed 8/],

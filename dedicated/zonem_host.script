@@ -179,6 +179,7 @@ local function worker_engine_id(id)
     return worker_number(id, 65534) and id >= 0 and id % 1 == 0
 end
 
+local squad_epoch
 local function worker_init_sequence()
     if worker_seq then return end
     local previous = read_file('population-out.txt', 8 * 1024 * 1024)
@@ -188,6 +189,15 @@ local function worker_init_sequence()
     local seed = read_file('worker-epoch.txt',64)
     if seed and (#seed~=30 or not seed:match('^%d+\n$')) then error('Malformed worker epoch') end
     local prefix = seed and seed:sub(1,29) or string.format('%.0f',os.time())
+    local requested=read_file('squad-epoch.txt',64)
+    if requested then
+        if not seed or requested~=seed then error('Stale squad publication epoch') end
+        squad_epoch=prefix
+        if previous and previous:sub(-4)=='END\n' then
+            local last=tonumber(previous:match('^(%d+) squad%-v1 '..prefix..'\n'))
+            if worker_number(last,9007199254740990) then seq=last end
+        end
+    end
     worker_epoch = prefix .. string.format('%016.0f', seq)
     worker_seq = seq
 end
@@ -415,6 +425,7 @@ local function worker_sample(sim, engine_id)
         hp = math.max(0, math.min(1, hp)), kind = record.kind, section = record.section,
         model = record.model, target = target, held = held, impact = record.impact, attack = record.attack,
         story = story_ok and story or nil,
+        squad = squad_epoch and zonem_squad_publication.evidence(sim,engine_id,record.section) or nil,
     }
 end
 
@@ -530,7 +541,7 @@ local function worker_step(now)
     table.sort(rows, function(a, b) return a.key < b.key end)
     local next_seq = worker_seq + 1
     local actor_id = db.actor:id()
-    local lines = { string.format('%.0f', next_seq) }
+    local lines = { string.format('%.0f', next_seq) .. (squad_epoch and ' squad-v1 '..squad_epoch or '') }
     for _, row in ipairs(rows) do
         local target = row.target == actor_id and 'actor' or identities[row.target] or '-'
         local line = string.format('n %s %.4f %.4f %.4f %.8f %.5f %s %s %s %s',
@@ -542,7 +553,7 @@ local function worker_step(now)
         elseif row.impact then
             line = line .. ' ' .. row.impact
         end
-        lines[#lines + 1] = line .. (row.story or '')
+        lines[#lines + 1] = line .. (row.story or '') .. (row.squad or '')
     end
     if not worker_publish(lines) then return false end
     worker_seq = next_seq

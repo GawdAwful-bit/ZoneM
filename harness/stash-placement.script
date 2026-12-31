@@ -1,0 +1,23 @@
+-- Install only inside the disposable, independently trusted owning runtime.
+-- The stock dialog publishes its intent through zonem_stash.
+function attach(opts)
+    if type(opts) ~= "table" or opts.disposable ~= true or opts.enabled ~= true
+        or type(opts.session) ~= "function" or type(opts.authorize) ~= "function"
+        or type(opts.delivery) ~= "function" then return end
+    local native = zonem_stash_custody.attach({
+        enabled = true, session = opts.session, authorize = opts.authorize,
+    })
+
+    -- Only the ordinary trusted materializer calls this, inline with the
+    -- exact CSE it received. The dialog, receipt replay and inventory scan
+    -- have no path into this function.
+    local function bind_delivery(delivery, created)
+        if not delivery or not created then return end
+        local scope = opts.session()
+        local lot = scope and opts.delivery(delivery,scope)
+        if not lot or lot.section ~= "itm_backpack" or lot.count ~= 1 or lot.ammo ~= 0 then return end
+        return native.bind_projection(lot,created)
+    end
+
+    return {bind_delivery=bind_delivery,retire=native.retire,observe=native.observe}
+end

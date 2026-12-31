@@ -1,0 +1,220 @@
+import assert from 'node:assert/strict';
+import {setTimeout as delay} from 'node:timers/promises';
+import {connectSimulation} from '../src/simulation.mjs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { Lua } from 'wasmoon-lua5.1';
+import { attachSquadPopulation, runSquadPublicationFixture } from '../harness/squad-publication.mjs';
+import { openMigration } from '../src/migration.mjs';
+import { openSquadAuthority } from '../src/squad-authority.mjs';
+import { createSquadPublication } from '../src/squad-publication.mjs';
+
+const key = (char) => char.repeat(32);
+const epoch = (digit) => digit.padStart(29, '0');
+const owner = { level: 'l01_escape', world: key('1'), epoch: epoch('1') };
+const squad = { id: key('a'), commander: key('b'), members: ['b', 'c', 'd'].map(key) };
+const proof = (member, roster = squad) => `${roster.id}:${member}:${roster.commander}:${roster.members.join(',')}`;
+const row = (id, evidence, target = '-', extra = '') =>
+  `n ${id} 0 0 2 0 1 s stock actors/model ${target}${extra}${evidence === undefined ? '' : ` squad=${evidence}`}`;
+const frame = (seq, rows, boot = owner.epoch) => [`${seq} squad-v1 ${boot}`, ...rows, 'END', ''].join('\n');
+
+function fixture(t, storyRegistry) {
+  const dir = mkdtempSync(join(tmpdir(), 'zonem-test-squad-publication-'));
+  const authority = openSquadAuthority(join(dir, 'squads.sqlite'));
+  t.after(() => {
+    authority.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  authority.register(squad, owner);
+  return { dir, authority, gate: createSquadPublication({ authority, storyRegistry }) };
+}
+
+test('managed simulation reads inline roster evidence only in its own worker epoch',async t=>{
+  const {dir,gate}=fixture(t);
+  writeFileSync(join(dir,'worker-epoch.txt'),owner.epoch+'\n');
+  const stale=gate.forWorker({...owner,epoch:epoch('2')});
+  assert.throws(()=>connectSimulation(dir,owner.level,{squadBinding:stale}),/epoch/);
+  const rows=[row('tracked',proof(squad.members[0])),row('ordinary','-')];
+  const mailbox=join(dir,'population-out.txt');
+  writeFileSync(mailbox,frame(1,rows));
+  const binding=gate.forWorker(owner);
+  const scene=connectSimulation(dir,owner.level,{squadBinding:binding});
+  try {
+    const view=()=>scene.view({x:0,y:0,z:2,level:owner.level},performance.now());
+    for(let i=0;i<100&&!scene.ready();i++)await delay(20);
+    assert.deepEqual(view().map(r=>r.id),['ordinary','tracked']);
+    assert.ok(view().every(r=>!('storyKey' in r)));
+    writeFileSync(mailbox,frame(2,rows,epoch('2')));
+    for(let i=0;i<50&&view().length;i++)await delay(20);
+    assert.deepEqual(view(),[]);
+  } finally {scene.close();}
+});
+
+test('same-map clone and a pending lease fence squad rows while ordinary rows keep publishing', () => {
+  const { before, during } = runSquadPublicationFixture();
+  assert.equal(before.source.length, 4);
+  assert.deepEqual(before.clone, ['local']);
+  assert.deepEqual(during.source, ['local']);
+  assert.deepEqual(during.clone, ['local']);
+});
+
+test('a committed handoff makes the destination authoritative only after a fresh population frame', (t) => {
+  const { authority, gate } = fixture(t);
+  const target = { level: 'l02_garbage', world: key('2'), epoch: epoch('2') };
+  const source = attachSquadPopulation(gate, owner), destination = attachSquadPopulation(gate, target);
+  t.after(source.close);
+  t.after(destination.close);
+  const managed = row('npc', proof(squad.commander));
+  assert.equal(source.ingest(frame(1, [managed]), 1), true);
+  assert.ok(source.get('npc', 1));
+  const checkpoint = 'e'.repeat(64);
+  const lease = authority.begin(squad.id, { source: owner, expectedRevision: 1, destination: target, checkpoint });
+  assert.ok(lease);
+  assert.equal(source.get('npc', 2), undefined);
+  assert.equal(destination.ingest(frame(1, [managed], target.epoch), 2), true);
+  assert.equal(destination.get('npc', 2), undefined);
+  assert.equal(authority.reconcile(squad.id, lease, {
+    source: { worker: owner, lease, checkpoint, squad, state: 'retired' },
+    destination: { worker: target, lease, checkpoint, squad, state: 'staged' },
+  }), true);
+  assert.equal(destination.get('npc', 3), undefined);
+  assert.equal(destination.ingest(frame(2, [managed], target.epoch), 3), true);
+  assert.ok(destination.get('npc', 3));
+  assert.equal(source.ingest(frame(2, [managed]), 3), true);
+  assert.equal(source.get('npc', 3), undefined);
+});
+
+test('rejects incomplete, duplicate, conflicting and downgraded bindings without losing ordinary population', (t) => {
+  const { gate } = fixture(t);
+  const population = attachSquadPopulation(gate, owner);
+  t.after(population.close);
+  const leader = row('leader', proof(squad.commander));
+  const other = row('ordinary', '-', 'leader');
+  const initial = frame(1, [leader, other, row('unclassified', undefined)]);
+  assert.equal(population.ingest(initial, 1), true);
+  const old = population.get('leader', 1);
+  assert.ok(old);
+  assert.equal(population.get('unclassified', 1), undefined);
+  assert.equal(population.ingest(initial.slice(0, -4), 2), false);
+  assert.equal(population.get('leader', 2), old);
+  let sequence = 1;
+  for (const rows of [
+    [row('dupe', proof(squad.commander))],
+    [row('conflict', `?:${squad.id}:${squad.members[1]}`)],
+    [row('conflict', proof(squad.members[1], { ...squad, commander: squad.members[1] }))],
+    [row('conflict', proof(squad.members[1], { ...squad, members: [squad.commander, squad.members[1]] }))],
+  ]) {
+    const seq = ++sequence;
+    assert.equal(population.ingest(frame(seq, [leader, other, ...rows]), seq), true);
+    assert.equal(population.get('leader', seq), undefined);
+    assert.equal(population.get('ordinary', seq).target, '-');
+  }
+  const restoredSeq = sequence + 1;
+  assert.equal(population.ingest(frame(restoredSeq, [leader, other]), restoredSeq), true);
+  assert.notEqual(population.get('leader', restoredSeq).migrationRevision, old.migrationRevision);
+  const malformed = restoredSeq + 1;
+  assert.equal(population.ingest(frame(malformed, [leader, other]).replace('squad-v1', 'squad-v2'), malformed), false);
+  assert.equal(population.get('leader', malformed), undefined);
+  assert.ok(population.get('ordinary', malformed));
+  const downgrade = malformed + 1;
+  assert.equal(population.ingest(frame(downgrade, [row('leader', '-'), other]), downgrade), true);
+  assert.equal(population.get('leader', downgrade), undefined);
+  const recovered = downgrade + 1;
+  assert.equal(population.ingest(frame(recovered, [leader, other]), recovered), true);
+  assert.ok(population.get('leader', recovered));
+});
+
+test('replacement attachment fences an old epoch and only current squad rows carry action stamps', (t) => {
+  const { gate } = fixture(t);
+  const first = attachSquadPopulation(gate, owner);
+  const original = row('npc', proof(squad.commander));
+  const ordinary = row('local', '-');
+  first.ingest(frame(1, [original, ordinary]), 1);
+  const initial = first.get('npc', 1);
+  first.ingest(frame(2, [original, ordinary]), 2);
+  assert.equal(first.get('npc', 2).migrationRevision, initial.migrationRevision);
+  assert.equal(first.get('npc', 2).storyKey, `squad:${squad.id}:${squad.commander}`);
+  assert.equal(Object.hasOwn(first.view({ level: owner.level, x: 0, y: 0, z: 0 }, 2)[0], 'storyKey'), false);
+  assert.equal(first.ingest(frame(1, [original, ordinary], epoch('2')), 3), false);
+  assert.equal(first.get('local', 3), undefined);
+  assert.equal(first.get('npc', 3), undefined);
+  const second = attachSquadPopulation(gate, { ...owner, epoch: epoch('2') });
+  t.after(second.close);
+  assert.equal(first.get('npc', 2), undefined);
+  assert.equal(first.ingest(frame(3, [original]), 3), false);
+  first.close();
+  assert.equal(second.ingest(frame(1, [original], epoch('2')), 3), true);
+  assert.ok(second.get('npc', 3));
+});
+
+test('an untracked story NPC keeps its story gate and cannot target a fenced squad row', (t) => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const story = openMigration(db, [{ home: owner.level, section: 'story_npc', nativeStoryId: 83 }]);
+  const { authority, gate } = fixture(t, story);
+  const population = attachSquadPopulation(gate, owner);
+  t.after(population.close);
+  const actor = 'n story 0 0 2 0 1 s story_npc actors/model npc story=83:- squad=-';
+  assert.equal(population.ingest(frame(1, [actor, row('npc', proof(squad.commander))]), 1), true);
+  assert.equal(population.get('story', 1).storyKey, 'story:n:83');
+  assert.ok(authority.begin(squad.id, { source: owner, expectedRevision: 1,
+    destination: { level: 'l02_garbage', world: key('3') }, checkpoint: 'e'.repeat(64) }));
+  assert.equal(population.view({ level: owner.level, x: 0, y: 0, z: 0 }, 2)[0].target, '-');
+  assert.equal(population.ingest(frame(2, [actor, row('npc', proof(squad.commander))]), 2), true);
+  assert.equal(population.get('story', 2).target, '-');
+});
+
+test('Lua emits trusted tags only from the matching ALife group and explicit untracked evidence', async () => {
+  const lua = await Lua.create();
+  try {
+    lua.ctx.probe = readFileSync(new URL('../dedicated/zonem_squad_publication.script', import.meta.url), 'utf8');
+    lua.ctx.groupTag = squad.id;
+    lua.ctx.memberA = squad.members[0];
+    lua.ctx.memberB = squad.members[1];
+    lua.ctx.memberC = squad.members[2];
+    await lua.doString(String.raw`
+      local objects, saved, roster = {}, {}, {}
+      clsid = { online_offline_group_s = 1 }
+      USE_MARSHAL = true
+      for index, memberTag in ipairs({memberA, memberB, memberC}) do
+        local id = index + 20
+        local member = { id = id, group_id = 17, name = function() return 'npc' .. id end,
+          section_name = function() return 'stock' end }
+        objects[id] = member
+        saved[id] = { group = groupTag, tag = memberTag, name = member:name(), section = 'stock' }
+        roster[index] = { id = id, object = member }
+      end
+      objects[17] = { id = 17, name = function() return 'group' end, section_name = function() return 'squad' end,
+        clsid = function() return 1 end, npc_count = function() return 3 end, commander_id = function() return 21 end,
+        squad_members = function() local i = 0; return function() i = i + 1; return roster[i] end end }
+      saved[17] = { tag = groupTag, name = 'group', section = 'squad' }
+      objects[40] = { id = 40, group_id = 65535, name = function() return 'regular' end,
+        section_name = function() return 'stock' end }
+      function se_load_var(id, name, key)
+        assert(objects[id]:name() == name)
+        assert(key == 'zonem_squad_world_probe' or key == 'zonem_squad_roster_live_member')
+        return saved[id]
+      end
+      local sim = { object = function(_, id) return objects[id] end }
+      assert(loadstring(probe))()
+      tracked = evidence(sim, 21, 'stock')
+      ordinary = evidence(sim, 40, 'stock')
+      wrong_section = evidence(sim, 21, 'other')
+      saved[22] = nil
+      incomplete = evidence(sim, 21, 'stock')
+      objects[21].group_id = 65535
+      departed = evidence(sim, 21, 'stock')
+      USE_MARSHAL = false
+      no_marshal = evidence(sim, 40, 'stock')
+    `);
+    assert.equal(lua.ctx.tracked, ` squad=${proof(squad.commander)}`);
+    assert.equal(lua.ctx.ordinary, ' squad=-');
+    assert.equal(lua.ctx.wrong_section, ' squad=?');
+    assert.equal(lua.ctx.incomplete, ` squad=?:${squad.id}:${squad.commander}`);
+    assert.equal(lua.ctx.departed, ` squad=?:${squad.id}:${squad.commander}`);
+    assert.equal(lua.ctx.no_marshal, ' squad=?');
+  } finally { lua.global.close(); }
+});
