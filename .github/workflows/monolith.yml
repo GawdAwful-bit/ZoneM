@@ -49,3 +49,18 @@ jobs:
           if ($LASTEXITCODE) { throw "Monolith MSBuild exited $LASTEXITCODE" }
       - name: Inspect the DX11 executable
         run: node harness/engine-probe.mjs --binary engine/_build/_game/bin_dbg/AnomalyDX11.exe
+      - name: Stage only the noncommercial worker and upstream license for local validation
+        if: matrix.mode == 'worker'
+        shell: pwsh
+        run: |
+          New-Item -Type Directory -Path worker-test
+          Copy-Item -LiteralPath engine/_build/_game/bin_dbg/AnomalyDX11.exe -Destination worker-test
+          Copy-Item -LiteralPath engine/License.txt -Destination worker-test
+          Get-FileHash worker-test/AnomalyDX11.exe | Format-List
+      - uses: actions/upload-artifact@v4
+        if: matrix.mode == 'worker'
+        with:
+          name: monolith-worker-validation
+          path: worker-test/
+          if-no-files-found: error
+          retention-days: 1

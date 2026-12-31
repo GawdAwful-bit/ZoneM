@@ -90,7 +90,8 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [ ] Unify the underlying ALife worlds before relying on cross-map NPC identity, squad migration, story state or durable corpses. Extend portal coverage and geometry checks to the remaining maps.
 - [x] Trace the pinned engine startup and [check native build prerequisites and graphics imports](docs/engine.md).
 - [x] Compile a [pinned Monolith DX11 baseline and measure live graphics dependencies](docs/native-engine.md).
-- [ ] Compile and exercise the [hidden worker experiment](docs/worker-mode.md). It still initializes DX11 for loading. Verify population, saves, travel and combat before relying on it.
+- [x] Compile and inspect the [pinned control and patched DX11 executables](https://github.com/GawdAwful-bit/ZoneM/actions/runs/52895141426) on Windows.
+- [ ] Exercise the [hidden worker experiment](docs/worker-mode.md). It still initializes DX11 for loading. Verify population, saves, travel and combat before relying on it.
 - [ ] Move the host simulation into a renderer-free runtime and support additional levels. The current host still runs a separate DX11 process.
 - [ ] Assign stable IDs and authoritative lifetimes to objects, NPCs, mutants, anomalies and interactables. Synchronize level transitions and verify extended clock drift, emissions and sleeping.
 - [ ] Partition active and offline simulation. Verify a world advances with zero clients, then reconcile late joins, cross-level migration and AI ownership without duplication.
