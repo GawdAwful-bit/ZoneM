@@ -1,0 +1,80 @@
+-- Disposable worker probe. Observe stock signals and inventory only.
+local target, section, name, last, overflow
+local hits, deaths, terminal = {}, {}, {}
+
+local function path(file)
+    return getFS():update_path('$app_data_root$', 'zonem/lethal-' .. file .. '.txt')
+end
+
+local function matches(npc)
+    return npc and target and npc:id() == target and npc:section() == section and npc:name() == name
+end
+
+local function add(events, who)
+    if #events >= 24 then overflow = true; return end
+    events[#events + 1] = who and who:id() or 65535
+end
+
+local function on_hit(npc, amount, _, who)
+    if matches(npc) and type(amount) == 'number' and amount > 0 then
+        local events = (npc.health <= 0 or not npc:alive()) and terminal or hits
+        add(events, who)
+        local file = io.open(path('impacts'), 'ab')
+        if file then
+            file:write(string.format('%d %d %.8f %.8f\n', time_global(), events[#events], amount, npc.health))
+            file:close()
+        end
+    end
+end
+
+local function on_death(npc, who)
+    if matches(npc) then add(deaths, who) end
+end
+
+local function update()
+    if not (db and db.actor and level.name() == 'l01_escape') then return end
+    local now = time_global()
+    if last and now >= last and now - last < 90 then return end
+    last = now
+    if not target then
+        local file = io.open(path('watch'), 'rb')
+        if not file then return end
+        local request = file:read(160)
+        file:close()
+        local id, expected
+        if request then id, expected = request:match('^(%d+) ([%w_]+)\n$') end
+        id = tonumber(id)
+        if not id or id >= 65535 or id == db.actor:id() then return end
+        local npc = level.object_by_id(id)
+        if not npc or npc:section() ~= expected or not npc:alive() then return end
+        target, section, name = id, expected, npc:name()
+    end
+    local npc = level.object_by_id(target)
+    if not matches(npc) then return end
+    local alive, stock = npc:alive(), {}
+    if not alive then
+        npc:iterate_inventory(function(_, item)
+            if not item then return false end
+            local owner = item:parent()
+            if not owner or owner:id() ~= target then return false end
+            if #stock >= 256 then overflow = true; return false end
+            stock[#stock + 1] = 'i ' .. item:id() .. ' ' .. item:section()
+            return false
+        end, npc)
+    end
+    local rows = {string.format('%d %d %s %d %.8f %d %d', now, target, section,
+        alive and 1 or 0, npc.health, npc:death_time(), overflow and 1 or 0)}
+    for _, id in ipairs(hits) do rows[#rows + 1] = 'h ' .. id end
+    for _, id in ipairs(terminal) do rows[#rows + 1] = 't ' .. id end
+    for _, id in ipairs(deaths) do rows[#rows + 1] = 'd ' .. id end
+    for _, row in ipairs(stock) do rows[#rows + 1] = row end
+    rows[#rows + 1] = 'END\n'
+    local file = io.open(path('sample'), 'wb')
+    if file then file:write(table.concat(rows, '\n')); file:close() end
+end
+
+function on_game_start()
+    RegisterScriptCallback('actor_on_update', update)
+    RegisterScriptCallback('npc_on_hit_callback', on_hit)
+    RegisterScriptCallback('npc_on_death_callback', on_death)
+end

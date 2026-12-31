@@ -113,7 +113,8 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Measure native wound reactions and return to locomotion on [boar and flesh variants](docs/simulation.md#additional-hit-checks).
 - [x] Verify a late game process rejoins the same corpse from the server without replaying its death or receiving a second grant. [Paired harness](harness/playtest.mjs)
 - [x] Verify a Tushkano lethal reaction in two real games. Require both living skeletons to finish a matching hit motion before crediting nonlethal recovery. [Reaction checks](docs/simulation.md#additional-hit-checks)
-- [ ] Verify additional creature families and simultaneous lethal hits. Match attack and corpse poses to host motion, including terrain.
+- [x] Verify [simultaneous lethal shots and contested loot](docs/lethal-live.md) on a stock Cordon stalker. Two TLS controllers, two magazine debits, one native death, one native removal and one durable owner passed.
+- [ ] Verify additional creature families and simultaneous lethal hits with real player games. Match attack and corpse poses to host motion, including terrain.
 - [x] Verify that a stock bandit can hit one player on the host and only that client takes native damage. [Experimental targeting](docs/targeting.md).
 - [x] Verify actual ranged return fire from a wounded bandit. Only the exposed game received a ballistic hit and lost health. [Targeting and limits](docs/targeting.md).
 - [x] Route a live dog pack’s melee damage to the attacked player only. [Two-client evidence](docs/targeting.md).
