@@ -53,7 +53,7 @@ export function trace(pose, ray, rows, geometry) {
   return victim;
 }
 
-export function connectSimulation(dir,level = populationLevel,{npcCombat=false,registry,squadBinding,receiptJournal,workerEpoch,targetLimit=8}={}) {
+export function connectSimulation(dir,level = populationLevel,{npcCombat=false,registry,squadBinding,clockEpoch,receiptJournal,workerEpoch,targetLimit=8}={}) {
   if (!Number.isInteger(targetLimit) || targetLimit<1 || targetLimit>32)
     throw new RangeError('Expected a native target limit from 1 to 32');
   if ((receiptJournal === undefined) !== (workerEpoch === undefined))
@@ -63,6 +63,16 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
     if (registry || !/^[0-9]{29}$/.test(squadBinding.epoch) || (receiptWorker && workerEpoch!==squadBinding.epoch))
       throw Error('Invalid squad binding or duplicate registry');
     registry=squadBinding.registry;
+  }
+  if (clockEpoch!==undefined && !/^[0-9]{29}$/.test(clockEpoch))throw Error('Invalid clock worker epoch');
+  let clockSequence=0, clockError=false, closed=false;
+  if(clockEpoch) {
+    try {
+      const record=readFileSync(join(dir,'clock-target.txt'),'utf8').match(/^(\d{29}) (\d+) \d+ [a-z0-9_]+\n$/);
+      if(record?.[1]===clockEpoch && Number.isSafeInteger(Number(record[2])))clockSequence=Number(record[2]);
+    } catch(error) {
+      if(error.code!=='ENOENT')throw error;
+    }
   }
   const commandFile = join(dir, 'commands.txt');
   function checkReceiptEpoch() {
@@ -440,7 +450,22 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
   timer.unref();
   return {
     ...(registry && { workerHandle }),
+    syncClock({minute,weather}) {
+      if (closed || !clockEpoch || !Number.isInteger(minute) || minute<0 || minute>=1440 ||
+          !['w_clear1','w_clear2','w_partly1','w_cloudy1'].includes(weather)) return;
+      const path=join(dir,'clock-target.txt');
+      try {
+        if(readFileSync(join(dir,'worker-epoch.txt'),'utf8')!==clockEpoch+'\n')return;
+        writeFileSync(path+'.tmp',[clockEpoch,++clockSequence,minute,weather].join(' ')+'\n');
+        renameSync(path+'.tmp',path);
+        clockError=false;
+      } catch(error) {
+        if(!clockError)console.error('Worker clock target unavailable',error.code);
+        clockError=true;
+      }
+    },
     close() {
+      closed=true;
       clearInterval(timer);
       registry?.detach(workerHandle);
     },

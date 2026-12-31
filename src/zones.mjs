@@ -90,6 +90,9 @@ export function createZones({ start, maxResident=Infinity, enabled=['l01_escape'
     view(pose, now) {
       return at(pose?.level)?.view(pose, now) ?? [];
     },
+    syncClock(clock) {
+      for (const level of zones.keys()) at(level)?.syncClock?.(clock);
+    },
     defend(pose,...args) { return at(pose.level)?.defend?.(pose,...args); },
     captureShot(pose,...args) {
       return at(pose?.level)?.captureShot?.(pose,...args) ?? null;

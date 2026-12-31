@@ -96,6 +96,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [ ] Verify movement and combat timing over the internet, including visible frame pacing.
 
 - [x] Pin Monolith MT 2026.12.26 and independently load the Cordon graph and static collision files on the server. Keep game data outside source and release archives.
+- [x] [Publish the same clock to active map workers](docs/worker-clock.md) and exercise bounded corrections through three simulated days. Off by default pending live ALife evidence.
 - [x] Persist a world epoch and send time-of-day and weather targets. Read both values back from the two real games. Local scripted effects can temporarily interrupt synchronization.
 - [x] Run one host-owned Anomaly process before any player joins. Suppress player-side population and respawn rolls. Verify that two real clients render named and dynamic host NPCs while reporting zero local NPCs and mutants. [Playtest harness](harness/playtest.mjs)
 - [x] Verify a moving host character in two real clients. Compare the same identity against both rendered transforms. Exercise player fire, native death and one-item corpse transfers for ordinary stalkers, dogs and cats. [Local results](docs/simulation.md#verified-locally-on-windows)

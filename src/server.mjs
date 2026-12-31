@@ -647,7 +647,9 @@ export async function startServer({
         audit('save-error');
         console.error('World checkpoint failed', e.code);
       }
-      const clock = encode(world.clock());
+      const targetClock=world.clock();
+      (zones?.simulation ?? simulation)?.syncClock?.(targetClock);
+      const clock = encode(targetClock);
       if (clock !== currentClock) {
         currentClock = clock;
         for (const { socket } of players.values())

@@ -97,7 +97,7 @@ export function loadConfig(directory) {
     persistCharacters: 'true',
     operatorReports: 'false',
     localAdmin:'false',
-    persistSimulation:'true',snapshotSeconds:'120',npcCombat:'false',npcTargetLimit:'8',nativeCheckpoints:'false',
+    persistSimulation:'true',snapshotSeconds:'120',npcCombat:'false',npcTargetLimit:'8',workerClock:'off',nativeCheckpoints:'false',
     enabledModules: '',
     accounts: 'accounts.json',
     bannedFile: 'bans.txt',
@@ -158,6 +158,7 @@ export function loadConfig(directory) {
     new Set(enabled).size !== enabled.length
   )
     throw Error('enabledModules must contain distinct supported module names');
+  if (!['off','observe','align'].includes(config.workerClock)) throw Error('workerClock must be off, observe or align');
   if (!!config.tlsCert !== !!config.tlsKey) throw Error('Set both tlsCert and tlsKey, or leave both empty');
   if (!config.tlsCert && !['127.0.0.1', '::1'].includes(config.host))
     throw Error('A non-loopback host requires tlsCert and tlsKey');
@@ -409,11 +410,11 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
       async start(level) {
         const path = workers[level];
         if (!path) throw Error('No worker installed for ' + level);
-        const worker = await startWorker(path, { level,persist:config.persistSimulation,peerVision:config.npcCombat,
+        const worker = await startWorker(path, { level,persist:config.persistSimulation,peerVision:config.npcCombat,workerClock:config.workerClock,
           ...(config.portalDir && {spawnPath:resolve(config.portalDir,'spawns/all.spawn')}) });
         let instance;
         try {
-          instance=connectSimulation(worker.dir,level,{npcCombat:config.npcCombat,targetLimit:config.npcTargetLimit,registry:storyWorld.registry});
+          instance=connectSimulation(worker.dir,level,{clockEpoch:worker.clockEpoch,npcCombat:config.npcCombat,targetLimit:config.npcTargetLimit,registry:storyWorld.registry});
         } catch(error) {
           await worker.stop();
           throw error;
