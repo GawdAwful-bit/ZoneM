@@ -79,7 +79,7 @@ async function run({source,checkpoint,root,geometry,active=false}) {
     const start = performance.now();
     report.plan = plan;
     const probes = report.probes = plan.map(({entry},i) => ({
-      pose:{...entry,level,id:i?'bravo':'alpha'}, hits:[], shots:[], minHealth:1
+      pose:{...entry,level,id:i?'bravo':'alpha'}, hits:[], shots:[], minHealth:1, attackEvents:0
     }));
     const seen = new Set();
     while (performance.now() - start < 35000) {
@@ -98,6 +98,8 @@ async function run({source,checkpoint,root,geometry,active=false}) {
         }
         if (!row) continue;
         probe.minHealth = Math.min(probe.minHealth,row.hp);
+        probe.attackEvents = Math.max(probe.attackEvents,(row.attack??0)-(plan[i].actor.attack??0));
+        probe.lastPosition = {x:row.x,y:row.y,z:row.z};
         if (ms < 1500 || ms-(shots.at(-1)??-4000)<4000 || row.hp <= 0.86 || hits.length || shots.length>=6) continue;
         const dx=row.x-pose.x, dz=row.z-pose.z, dy=row.y-pose.y-0.25, d=Math.hypot(dx,dy,dz);
         if (d<1) continue;

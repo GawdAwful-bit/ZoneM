@@ -218,8 +218,8 @@ const bodies = () =>
     .split('\n')
     .filter((l) => l.startsWith('n '))
     .map((l) => {
-      const [, id, x, y, z, yaw, hp, kind, section, , enemy] = l.split(' ');
-      return { id, x: +x, y: +y, z: +z, yaw: +yaw, hp: +hp, kind, section, engaged:!!enemy && enemy!=='-', held:/:wpn_[a-z0-9_]+(?: |$)/i.test(l) };
+      const [, id, x, y, z, yaw, hp, kind, section, , enemy, events] = l.split(' ');
+      return { id, x: +x, y: +y, z: +z, yaw: +yaw, hp: +hp, kind, section, attack:Number(events?.split(':')[1])||0, engaged:!!enemy && enemy!=='-', held:/:wpn_[a-z0-9_]+(?: |$)/i.test(l) };
     });
 
 const separation = (p, q) => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z);
@@ -970,7 +970,7 @@ try {
         const { planEncounters, verifyStrikes, canStageGunmen }=await import('./encounters.mjs');
         if (values.ballistic) await check('two armed groups at least 200 metres apart',()=>canStageGunmen(bodies()),30000);
         const plan=planEncounters(bodies(),graph,values.patrols?'patrols':values.mutant?'mutants':values.ballistic?'gunmen':'mixed');
-        result.dual={plan,before:startHP};
+        result.dual={plan,before:startHP,encounters:plan.map(({actor})=>({minHealth:actor.hp,attackEvents:0}))};
         const joins=clients.map(c=>c.welcomes);
         await stop();
         const db=new DatabaseSync(join(root,'data/world.sqlite'));
@@ -999,6 +999,15 @@ try {
         await check('each native attacker injured only the correctly routed player',()=>{
           const frames=clients.map(c=>({hits:[...c.hits.values()],ack:c.native.strikeAck,hp:c.native.inventory.hp}));
           result.dual.frames=frames;
+          for(const [i,{actor}] of plan.entries()){
+            const pose=clients[i].actor;
+            const observed=simulation.view({...pose,level:'l01_escape'},performance.now()).find(n=>n.id===actor.id);
+            if(!observed)continue;
+            const evidence=result.dual.encounters[i];
+            evidence.minHealth=Math.min(evidence.minHealth,observed.hp);
+            evidence.attackEvents=Math.max(evidence.attackEvents,(observed.attack??0)-actor.attack);
+            evidence.lastPosition={x:observed.x,y:observed.y,z:observed.z};
+          }
           return verifyStrikes(plan,frames,startHP);
         },35000);
       } else {

@@ -22,3 +22,7 @@ For real player health and acknowledgment, use the [paired playtest](playtest.md
 A hidden worker with the original update path observed a bandit group and a military patrol about 403 metres apart. Over 35 seconds the two simulated players received seven and 39 native strikes respectively, with both encounters producing hits in overlapping time intervals. These probes stay alive, so the counts do not represent a normal player's survival time.
 
 On a two-client run using the same checkpoint, both games spent real rounds and both host NPCs lost health. Only the bandit encounter produced confirmed player damage. The soldier started this encounter on a different floor from the earlier trial. The paired test failed its return-fire requirement. Starting from the same save does not keep patrol timing, positions or AI decisions identical.
+
+The repeat with revised shot obstruction recorded 11 attack events on the selected bandit and none on the selected soldier, although both took damage. The first client dropped to 5% health. The other stayed at full health. Both targets initially registered near their assigned players. These observations indicate where to investigate target acquisition. They do not establish why the soldier failed to fire.
+
+The reports separate attempted player shots, minimum observed NPC health, the change in the selected NPC's attack counter, and confirmed hit receipts. The counter can include attacks on other targets and can group nearby events. Only native hit receipts count toward success.
