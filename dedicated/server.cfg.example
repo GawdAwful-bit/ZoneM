@@ -36,3 +36,5 @@ passwordFile=
 
 # Private Anomaly installation created by worker.mjs setup. Empty disables host AI.
 simulationGame=
+# Optional second private worker directory for Cordon to Garbage travel.
+garbageGame=

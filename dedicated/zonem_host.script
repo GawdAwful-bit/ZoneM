@@ -15,10 +15,16 @@ end
 local worker_records, worker_keys, worker_ALife_online = {}, {}, {}
 local worker_seq, worker_epoch, worker_generation = nil, nil, 0
 local worker_last_write, worker_last_scan
-local worker_active, worker_callbacks = false, false
+local worker_level, worker_callbacks = nil, false
 
-local function worker_cordon()
-    return db and db.actor and level and level.name and level.name() == 'l01_escape'
+local function worker_in_zone()
+    if not worker_level then
+        local assigned = read_file('worker-level.txt', 32)
+        if assigned == 'l01_escape\n' then worker_level = 'l01_escape'
+        elseif assigned == 'l02_garbage\n' then worker_level = 'l02_garbage'
+        else return false end
+    end
+    return db and db.actor and level and level.name and level.name() == worker_level
 end
 
 local function worker_number(value, bound)
@@ -73,13 +79,13 @@ local function worker_resolve_id(npc)
 end
 
 local function worker_id(npc)
-    if not npc or not worker_cordon() then return end
+    if not npc or not worker_in_zone() then return end
     local ok, id = pcall(worker_resolve_id, npc)
     if ok then return id end
 end
 
 local function worker_lookup(id)
-    if type(id) ~= 'string' or not worker_cordon() then return end
+    if type(id) ~= 'string' or not worker_in_zone() then return end
     local engine_id = worker_keys[id]
     if not engine_id then return end
     local npc = level.object_by_id(engine_id)
@@ -94,7 +100,7 @@ local function worker_on_unregister(se)
 end
 
 local function worker_ignore_actor(_, enemy, flags)
-    if worker_active and enemy and flags and db.actor and enemy:id() == db.actor:id() then
+    if worker_in_zone() and enemy and flags and enemy:id() == db.actor:id() then
         flags.override = true
         flags.result = false
     end
@@ -184,12 +190,16 @@ local function worker_publish(lines)
 end
 
 local function worker_step(now)
-    worker_active = worker_cordon() and true or false
-    if not worker_active or not worker_number(now, 9007199254740991) then return false end
+    if not worker_in_zone() or not worker_number(now, 9007199254740991) then return false end
     if worker_last_write and now >= worker_last_write and now - worker_last_write < 200 then return false end
     worker_last_write = now
     worker_init_sequence()
     if not worker_callbacks and RegisterScriptCallback then
+        -- A remote player can visit the opposite end of a map while
+        -- the private actor stays at its starting point.
+        local sim=alife()
+        local radius=ini_sys:r_float_ex('alife','auto_switch_distance_start') or 2000
+        if sim:switch_distance()<radius then sim:switch_distance(radius) end
         RegisterScriptCallback('server_entity_on_unregister', worker_on_unregister)
         -- This affects only stock script enemy evaluations targeting the
         -- private actor. All other targets and native ALife scheduling remain.
@@ -573,7 +583,7 @@ local function run()
     if last_step and now>=last_step and now-last_step<80 then return end
     last_step=now
     if read_file('quit.txt',32) then get_console():execute('quit');return end
-    if not worker_cordon() then return end
+    if not worker_in_zone() then return end
     commands()
     worker_step(now)
 end

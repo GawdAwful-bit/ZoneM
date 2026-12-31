@@ -321,6 +321,7 @@ export async function play(
   if (existsSync(join(dir, 'test.flag'))) throw Error('Game is in test mode.');
   for (const name of [
     'actor.txt',
+    'travel.txt',
     'world.txt',
     'world.txt.tmp',
     'link.txt',
@@ -347,14 +348,17 @@ export async function play(
     bridge = startBridge(dir, config, {
       onEvent(msg) {
         if (msg.type === 'welcome') {
-          console.log('Connected as ' + (config.identity?.name ?? msg.id) + ' in Cordon.');
+          console.log('Connected as ' + (config.identity?.name ?? msg.id) + (msg.spawn?.level === 'l02_garbage' ? ' in Garbage.' : ' in Cordon.'));
           try {
             personal.record(file);
           } catch {
             console.log('Unable to save server history.');
           }
         }
-        if (msg.type === 'outside') console.log('This test is limited to Cordon. Return there to reconnect.');
+        if (msg.type === 'outside') console.log('Return to a supported map to reconnect.');
+        if (msg.type === 'zone') console.log(msg.accepted
+          ? 'Entered ' + (msg.spawn.level === 'l02_garbage' ? 'Garbage.' : 'Cordon.')
+          : 'Crossing unavailable. Returning to the last saved position.');
         if (msg.type === 'retry')
           console.log('Connection lost. Reconnecting in ' + Math.ceil(msg.delay / 1000) + ' s…');
         onEvent?.(msg);

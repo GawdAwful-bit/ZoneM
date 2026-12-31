@@ -215,3 +215,19 @@ test('persistent, transactional request replay after restart', { timeout: 5000 }
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('network core separates simultaneous Cordon and Garbage sessions at the same coordinates', { timeout: 5000 }, async (t) => {
+  // Only the general network core admits arbitrary levels. The game build still enforces Cordon.
+  const server = await serve(t);
+  const a = await open(t, server, 'a');
+  const b = await open(t, server, 'b', { level: 'l02_garbage' });
+  const c = await open(t, server, 'c', { level: 'l02_garbage' });
+  for (const peer of [a,b,c]) await peer.next('welcome');
+  assert.equal(server.stats().online, 3);
+  const frame = await c.next('state');
+  assert.deepEqual(frame.players.map(p=>p.id).sort(), ['b','c']);
+  assert.ok(frame.players.every(p=>p.level==='l02_garbage'));
+  let cordon;
+  do { cordon = await a.next('state'); } while (cordon.tick < frame.tick);
+  assert.deepEqual(cordon.players.map(p=>p.id), ['a']);
+});

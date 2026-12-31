@@ -98,3 +98,24 @@ test('a shot or a corpse request is dispatched only once and only while standing
   scene.update(a,message([action(3,'down','actor'),action(4,'shot','wpn_pm',6),action(5,'loot','corpse')],32,0.05),30);
   assert.deepEqual(intents,[['a','shot'],['a','loot']]);
 });
+
+test('overlapping coordinates on different maps never share drops, shots or revival', () => {
+  const scene = createScene();
+  const other = { ...a, id: 'b', level: 'l02_garbage' };
+  scene.update(a, message(), 0);
+  const placed = scene.update(a, message([
+    { ...action(1, 'drop', 'box', 16), position: a },
+    action(2, 'shot', 'wpn_pm', 7),
+  ], 16), 10);
+  const claim = action(1, 'take', placed.drops[0].id);
+  const remote = scene.update(other, message([claim]), 20);
+  assert.deepEqual(remote.peers, []);
+  assert.deepEqual(remote.drops, []);
+  assert.deepEqual(remote.grants, []);
+  scene.update(a, message([action(3, 'down', 'actor')], 16, 0.05), 30);
+  scene.update(other, message([action(2, 'revive', 'a')]), 40);
+  assert.equal(scene.down('a'), true);
+  const local = scene.update(b, message([action(3, 'revive', 'a'), { ...claim, seq: 4 }]), 50);
+  assert.equal(scene.down('a'), false);
+  assert.equal(local.grants[0].count, 16);
+});

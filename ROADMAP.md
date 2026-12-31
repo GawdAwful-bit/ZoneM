@@ -64,6 +64,8 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Verify the [packaged server](harness/worker.mjs) starts, advances and stops a stock Anomaly simulation with zero players.
 - [ ] Make individual players visible to the host AI. Verify independent targeting, return fire, mutant attacks and damage received by the correct player. Preserve Anomaly's loot menu, tool requirements and item metadata.
 - [ ] Check all creature families, late joins, stale data, simultaneous looting, missing visuals, distant squads and recovery after a host restart. [Simulation limits](docs/simulation.md#current-limits)
+- [x] Keep player sessions connected across Cordon and Garbage. Reuse a shared process on arrival, isolate players on different maps, reunite them and return to the original Cordon session. [Two-map harness](docs/simulation.md#cordon-and-garbage)
+- [ ] Unify the underlying ALife worlds before relying on cross-map NPC identity, squad migration, story state or durable corpses. Extend portal coverage and geometry checks to the remaining maps.
 - [ ] Move the host simulation into a renderer-free runtime and support additional levels. The current host still runs a separate DX11 process.
 - [ ] Assign stable IDs and authoritative lifetimes to objects, NPCs, mutants, anomalies and interactables. Synchronize level transitions and verify extended clock drift, emissions and sleeping.
 - [ ] Partition active and offline simulation. Verify a world advances with zero clients, then reconcile late joins, cross-level migration and AI ownership without duplication.

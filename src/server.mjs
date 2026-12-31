@@ -1,3 +1,4 @@
+import { destination, enteringChanger } from './travel.mjs';
 import { createScene } from './scene.mjs';
 import net from 'node:net';
 import tls from 'node:tls';
@@ -35,6 +36,7 @@ export async function startServer({
   onAudit = () => {},
   geometry,
   simulation,
+  zones,
 } = {}) {
   if (typeof name !== 'string' || !name.trim() || name.length > 80 || /[\x00-\x1f]/.test(name))
     throw Error('Invalid server name');
@@ -70,7 +72,7 @@ export async function startServer({
   const interval = 1000 / tickRate;
   const store = openStore(dbPath, enabled, playtest, moduleRegistry, moduleSettings);
   const world = store.world;
-  const scene = playtest ? createScene(geometry, simulation) : undefined;
+  const scene = playtest ? createScene(geometry, zones?.simulation ?? simulation) : undefined;
   const players = new Map(),
     connections = new Set();
   const resumes = new Map();
@@ -89,7 +91,9 @@ export async function startServer({
     api: store.manifest.apiVersion,
     modules: enabled.map((name) => ({ name, schema: store.manifest.modules[name].schemaVersion })),
   };
-  const content = playtest ? { build: PLAYTEST, map: 'Cordon', manifest } : {};
+  const content = playtest
+    ? { build: PLAYTEST, map: 'Cordon', manifest, ...(zones && { levels: ['l01_escape', 'l02_garbage'] }) }
+    : {};
   const metrics = {
     moduleErrors: 0,
     tick: 0,
@@ -104,14 +108,18 @@ export async function startServer({
   };
 
   function notify(type, player) {
-    store.notify(type, {
-      worldId: world?.worldId,
-      playerId: player?.pose.id,
-      characterId: player?.characterId,
-    }, (name) => {
-      metrics.moduleErrors++;
-      audit('module-error', name);
-    });
+    store.notify(
+      type,
+      {
+        worldId: world?.worldId,
+        playerId: player?.pose.id,
+        characterId: player?.characterId,
+      },
+      (name) => {
+        metrics.moduleErrors++;
+        audit('module-error', name);
+      },
+    );
   }
 
   function depart(player) {
@@ -194,7 +202,8 @@ export async function startServer({
           return reject('INVALID_SPAWN', true);
         if (!validYaw(m)) return reject('INVALID_YAW', true);
         const { id, level, x, y, z } = m;
-        if (playtest && level !== 'l01_escape') return reject('CORDON_ONLY', true);
+        if (playtest && level !== 'l01_escape' && !(zones && level === 'l02_garbage'))
+          return reject('CORDON_ONLY', true);
         let spawn, slot, character, downUntil;
         if (playtest) {
           const recent = resumes.get(id);
@@ -213,6 +222,7 @@ export async function startServer({
             }
           }
           spawn = resumed ? recent.pose : (character?.spawn ?? cordonSpawn(slot));
+          if (spawn.level !== 'l01_escape' && !zones) return reject('ZONE_UNAVAILABLE', true);
         }
         player = {
           pose: spawn
@@ -254,8 +264,51 @@ export async function startServer({
           worldId: world?.worldId,
           restored: !!character?.spawn,
         });
+        if (zones && spawn?.level === 'l02_garbage') {
+          zones.ensure(spawn.level).catch(() => {
+            if (!ended && !socket.destroyed) reject('ZONE_UNAVAILABLE', true);
+          });
+        }
         if (world) {
           send(world.clock());
+        }
+      } else if (player.transfer) {
+        if (m.type === 'ping') send({ type: 'pong', tick: metrics.tick });
+      } else if (playtest && m.type === 'travel') {
+        const target = zones && !scene.down(player.pose.id) && destination(player.pose, m.level);
+        if (!target) {
+          send({ type: 'zone', accepted: false, spawn: player.pose });
+          player.previous = undefined;
+        } else {
+          player.transfer = true;
+          scene.transfer(player.pose.id);
+          const active = () =>
+            !closing && !ended && !socket.destroyed && players.get(player.pose.id) === player;
+          zones
+            .ensure(target.level)
+            .then(() => {
+              if (!active()) return;
+              const pose = { ...player.pose, ...target };
+              const next = { ...player, pose };
+              // Keep the original checkpoint if loading or persistence fails.
+              world?.checkpoint([next]);
+              Object.assign(player, {
+                pose,
+                saved: next.saved,
+                transfer: false,
+                previous: undefined,
+                movedAt: performance.now(),
+                credit: 2,
+                ack: 0,
+              });
+              send({ type: 'zone', accepted: true, spawn: pose });
+            })
+            .catch(() => {
+              if (!active()) return;
+              player.transfer = false;
+              player.previous = undefined;
+              send({ type: 'zone', accepted: false, spawn: player.pose });
+            });
         }
       } else if (m.type === 'move') {
         if (scene?.down(player.pose.id) && validPosition(m)) {
@@ -264,8 +317,9 @@ export async function startServer({
             return send({ type: 'correction', pose: p });
           Object.assign(m, { x: p.x, y: p.y, z: p.z, flags: (p.flags ?? 0) | 1 });
         }
-        const code = move(player, m, now, geometry);
+        const code = move(player, m, now, player.pose.level === 'l01_escape' ? geometry : undefined);
         if (playtest && (code === 'TOO_FAST' || code === 'OBSTRUCTED')) {
+          if (zones && enteringChanger(player.pose, m)) return;
           metrics.rejected++;
           send({ type: 'correction', pose: player.pose });
           return;
@@ -378,8 +432,13 @@ export async function startServer({
           if (!socket.destroyed && !socket.writableEnded && !socket.writableNeedDrain) socket.write(clock);
       }
     }
-    const visible = indexWorld(players.values(), visibilityRadius, maxVisible);
+    const visible = indexWorld(
+      zones ? [...players.values()].filter((p) => !p.transfer) : players.values(),
+      visibilityRadius,
+      maxVisible,
+    );
     for (const session of players.values()) {
+      if (session.transfer) continue;
       const { socket, pose } = session;
       if (socket.destroyed || socket.writableEnded || socket.writableNeedDrain) {
         metrics.skipped++;

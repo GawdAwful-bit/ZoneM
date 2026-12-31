@@ -6,7 +6,16 @@ local registered, hud_active = false, false
 local origin,last_minute,sky_error
 local native_clear
 local test_crouch=false
-local verbs = {idle=true, probe=true, screenshot=true, quit=true, step=true, walk=true, restore=true, alpha=true, bravo=true, turn=true, dropammo=true,takeammo=true,testweapon=true,lootbody=true,aimnpc=true,downplayer=true,revive=true,crouch=true,stand=true,lookdown=true}
+local verbs = {idle=true, probe=true, screenshot=true, quit=true, step=true, walk=true, restore=true, alpha=true, bravo=true, turn=true, dropammo=true,takeammo=true,testweapon=true,lootbody=true,aimnpc=true,downplayer=true,revive=true,crouch=true,stand=true,lookdown=true,travel=true,garbage=true,cordon=true}
+-- Stock portal 1 reject paths, on the map side of the change trigger.
+local travel_points = {
+    l01_escape = {x=27.576677, y=16.519125, z=681.452881, lvid=338146, gvid=369},
+    l02_garbage = {x=30.3444023, y=0.488276, z=-326.264557, lvid=188618, gvid=764},
+}
+local function supported_level(name)
+    return travel_points[name] ~= nil
+end
+
 local rendering, last_frame, refreshed, render_error
 local function reset()
     if rendering then pcall(zonem_render.clear) end
@@ -162,7 +171,7 @@ end
 local function zonem_weapon_test_step()
     local probe = zonem_weapon_probe
     local actor = db and db.actor
-    if not actor or actor:id() ~= probe.actor_id or not actor:alive() or level.name() ~= 'l01_escape' then
+    if not actor or actor:id() ~= probe.actor_id or not actor:alive() or not supported_level(level.name()) then
         return zonem_weapon_finish('actor or level changed')
     end
     local now = time_global()
@@ -212,8 +221,8 @@ local function test_weapon()
         return false, 'scripted fire input unavailable'
     end
     local actor = db and db.actor
-    if not actor or not actor:alive() or actor:get_current_holder() or level.name() ~= 'l01_escape' then
-        return false, 'test requires a living, unmounted Cordon actor'
+    if not actor or not actor:alive() or actor:get_current_holder() or not supported_level(level.name()) then
+        return false, 'test requires a living, unmounted actor in Cordon or Garbage'
     end
     local key = bind_to_dik(key_bindings.kWPN_FIRE)
     if type(key) ~= 'number' or key <= 0 then return false, 'fire action is unbound' end
@@ -250,6 +259,17 @@ end
 local function replica_mode()
     return read_file('replica.txt',16)=='client'
 end
+
+local function travel_point(destination, current)
+    local point = travel_points[destination]
+    if not point then return nil end
+    if destination == current then return point end
+    if not db.actor:alive() or db.actor:get_current_holder() or type(ChangeLevel) ~= 'function' then return nil end
+    local graph, sim = game_graph(), alife()
+    if not graph or not sim or not graph:valid_vertex_id(point.gvid) then return nil end
+    if sim:level_name(graph:vertex(point.gvid):level_id()) == destination then return point end
+end
+
 -- Keep stock quest and squad lookups intact. Block their creatures from
 -- entering the player's local simulation after registration completes.
 local pending_local = {}
@@ -843,7 +863,7 @@ local function native_sound(p)
     sound:play_at_pos(db.actor,vector():set(p.x,p.y+1.4,p.z),0,sound_object.s3d)
 end
 local function before_death(_,flags)
-    if not scene_key or not refreshed or time_global()-refreshed>1800 or level.name()~='l01_escape' then return end
+    if not scene_key or not refreshed or time_global()-refreshed>1800 or not supported_level(level.name()) then return end
     if not downed and #scene_actions>=6 then return end
     if not downed then scene_action('down','actor',0) end
     db.actor.health=0.05
@@ -869,7 +889,7 @@ local function revive(key)
 end
 
 local function native_step(lvl,now)
-    if lvl~='l01_escape' or not refreshed or read_file('link.txt',32)~='online' then
+    if not supported_level(lvl) or not refreshed or read_file('link.txt',32)~='online' then
         if scene_key then native_clear() end
         return
     end
@@ -980,7 +1000,7 @@ local function sync_sky(minute,weather)
 end
 
 local function update_sky(lvl)
-    local data = lvl=='l01_escape' and refreshed and read_file('sky-target.txt',96)
+    local data = supported_level(lvl) and refreshed and read_file('sky-target.txt',96)
     if data then
         local minute,weather=data:match('^(%d+) ([a-z0-9_]+)\n$')
         local success,err=pcall(sync_sky,tonumber(minute),weather)
@@ -1004,7 +1024,7 @@ local function show_nearest(pos, now)
     pcall(function()
         local ui = get_hud()
         local status = read_file('link.txt',32)
-        local messages={online='Online  |  No nearby players', connecting='Connecting...', retry='Connection lost  |  Reconnecting...', outside='Return to Cordon to rejoin', offline='Disconnected'}
+        local messages={online='Online  |  No nearby players', connecting='Connecting...', retry='Connection lost  |  Reconnecting...', outside='Return to Cordon or Garbage to rejoin', offline='Disconnected'}
         local message = messages[status]
         if status=='online' and not refreshed then message='Waiting for the local bridge...' end
         if #peers == 0 and not message then
@@ -1045,12 +1065,26 @@ local function update()
 
     local world = parse_world(read_file('world.txt', 65536))
     local command, ack = nil, last_command_id
+    local destination, arrival
     if world and world.id >= last_command_id and (not rendering or (world.frame and world.frame ~= last_frame)) then
         last_frame, refreshed = world.frame, now
         peers = world.peers
         if world.id > last_command_id then
-            local permitted = world.verb == 'idle' or world.verb == 'probe' or
-                (world.target and rendering and lvl=='l01_escape') or read_file('test.flag', 1024) ~= nil
+            local permitted
+            if world.verb == 'travel' then
+                if replica_mode() then destination = read_file('travel.txt', 16) end
+            elseif world.verb == 'garbage' or world.verb == 'cordon' then
+                if read_file('test.flag', 1024) then
+                    destination = world.verb == 'garbage' and 'l02_garbage' or 'l01_escape'
+                end
+            else
+                permitted = world.verb == 'idle' or world.verb == 'probe' or
+                    (world.target and rendering and supported_level(lvl)) or read_file('test.flag', 1024) ~= nil
+            end
+            if destination then
+                local ok, point = pcall(travel_point, destination, lvl)
+                if ok and point then arrival, permitted = point, true end
+            end
             if permitted then
                 ack = world.id
                 if world.verb ~= 'idle' and world.verb ~= 'probe' then command = world.verb end
@@ -1080,7 +1114,17 @@ local function update()
     if write_actor(lvl, pos, ack, #peers) then
         last_command_id = ack
         if command then pcall(function()
-            if command == 'place' and lvl=='l01_escape' then
+            if arrival and (command=='garbage' or command=='cordon') then
+                -- Disposable tests enter the stock silent level changer at the
+                -- same waypoint as the normal confirmation dialog.
+                local route=command=='garbage' and 'esc_space_restrictor_to_garbage_drop'
+                    or 'gar_space_restrictor_to_escape_1_drop'
+                if destination~=lvl then db.actor:set_actor_position(patrol(route):point(0)) end
+            elseif arrival then
+                if destination ~= lvl then
+                    ChangeLevel(vector():set(arrival.x,arrival.y,arrival.z),arrival.lvid,arrival.gvid,vector():set(0,0,0),true)
+                end
+            elseif command == 'place' and supported_level(lvl) then
                 local p=world.target
                 db.actor:set_actor_position(vector():set(p.x,p.y,p.z), false, false)
                 db.actor:set_actor_direction(-p.yaw, 0.34)

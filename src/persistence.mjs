@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { validPosition, validYaw } from './world.mjs';
 
-const level = 'l01_escape';
+const levels = new Set(['l01_escape', 'l02_garbage']);
 
 // A character belongs to one authenticated principal on one server. Game
 // process IDs, session UUIDs and editable display names are never lookup keys.
@@ -37,9 +37,9 @@ export function openWorld(db) {
     const row = find.get(player);
     if (!row) return { id: randomUUID() };
     const { x, y, z, yaw } = row;
-    if (row.level !== level || !validPosition(row) || !validYaw(row))
+    if (!levels.has(row.level) || !validPosition(row) || !validYaw(row))
       throw Error('Invalid saved character position');
-    return { id: row.character_id, spawn: { level, x, y, z, yaw } };
+    return { id: row.character_id, spawn: { level: row.level, x, y, z, yaw } };
   }
   function checkpoint(sessions) {
     const dirty = [];

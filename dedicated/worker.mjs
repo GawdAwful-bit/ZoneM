@@ -11,8 +11,10 @@ import { prepareGame } from '../launcher/controller.mjs';
 const marker = '.zonem-host';
 const lockName = marker + '.lock';
 const hostScript = 'zonem_host.script';
-const mailboxes = ['population-out.txt', 'commands.txt', 'quit.txt', 'inventory.txt', 'results.txt', 'worker-error.txt'];
+const zoneFile = 'worker-level.txt';
+const mailboxes = ['population-out.txt', 'commands.txt', 'quit.txt', 'inventory.txt', 'results.txt', 'worker-error.txt', zoneFile];
 const executable = join('bin', 'AnomalyDX11.exe');
+const startLocations = new Map([['l01_escape', 'rookie_village'], ['l02_garbage', 'train_hangar']]);
 
 const entry = (path) => lstatSync(path, { throwIfNoEntry: false });
 
@@ -116,7 +118,9 @@ async function waitForExit(exited, timeout) {
   }
 }
 
-export async function startWorker(root) {
+export async function startWorker(root, { level = 'l01_escape' } = {}) {
+  const location = startLocations.get(level);
+  if (!location) throw Error('Worker level must be l01_escape or l02_garbage.');
   const game = realpathSync(resolve(root));
   requireFile(join(game, marker));
   gameLayout(game);
@@ -137,11 +141,20 @@ export async function startWorker(root) {
     directory(join(app, 'zonem_saves'));
     directory(join(app, 'screenshots'));
     const gamedata = directory(join(game, 'gamedata'));
-    directory(join(gamedata, 'configs'));
+    const configs = directory(join(gamedata, 'configs'));
     installScript(directory(join(gamedata, 'scripts')));
     for (const name of mailboxes) rmSync(join(dir, name), { force: true });
     rmSync(join(game, 'zonem-fs.ltx'), { force: true });
     boot = prepareGame(game);
+    if (level !== 'l01_escape') {
+      // Stock character creation consumes this section on the actor's first update.
+      const settings = join(configs, 'axr_options.ltx');
+      const original = readFileSync(settings, 'utf8');
+      const updated = original.replace(/^new_game_map[ \t]*=[ \t]*rookie_village(?=\r?$)/m, `new_game_map = ${location}`);
+      if (updated === original) throw Error('Could not configure the stock worker starting location.');
+      writeFileSync(settings, updated);
+    }
+    writeFileSync(join(dir, zoneFile), level + '\n', { flag: 'wx' });
     child = spawn(join(game, executable), boot.args, { cwd: game, windowsHide: true, stdio: 'ignore' });
   } catch (error) {
     cleanup();

@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
-import { createPopulation } from './population.mjs';
+import { createPopulation, populationLevel } from './population.mjs';
 
 const distance = (a, b) => Math.hypot(a.x-b.x, a.y-b.y, a.z-b.z);
 const id = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -32,8 +32,8 @@ export function trace(pose, ray, rows, geometry) {
   return victim;
 }
 
-export function connectSimulation(dir) {
-  const population = createPopulation();
+export function connectSimulation(dir,level = populationLevel) {
+  const population = createPopulation(level);
   const pending = [], rewards = new Map();
   let seq = 0, active, lastRead = -Infinity;
   function read(name) {
@@ -106,7 +106,7 @@ export function connectSimulation(dir) {
       if (target) pending.push({verb:'hit',weapon:action.id,target:target.id,player:pose.id,at:now});
     },
     loot(pose,action,now,geometry) {
-      if (!id.test(action.id) || pending.length >= 64 || pending.some((p)=>p.target===action.id) ||
+      if (pose.level !== level || !id.test(action.id) || pending.length >= 64 || pending.some((p)=>p.target===action.id) ||
           active?.target===action.id) return;
       const corpse = population.get(action.id,now);
       if (!corpse || corpse.hp !== 0 || distance(corpse,pose)>3 || (geometry && !geometry.allows(pose,corpse))) return;

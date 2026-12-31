@@ -6,11 +6,12 @@ const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 
 // Native observations belong to one running game. A restarted Anomaly game
 // generates its own ALife IDs, so these must never be written as character gear.
-export function createScene(geometry, simulation) {
+export function createScene(cordonGeometry, simulation) {
   const drops = new Map();
   const sessions = new Map();
 
   function update(pose, m, now) {
+    const geometry = pose.level === 'l01_escape' ? cordonGeometry : undefined;
     const { inventory, actions } = m;
     if (!inventory || !validId(inventory.weapon) || !finite(inventory.loaded, 4096) ||
         !finite(inventory.reserve, 100000) || !Number.isFinite(inventory.hp) ||
@@ -41,7 +42,7 @@ export function createScene(geometry, simulation) {
         }
       } else if (action.type === 'revive') {
         const ally = action.id === 'self' ? player : sessions.get(action.id);
-        if (!ally?.down || !ally.pose || now - ally.at > 3000) continue;
+        if (!ally?.down || !ally.pose || ally.pose.level !== pose.level || now - ally.at > 3000) continue;
         if (ally === player ? now < player.recoverAt : player.down || distance(pose, ally.pose) > 2.5 ||
             (geometry && !geometry.allows(pose, ally.pose))) continue;
         ally.down = false;
@@ -60,10 +61,10 @@ export function createScene(geometry, simulation) {
         if (Array.from(drops.values()).filter((d) => d.owner === id).length >= 16) continue;
         player.spent -= count;
         const key = randomUUID().replaceAll('-', '');
-        drops.set(key, { id: key, owner: id, source: action.id, x: pos.x, y: pos.y, z: pos.z, count });
+        drops.set(key, { id: key, owner: id, level: pose.level, source: action.id, x: pos.x, y: pos.y, z: pos.z, count });
       } else {
         const drop = drops.get(action.id);
-        if (!drop || distance(pose, drop) > 3 || (geometry && !geometry.allows(pose, drop))) continue;
+        if (!drop || drop.level !== pose.level || distance(pose, drop) > 3 || (geometry && !geometry.allows(pose, drop))) continue;
         drops.delete(drop.id);
         grants.push({ id: drop.id, count: drop.count });
       }
@@ -71,17 +72,17 @@ export function createScene(geometry, simulation) {
     sessions.set(id, player);
     const peers = [];
     for (const [peer, remote] of sessions) {
-      if (id !== peer && now - remote.at <= 3000 && distance(pose, remote.pose) <= 100)
+      if (id !== peer && remote.pose?.level === pose.level && now - remote.at <= 3000 && distance(pose, remote.pose) <= 100)
         peers.push({ id: peer, hp: remote.down ? 0 : remote.hp, shots: remote.shots });
       if (peers.length >= 47) break;
     }
     const nearby = [], own = [];
     for (const drop of drops.values()) {
-      if (drop.owner !== id && distance(pose, drop) > 25) continue;
-      const { owner, source, ...item } = drop;
+      if (drop.level !== pose.level || (drop.owner !== id && distance(pose, drop) > 25)) continue;
+      const { owner, source, level, ...item } = drop;
       (owner === id ? own : nearby).push({ ...item, source: owner === id ? source : '-' });
     }
-    return { type: 'scene', ack: player.ack, rows: simulation?.view(pose, now) ?? [], rewards: simulation?.collect(id) ?? [], peers, drops: own.concat(nearby).slice(0, 16), grants,
+    return { type: 'scene', ack: player.ack, rows: simulation?.view(pose, now) ?? [], rewards: simulation?.collect(id, pose.level) ?? [], peers, drops: own.concat(nearby).slice(0, 16), grants,
       down: !!player.down, revives: player.revives ?? 0,
       recover: player.down ? Math.max(0, Math.ceil((player.recoverAt - now) / 1000)) : 0 };
   }
@@ -97,5 +98,5 @@ export function createScene(geometry, simulation) {
   function resumeDown(id, recoverAt) {
     sessions.set(id, { ack: 0, spent: 0, shots: 0, down: true, recoverAt });
   }
-  return { update, leave, downUntil, resumeDown, down: (id) => downUntil(id) !== undefined };
+  return { update, leave, transfer: (id) => sessions.delete(id), downUntil, resumeDown, down: (id) => downUntil(id) !== undefined };
 }

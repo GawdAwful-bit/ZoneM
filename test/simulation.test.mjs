@@ -32,6 +32,7 @@ test('competing claims serialize through one private worker and only the first p
   }
   await until(()=>sim.ready());
   const action={id:'body'};
+  sim.loot({...p,level:'l02_garbage',id:'bravo'},action,performance.now());
   sim.loot({...p,z:10},action,performance.now());
   sim.loot(p,action,performance.now(),{allows:()=>false});
   sim.loot(p,action,performance.now());

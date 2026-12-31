@@ -4,7 +4,7 @@
 
 An experimental headless multiplayer server and mod framework for S.T.A.L.K.E.R. Anomaly. The server runs without a renderer, game files, or a player hosting a world. An Anomaly Lua addon and local Node process exchange actor positions with it.
 
-**Development** · [Host-owned Anomaly simulation](docs/simulation.md) uses a separate game process on the server PC. Development clients require a matching host. The published playtest below runs the earlier protocol.
+**Development** · [Host-owned Anomaly simulation](docs/simulation.md) supports Cordon and optional [Garbage travel](docs/simulation.md#cordon-and-garbage) with one game process per active map on the server PC. Development clients require a matching host. The published playtest below runs the earlier protocol.
 
 **[Cordon multiplayer playtest for Windows x64](docs/playtest.md)** · [Download the prerelease](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.5.0-playtest.1)
 

@@ -1,5 +1,5 @@
 // Change this identifier whenever the game content or mailbox contract changes.
-export const PLAYTEST = 'cordon-153-mt20261226-4';
+export const PLAYTEST = 'cordon-153-mt20261226-5';
 
 // Two floor positions checked in the live Rookie Village scenario.
 export function cordonSpawn(slot) {

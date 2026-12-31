@@ -31,6 +31,11 @@ export function decoder(level) {
   const known = new Map();
   let ready = false;
   return (frame) => {
+    if ((frame.type === 'zone' || frame.type === 'welcome') && frame.spawn?.level) {
+      level = frame.spawn.level;
+      known.clear();
+      ready = false;
+    }
     if (frame.type === 'state') {
       known.clear();
       for (const p of frame.players) known.set(p.id, p);

@@ -1,12 +1,12 @@
-# Host-owned Cordon simulation
+# Host-owned Anomaly simulation
 
 This is a development build. The signed 0.5 release still uses client observations for named characters and cannot join a server running this protocol.
 
 ## Who owns the world
 
-A separate copy of Monolith on the server PC runs the stock Anomaly population system. It uses its own game directory, options, appdata and save directory. It starts without a player login. Only this process runs the shared AI. The Node server remains headless. The simulation currently requires Windows, DX11 and a desktop session. It still has a native actor, and the game limits which entities are online.
+The server runs one isolated Monolith process per active map. Each uses the stock Anomaly population system. Each process uses its own game directory, options, appdata and saves. Cordon starts before the first login. Only the assigned process publishes AI for a given map. The Node server remains headless. The simulation currently requires Windows, DX11 and a desktop session. It still has a native actor, and the game limits which entities are online.
 
-The host exports complete snapshots of online stalkers and mutants with a sequence number and lifetime IDs. The server rejects partial frames, expires stale snapshots after five seconds and selects the nearest 112 bodies within 120 metres of each accepted player position. Joining players do not contribute NPC positions or health. The host continues to simulate distant groups under the normal ALife rules. The current bridge does not replicate offline groups.
+The host exports complete snapshots of online stalkers and mutants with a sequence number and lifetime IDs. The server rejects partial frames, expires stale snapshots after five seconds and selects the nearest 112 bodies within 120 metres of each accepted player position. Joining players do not contribute NPC positions or health. The server expands the native switch distance to cover remote players at the other end of the level. The current bridge does not replicate offline groups.
 
 Player games suppress the normal initial population and smart terrain respawns. They render local, non-colliding models from the host packets using known stock visuals. Missing or unrecognized models are skipped. The client never creates a local squad from a packet. The harness separately measures visible model transforms and counts actual local AI objects.
 
@@ -20,6 +20,14 @@ Use matching development packages. Install Anomaly and Monolith through the matc
 
 Set `simulationGame=D:\ZoneM-World` in the host's private `server.cfg`. Run the regular setup and start scripts. The server waits up to two minutes for the first complete population snapshot before listening. If Anomaly exits, the server shuts down. Leave the worker window running and stop the server with Ctrl+C. A blank setting disables the simulation and leaves just the player network. Never point the server at a player's active game. Large read-only game archives may be hard-linked on the same drive. Keep game files, accounts and worker data out of source control and releases.
 
+## Cordon and Garbage
+
+Optionally provision a second worker in a separate directory with the same setup command. Set `garbageGame=D:\ZoneM-Garbage` in addition to `simulationGame=D:\ZoneM-World`. Leave the optional path blank for a Cordon-only host. Both installations must have their own writable files. The client needs no extra installation.
+
+Anomaly still loads each map. The launcher keeps the same authenticated connection alive during the load. The server checks the last accepted position against the two known crossings and selects the landing point from stock game data. It starts Garbage on the first crossing or when restoring a character saved there. Subsequent arrivals reuse that process. The server saves the destination and sends a fresh view of nearby players. A failed transfer leaves the character at the source. Both maps stay resident until shutdown.
+
+This is a first step toward one persistent world. Each process still has its own underlying ALife simulation. Only its assigned map is published. Cross-map squad migration, shared quest state, global NPC identity and persistence of worker worlds are unresolved. A full server restart restores player positions but generates fresh populations. Geometry checks currently use Cordon data only.
+
 ## Repeatable test
 
 Use two disposable installations and a separate disposable worker. The combat test deliberately takes the characters to an existing encounter and can kill actors in that temporary world. Do not run it against a personal game.
@@ -30,9 +38,13 @@ npm run playtest -- --alpha C:/Test/A --bravo C:/Test/B --server C:/Test/Server 
 
 Replace `--combat` with `--mutant` to shoot and loot a wild mutant. Native spawns, movement and loot vary between runs. The test can fail if it cannot locate a suitable target or the body has no supported items. To test the packaged server starting and stopping its own simulation with zero players, run `node harness/worker.mjs C:/Test/Server C:/Test/World` separately.
 
-The harness starts its own worker and keeps it alive when restarting the network server. It modifies only its own temporary SQLite character positions to move the players. It does not create targets or move them to a test room. Removing `--combat` runs a non-destructive movement and population check in the disposable game. The `--internet` option uses a local test directory. The reports contain private test credentials.
+Use `--worker C:/Test/World --garbage C:/Test/Garbage` in place of the combat options for the separate map test. This exercises the ordinary server configuration with two real clients. The test starts at the first crossing and checks split play, reunion in Garbage, return to Cordon and exactly one start per zone. Add `--returning` to seed one saved character in Garbage.
+
+For combat runs the harness starts its own worker and keeps it alive when restarting the network server. It modifies only its own temporary SQLite character positions to move the players. It does not create targets or move them to a test room. Removing `--combat` runs a non-destructive movement and population check in the disposable game. The `--internet` option uses a local test directory. The reports contain private test credentials.
 
 ## Verified locally on Windows
+
+The [two-map test](../harness/playtest.mjs) passed 23 checks using the first stock Cordon–Garbage crossing, in both directions. The harness moves the test actor to the same waypoint used after the travel prompt. The native level changer loads the destination. Each client logged in once. The players saw each other again in Garbage and later in Cordon, with two host processes total. Both received the same tushkano ID while together in Garbage. A second run passed 20 checks, including a fresh client launch restoring a character in Garbage while another player was in Cordon. The second crossing has only been checked against stock location data and automated server tests.
 
 One PC ran two independent DX11 player games and a third DX11 process for Anomaly AI. The [two-player harness](../harness/playtest.mjs) passed 88 checks with Cordon collision data, TLS and a local test directory. Both player games had over 21,000 ALife records and zero local stalkers or mutants when audited. The harness checked both the native registry and bound game objects.
 
@@ -42,7 +54,7 @@ One PC ran two independent DX11 player games and a third DX11 process for Anomal
 
 ## Current limits
 
-- Only Cordon is playable. Host restarts start a fresh Anomaly world. The server saves player positions separately.
+- Only Cordon and the optional Garbage map are supported. Other exits are outside the multiplayer session.
 - The host sends poses, health, visual references and targets. Rendered models have limited animation coverage. Dialogue, trade, quests and replica collisions are still missing.
 - The server checks the shot direction from an engine fire callback against approximate body bounds. It optionally checks static Cordon geometry. The host game processes damage. Spread, bullet travel, penetration, equipment and hit zones do not have full fidelity. Player weapon reports are trusted. Anomaly attributes these hits to the simulation actor. Enemies cannot yet independently perceive, target or damage each connected player.
 - Use within 2.5 metres requests the first eligible item from the nearest body. The host draws from native corpse inventory or the stock mutant loot roll. Only selected food, attachment and ammunition classes are transferable. Player inventory is local across launches. A disconnect while transferring an item can lose it. Weapon drops, full inventory menus, harvest requirements and exact item metadata need further work. Use disposable sessions.

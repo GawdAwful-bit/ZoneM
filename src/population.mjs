@@ -1,4 +1,4 @@
-const level = 'l01_escape';
+export const populationLevel = 'l01_escape';
 const radius = 120;
 const radiusSquared = radius ** 2;
 const staleMs = 5000;
@@ -29,7 +29,7 @@ function parseRow(line) {
   return Object.freeze({ id, x, y, z, yaw, hp, kind, section, model, target });
 }
 
-export function createPopulation() {
+export function createPopulation(level = populationLevel) {
   let current;
 
   function ingest(text, now) {

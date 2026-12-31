@@ -61,6 +61,8 @@ Use one `key=value` per line. Blank lines and lines beginning with `#` are ignor
 | `name` | ZoneM server | Display name returned by status, up to 80 characters |
 | `host`, `port` | 127.0.0.1, 25370 | TCP listener |
 | `maxPlayers` | 256 | Admission limit, independent of measured capacity |
+| `simulationGame` | empty | Private Cordon [simulation worker](simulation.md) directory. A blank setting disables AI. |
+| `garbageGame` | empty | Optional second worker directory for [Cordon and Garbage](simulation.md#cordon-and-garbage) on one server. |
 | `geometryDir` | empty | Optional server-local folder with the Cordon graph and static collision data. [Geometry checks](geometry.md) |
 | `tickRate` | 20 | Snapshot updates per second, from 10 to 30 |
 | `visibilityRadius` | 150 | Maximum distance for peer visibility in metres, from 20 to 500 |

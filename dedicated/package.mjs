@@ -45,6 +45,8 @@ for (const file of [
   'identity.mjs',
   'persistence.mjs',
   'population.mjs',
+  'zones.mjs',
+  'travel.mjs',
   'simulation.mjs',
   'scene.mjs',
   'geometry.mjs',

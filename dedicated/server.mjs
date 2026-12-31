@@ -99,6 +99,7 @@ export function loadConfig(directory) {
     database: 'data/world.sqlite',
     geometryDir: '',
     simulationGame: '',
+    garbageGame: '',
     log: 'logs/server.log',
     tlsCert: '',
     tlsKey: '',
@@ -165,6 +166,7 @@ export function loadConfig(directory) {
     bannedFile: config.bannedFile && path(config.bannedFile),
     database: path(config.database),
     simulationGame: config.simulationGame && path(config.simulationGame),
+    garbageGame: config.garbageGame && path(config.garbageGame),
     geometryDir: config.geometryDir && path(config.geometryDir),
     log: path(config.log),
     directory: path(config.directory || defaultDescriptor),
@@ -174,7 +176,7 @@ export function loadConfig(directory) {
   };
 }
 
-export async function run(directory, { extensions = [], moduleSettings, simulation } = {}) {
+export async function run(directory, { extensions = [], moduleSettings, simulation, zones } = {}) {
   const config = loadConfig(directory);
   const moduleRegistry = createServerRegistry(extensions);
   config.enabled.push(...extensions.map(({ name }) => name));
@@ -252,30 +254,62 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
   const geometry = config.geometryDir
     ? await (await import('../src/geometry.mjs')).loadGeometry(config.geometryDir)
     : undefined;
-  let worker;
+  if (config.garbageGame && (!config.simulationGame || config.garbageGame === config.simulationGame))
+    throw Error('Garbage requires a separate worker directory alongside simulationGame');
+  let managed,
+    shuttingDown = false,
+    onFailure;
   if (config.simulationGame && !simulation) {
     const { startWorker } = await import('./worker.mjs');
     const { connectSimulation } = await import('../src/simulation.mjs');
-    worker = await startWorker(config.simulationGame);
-    simulation = connectSimulation(worker.dir);
-    // Don't open or advertise the game port until the simulation is live.
-    let cancelled = false;
-    const cancel = () => { cancelled = true; };
+    const { createZones } = await import('../src/zones.mjs');
+    managed = createZones({
+      async start(level) {
+        const path = level === 'l01_escape' ? config.simulationGame : config.garbageGame;
+        if (!path) throw Error('No worker installed for ' + level);
+        const worker = await startWorker(path, { level });
+        const instance = connectSimulation(worker.dir, level);
+        let closing = false;
+        async function stop() {
+          closing = true;
+          instance.close();
+          await worker.stop();
+        }
+        try {
+          log('Waiting for the Anomaly simulation in ' + level);
+          const deadline = performance.now() + 120000;
+          while (!instance.ready()) {
+            if (shuttingDown) throw Error('Startup cancelled');
+            if (worker.child.exitCode !== null || worker.child.signalCode !== null)
+              throw Error('Anomaly exited during startup');
+            if (performance.now() >= deadline) throw Error('Timed out waiting for the Anomaly population');
+            await delay(100);
+          }
+          worker.child.once('close', () => {
+            if (closing || shuttingDown) return;
+            console.error('The Anomaly simulation exited in ' + level);
+            shuttingDown = true;
+            onFailure?.();
+          });
+          log('Anomaly ready in ' + level);
+          return { simulation: instance, stop };
+        } catch (error) {
+          await stop();
+          throw error;
+        }
+      },
+    });
+    const cancel = () => {
+      shuttingDown = true;
+    };
     process.once('SIGINT', cancel);
     process.once('SIGTERM', cancel);
     try {
-      log('Waiting for the host Anomaly simulation');
-      const deadline = performance.now() + 120000;
-      while (!simulation.ready()) {
-        if (cancelled) throw Error('Startup cancelled');
-        if (worker.child.exitCode !== null || worker.child.signalCode !== null)
-          throw Error('Anomaly exited during startup');
-        if (performance.now() >= deadline) throw Error('Timed out waiting for the Anomaly population');
-        await delay(100);
-      }
+      await managed.ensure('l01_escape');
+      simulation = managed.simulation;
+      if (config.garbageGame) zones = managed;
     } catch (error) {
-      simulation.close();
-      await worker.stop();
+      await managed.stop();
       throw error;
     } finally {
       process.off('SIGINT', cancel);
@@ -284,6 +318,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
   }
   const server = await startServer({
     simulation,
+    zones,
     geometry,
     playtest: true,
     profiles: config.allowProfiles,
@@ -306,7 +341,8 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     accounts,
     transport,
   }).catch(async (error) => {
-    if (worker) { simulation.close(); await worker.stop(); }
+    shuttingDown = true;
+    await managed?.stop();
     throw error;
   });
   log(`${config.name} listening on ${config.host}:${server.port}`);
@@ -412,6 +448,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
   async function stop() {
     if (stopping) return;
     stopping = true;
+    shuttingDown = true;
     clearTimeout(banTimer);
     clearInterval(healthTimer);
     clearInterval(timer);
@@ -421,9 +458,12 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     } catch {
       closeFailed = true;
     }
-    if (worker) {
-      simulation.close();
-      try { await worker.stop(); } catch { closeFailed = true; }
+    if (managed) {
+      try {
+        await managed.stop();
+      } catch {
+        closeFailed = true;
+      }
     }
     if (config.operatorReports) reportHealth('stopped');
     if (master) {
@@ -446,16 +486,11 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
   }
   process.once('SIGINT', stopOnSignal);
   process.once('SIGTERM', stopOnSignal);
-  if (worker) {
-    const onExit = () => {
-      if (stopping) return;
-      console.error('The Anomaly simulation exited. Stopping the game server.');
-      process.exitCode = 1;
-      stopOnSignal();
-    };
-    worker.child.once('close', onExit);
-    if (worker.child.exitCode !== null || worker.child.signalCode !== null) onExit();
-  }
+  onFailure = () => {
+    process.exitCode = 1;
+    stopOnSignal();
+  };
+  if (shuttingDown) onFailure();
   return { server, stop };
 }
 

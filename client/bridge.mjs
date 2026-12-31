@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
@@ -14,28 +14,63 @@ function readScene(data, connection) {
   const actions = [];
   for (const line of lines.slice(0, -1)) {
     const [type, id, x, y, z, yaw, health, last] = line.split(' ');
-    if (type === 'a' && sceneID(y)) actions.push({ seq: +id, type: x, id: y, count: +z,
-      ray: x === 'shot' ? line.split(' ').slice(5).map(Number) : undefined,
-      position: x === 'drop' ? { x: +yaw, y: +health, z: +last } : undefined });
+    if (type === 'a' && sceneID(y))
+      actions.push({
+        seq: +id,
+        type: x,
+        id: y,
+        count: +z,
+        ray: x === 'shot' ? line.split(' ').slice(5).map(Number) : undefined,
+        position: x === 'drop' ? { x: +yaw, y: +health, z: +last } : undefined,
+      });
   }
-  const message = { type: 'scene', seq: +seq, inventory: { hp: +hp, weapon, loaded: +loaded, reserve: +reserve }, actions };
+  const message = {
+    type: 'scene',
+    seq: +seq,
+    inventory: { hp: +hp, weapon, loaded: +loaded, reserve: +reserve },
+    actions,
+  };
   if (JSON.stringify(message).length <= 3900) return message;
 }
 
 function writeScene(frame, connection, pending, loot) {
-  const lines = [[connection, frame?.ack ?? 0, frame?.down ? 1 : 0, frame?.revives ?? 0, frame?.recover ?? 0].join(' ')];
+  const lines = [
+    [connection, frame?.ack ?? 0, frame?.down ? 1 : 0, frame?.revives ?? 0, frame?.recover ?? 0].join(' '),
+  ];
   if (frame) {
     for (const p of frame.rows) {
-      if (!sceneID(p.id) || !validPosition(p) || !Number.isFinite(p.yaw) || !validYaw(p) ||
-          !(Number.isFinite(p.hp) && p.hp >= 0 && p.hp <= 1)) throw Error('Invalid native NPC');
-      if (typeof p.model !== 'string' || !/^[a-zA-Z0-9_.\\/-]{1,160}$/.test(p.model) || p.model.includes('..') ||
-          !['m','s'].includes(p.kind) || typeof p.section !== 'string' || !/^[a-zA-Z0-9_.-]{1,96}$/.test(p.section) ||
-          (p.target && !sceneID(p.target))) throw Error('Invalid NPC identity');
-      lines.push(['n', p.id, p.x, p.y, p.z, p.yaw, p.hp, p.kind, p.section, p.model, p.target || '-'].join(' '));
+      if (
+        !sceneID(p.id) ||
+        !validPosition(p) ||
+        !Number.isFinite(p.yaw) ||
+        !validYaw(p) ||
+        !(Number.isFinite(p.hp) && p.hp >= 0 && p.hp <= 1)
+      )
+        throw Error('Invalid native NPC');
+      if (
+        typeof p.model !== 'string' ||
+        !/^[a-zA-Z0-9_.\\/-]{1,160}$/.test(p.model) ||
+        p.model.includes('..') ||
+        !['m', 's'].includes(p.kind) ||
+        typeof p.section !== 'string' ||
+        !/^[a-zA-Z0-9_.-]{1,96}$/.test(p.section) ||
+        (p.target && !sceneID(p.target))
+      )
+        throw Error('Invalid NPC identity');
+      lines.push(
+        ['n', p.id, p.x, p.y, p.z, p.yaw, p.hp, p.kind, p.section, p.model, p.target || '-'].join(' '),
+      );
     }
     for (const d of frame.drops) {
-      if (!sceneID(d.id) || !sceneID(d.source) || !validPosition(d) || !Number.isInteger(d.count) ||
-          d.count < 1 || d.count > 16) throw Error('Invalid native ammo');
+      if (
+        !sceneID(d.id) ||
+        !sceneID(d.source) ||
+        !validPosition(d) ||
+        !Number.isInteger(d.count) ||
+        d.count < 1 ||
+        d.count > 16
+      )
+        throw Error('Invalid native ammo');
       lines.push(['d', d.id, d.x, d.y, d.z, d.count, d.source].join(' '));
     }
     for (const p of frame.peers) {
@@ -43,8 +78,7 @@ function writeScene(frame, connection, pending, loot) {
       lines.push(['p', p.id, p.hp, p.shots].join(' '));
     }
   }
-  for (const p of loot.values())
-    lines.push(['r',p.seq,p.section,p.count,p.condition,p.ammo].join(' '));
+  for (const p of loot.values()) lines.push(['r', p.seq, p.section, p.count, p.condition, p.ammo].join(' '));
   for (const [id, count] of pending) lines.push(['w', id, count].join(' '));
   return lines.join('\n') + '\nEND\n';
 }
@@ -93,8 +127,30 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     correction,
     stopped = false;
   const controlled = config.build === PLAYTEST;
-  let connection, scene, lastScene, nativeSeq = -1;
-  const grants = new Map(), loot = new Map();
+  let connection,
+    scene,
+    lastScene,
+    nativeSeq = -1;
+  let serverLevel,
+    levels = ['l01_escape'],
+    pendingTravel,
+    loading,
+    lastPing = 0;
+  const transferFile = join(directory, 'travel.txt');
+  function resetScene() {
+    connection = randomUUID();
+    scene = lastScene = state = undefined;
+    nativeSeq = -1;
+    grants.clear();
+    loot.clear();
+  }
+  function place(p) {
+    correction = p;
+    verb = 'place';
+    ++command;
+  }
+  const grants = new Map(),
+    loot = new Map();
   function nativePoll() {
     if (!controlled || !ready || !connection) return;
     const text = writeScene(scene, connection, grants, loot);
@@ -123,13 +179,15 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     if (controlled) {
       const nextLink = stopped
         ? 'offline'
-        : ready
-          ? 'online'
-          : actor?.level !== 'l01_escape'
-            ? 'outside'
-            : failures
-              ? 'retry'
-              : 'connecting';
+        : pendingTravel || loading
+          ? 'connecting'
+          : ready
+            ? 'online'
+            : !levels.includes(actor?.level)
+              ? 'outside'
+              : failures
+                ? 'retry'
+                : 'connecting';
       if (nextLink !== link) {
         writeFileSync(join(directory, 'link.txt'), nextLink);
         link = nextLink;
@@ -162,6 +220,8 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
   }
   function disconnect() {
     session?.close();
+    if (loading) rmSync(transferFile, { force: true });
+    serverLevel = loading = pendingTravel = undefined;
     scene = connection = lastScene = undefined;
     nativeSeq = -1;
     grants.clear();
@@ -174,44 +234,69 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
   }
   function receive(msg) {
     if (msg.type === 'welcome' && controlled && msg.build !== PLAYTEST) throw Error('INCOMPATIBLE');
-    if (msg.type === 'correction' || (controlled && msg.type === 'welcome')) {
-      const p = msg.type === 'welcome' ? msg.spawn : msg.pose;
+    if (controlled && msg.type === 'welcome')
+      levels = msg.levels?.includes('l02_garbage') ? ['l01_escape', 'l02_garbage'] : ['l01_escape'];
+    if (pendingTravel && ['state', 'scene', 'correction'].includes(msg.type)) return;
+    if (msg.type === 'correction' || (controlled && ['welcome', 'zone'].includes(msg.type))) {
+      const p = msg.type === 'correction' ? msg.pose : msg.spawn;
       if (
         !controlled ||
         actor.yaw === undefined ||
         !p ||
-        p.level !== 'l01_escape' ||
+        !levels.includes(p.level) ||
         !validPosition(p) ||
         !Number.isFinite(p.yaw) ||
         !validYaw(p)
       )
         throw Error('Invalid server placement');
-      if (!correction) {
-        correction = p;
-        verb = 'place';
-        ++command;
+      if (msg.type === 'correction') {
+        if (!correction && !loading && p.level === actor.level) place(p);
+      } else {
+        serverLevel = p.level;
+        pendingTravel = undefined;
+        resetScene();
+        if (actor.level === serverLevel) place(p);
+        else {
+          loading = p;
+          correction = undefined;
+          writeFileSync(transferFile, p.level);
+          verb = 'travel';
+          ++command;
+        }
       }
     }
     if (controlled && msg.type === 'scene') {
       for (const { id, count } of msg.grants) {
-        if (!sceneID(id) || !Number.isInteger(count) || count < 1 || count > 16) throw Error('Invalid native grant');
+        if (!sceneID(id) || !Number.isInteger(count) || count < 1 || count > 16)
+          throw Error('Invalid native grant');
         if (grants.size >= 16) grants.delete(grants.keys().next().value);
         grants.set(id, count);
       }
       if (![msg.ack, msg.revives, msg.recover].every((n) => Number.isSafeInteger(n) && n >= 0))
         throw Error('Invalid native status');
       for (const r of msg.rewards ?? []) {
-        if (!Number.isSafeInteger(r.seq) || r.seq <= 0 || typeof r.section !== 'string' ||
-            !/^[a-zA-Z0-9_.-]{1,96}$/.test(r.section) || !Number.isInteger(r.count) || r.count < 1 || r.count > 64 ||
-            !Number.isFinite(r.condition) || r.condition < 0 || r.condition > 1 ||
-            !Number.isInteger(r.ammo) || r.ammo < 0 || r.ammo > 4096) throw Error('Invalid loot response');
+        if (
+          !Number.isSafeInteger(r.seq) ||
+          r.seq <= 0 ||
+          typeof r.section !== 'string' ||
+          !/^[a-zA-Z0-9_.-]{1,96}$/.test(r.section) ||
+          !Number.isInteger(r.count) ||
+          r.count < 1 ||
+          r.count > 64 ||
+          !Number.isFinite(r.condition) ||
+          r.condition < 0 ||
+          r.condition > 1 ||
+          !Number.isInteger(r.ammo) ||
+          r.ammo < 0 ||
+          r.ammo > 4096
+        )
+          throw Error('Invalid loot response');
         if (loot.size >= 16) loot.delete(loot.keys().next().value);
-        loot.set(r.seq,r);
+        loot.set(r.seq, r);
       }
       scene = msg;
     }
     if (msg.type === 'welcome') {
-      connection = randomUUID();
       failures = 0;
       retryAt = 0;
       ready = true;
@@ -230,24 +315,49 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     onEvent(msg);
   }
   function poll() {
-    if (session && performance.now() - lastUpdate > 5000) disconnect();
+    const now = performance.now();
+    const travelEnabled = controlled && levels.length > 1;
+    if (session && now - lastUpdate > (travelEnabled ? 150000 : 5000)) disconnect();
+    if (session && ready && travelEnabled && now - lastPing > 2000) {
+      session.send({ type: 'ping' });
+      lastPing = now;
+    }
     const next = parseActor(readFileSync(join(directory, 'actor.txt'), 'utf8'));
     if (!next || (next.seq === actor?.seq && next.level === actor?.level)) return;
     if (next.level === 'fake_start') {
-      if (session) disconnect();
+      if (session && !travelEnabled) disconnect();
       return;
     }
     lastUpdate = performance.now();
-    if (actor && (next.level !== actor.level || next.seq < actor.seq)) disconnect();
+    if (
+      actor &&
+      (next.level !== actor.level || next.seq < actor.seq) &&
+      !(travelEnabled && ready && levels.includes(next.level))
+    )
+      disconnect();
     actor = next;
     command = Math.max(command, actor.command);
     onEvent({ type: 'actor', ...actor });
     if (!session) {
-      if (controlled && actor.level !== 'l01_escape') {
+      if (controlled && !levels.includes(actor.level)) {
         if (!retryAt) onEvent({ type: 'outside' });
         retryAt = performance.now();
       } else if (performance.now() >= retryAt) {
         session = connect(config, actor, receive, controlled ? reconnect : fail);
+      }
+    } else if (controlled && ready && loading) {
+      if (actor.level === serverLevel) {
+        rmSync(transferFile, { force: true });
+        place(loading);
+        loading = undefined;
+      }
+    } else if (controlled && ready && actor.level !== serverLevel) {
+      if (!pendingTravel) {
+        pendingTravel = actor.level;
+        correction = undefined;
+        verb = 'idle';
+        resetScene();
+        session.send({ type: 'travel', level: actor.level });
       }
     } else if (ready && correction) {
       // The acknowledgement sample precedes the engine placement. Send the next sample.
@@ -260,7 +370,7 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
       session.send({ type: 'move', seq, x, y, z, yaw, flags: actor.flags });
       nativePoll();
     }
-    publish(state?.players ?? []);
+    publish(loading || pendingTravel ? [] : (state?.players ?? []));
   }
   function stop() {
     if (stopped) return;
@@ -278,6 +388,7 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
         'INCOMPATIBLE',
         'FULL',
         'CORDON_ONLY',
+        'ZONE_UNAVAILABLE',
         'PROTOCOL',
         'Invalid server placement',
       ].includes(error.message)
@@ -308,6 +419,8 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     issue(next) {
       if (
         ![
+          'garbage',
+          'cordon',
           'probe',
           'screenshot',
           'quit',
