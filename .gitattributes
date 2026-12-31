@@ -1,1 +1,2 @@
 * text=auto eol=lf
+native/*.patch whitespace=-blank-at-eol,-space-before-tab

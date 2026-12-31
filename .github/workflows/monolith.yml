@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [control, worker]
+        mode: [control, worker, visual]
     runs-on: windows-2025-vs2026
     timeout-minutes: 60
     steps:
@@ -39,6 +39,9 @@ jobs:
       - name: Apply ZoneM worker changes only to the worker build
         if: matrix.mode == 'worker'
         run: node native/worker-mode.mjs engine --apply
+      - name: Apply visual attachment changes to the experimental client only
+        if: matrix.mode == 'visual'
+        run: node native/visual-only.mjs engine --apply
       - name: Compile the pinned DX11 engine
         working-directory: engine
         shell: pwsh
@@ -49,8 +52,8 @@ jobs:
           if ($LASTEXITCODE) { throw "Monolith MSBuild exited $LASTEXITCODE" }
       - name: Inspect the DX11 executable
         run: node harness/engine-probe.mjs --binary engine/_build/_game/bin_dbg/AnomalyDX11.exe
-      - name: Stage only the noncommercial worker and upstream license for local validation
-        if: matrix.mode == 'worker'
+      - name: Stage only the noncommercial test binary and upstream license for local validation
+        if: matrix.mode != 'control'
         shell: pwsh
         run: |
           New-Item -Type Directory -Path worker-test
@@ -58,9 +61,9 @@ jobs:
           Copy-Item -LiteralPath engine/License.txt -Destination worker-test
           Get-FileHash worker-test/AnomalyDX11.exe | Format-List
       - uses: actions/upload-artifact@v4
-        if: matrix.mode == 'worker'
+        if: matrix.mode != 'control'
         with:
-          name: monolith-worker-validation
+          name: monolith-${{ matrix.mode }}-validation
           path: worker-test/
           if-no-files-found: error
           retention-days: 1
