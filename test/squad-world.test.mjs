@@ -17,7 +17,9 @@ test('stock Lua methods select and tag the existing ordinary squad and restore w
     await lua.doString(String.raw`
       local files, callbacks, objects, tags = {}, {}, {}, {}
       local now, writes, calls = 0, 0, 0
-      local loaded, jumps, quits = 'l01_escape', {}, 0
+      local loaded, jumps, quits, saves = 'l01_escape', {}, 0, 0
+      local handoff_stem = 'zonem_l02_garbage_' .. tag
+      local save_valid = false
       local section = 'stalker_sim_squad_novice'
       USE_MARSHAL = true
       clsid = { online_offline_group_s = 123 }
@@ -25,8 +27,8 @@ test('stock Lua methods select and tag the existing ordinary squad and restore w
       level = { name = function() return loaded end }
       function getFS()
         return { update_path = function(_, root, leaf)
-          assert(root == '$app_data_root$')
-          return leaf
+          assert(root == '$app_data_root$' or root == '$game_saves$')
+          return root == '$game_saves$' and 'saves/' .. leaf or leaf
         end }
       end
       function RegisterScriptCallback(name, callback) callbacks[name] = callback end
@@ -46,9 +48,10 @@ test('stock Lua methods select and tag the existing ordinary squad and restore w
       io.open = function(path, mode)
         if mode == 'rb' then
           if not files[path] then return nil end
-          return { read = function() return files[path] end, close = function() end }
+          return { read = function(_, count) return files[path]:sub(1, count) end, close = function() end }
         end
-        assert(mode == 'wb' and (path == 'zonem/squad-world-out.txt' or path:find('-sent.txt', 1, true)))
+        assert(mode == 'wb' and (path == 'zonem/squad-world-out.txt' or path == 'zonem/squad-world-wait.txt' or path:find('-sent.txt', 1, true) or
+          path == 'zonem/squad-world-handoff-ready.txt'))
         return {
           write = function(_, ...) files[path] = table.concat({...}); return true end,
           close = function() return true end,
@@ -77,9 +80,17 @@ test('stock Lua methods select and tag the existing ordinary squad and restore w
       end
       function get_console()
         return { execute = function(_, command)
-          assert(command == 'quit')
-          quits = quits + 1
+          if command == 'quit' then
+            quits = quits + 1
+          else
+            assert(command == 'save ' .. handoff_stem)
+            saves = saves + 1
+          end
         end }
+      end
+      function valid_saved_game(stem)
+        assert(stem == handoff_stem)
+        return save_valid
       end
       function change_level_now(pos, lvid, gvid, angle)
         assert(pos.x == gvid and angle.x == 0 and angle.y == 0 and angle.z == 0)
@@ -198,6 +209,14 @@ test('stock Lua methods select and tag the existing ordinary squad and restore w
       files['zonem/squad-world-leg-2.txt'] = nil
       loaded = 'l01_escape'
       local moves, bound = 0, {}
+      SIMBOARD = {
+        smarts_by_names = {
+          gar_smart = {id=75,m_game_vertex_id=763,position={distance_to_sqr=function()return 42 end}},
+          esc_smart = {id=76,m_game_vertex_id=366,position={distance_to_sqr=function()return 1 end}}
+        },
+        assign_squad_to_smart = function(self,squad,id) assert(squad==existing and id==75);squad.smart_id=id end
+      }
+      files['zonem/squad-world-control.txt'] = 'restore ' .. tag .. ' 12 handoff\n'
       function level.object_by_id(id) return bound[id] end
       function TeleportSquad(squad, pos, lvid, gvid)
         assert(squad == existing and gvid == 763 and lvid == 35 and pos.x == 763)
@@ -212,6 +231,7 @@ test('stock Lua methods select and tag the existing ordinary squad and restore w
       files['zonem/squad-world-move.txt'] = tag .. '\n'
       update()
       assert(update() == prev and moves == 1, 'wait for every member to arrive')
+      assert(files['zonem/squad-world-wait.txt']:find('member-level', 1, true))
       objects[51].m_game_vertex_id = 763
       moved = update()
       loaded = 'l02_garbage'
@@ -224,6 +244,29 @@ test('stock Lua methods select and tag the existing ordinary squad and restore w
       end
       active = update()
       assert(moves == 1, 'do not relocate twice after reconnect')
+      assert(existing.scripted_target == 'gar_smart' and existing.smart_id == 75)
+      files['zonem/squad-world-control.txt'] = 'restore ' .. tag .. ' 12 handoff\n'
+      files['zonem/squad-world-leg-1-sent.txt'] = tag .. '\n'
+      load_probe()
+      files['zonem/squad-world-handoff-save.txt'] = 'wrong\n'
+      update()
+      assert(saves == 0, 'foreign request must not save')
+      files['zonem/squad-world-handoff-save.txt'] = tag .. '\n'
+      update()
+      assert(saves == 1 and not files['zonem/squad-world-handoff-ready.txt'])
+      save_valid = true
+      update()
+      assert(saves == 1 and not files['zonem/squad-world-handoff-ready.txt'], 'wait for the Marshal pair')
+      files['saves/' .. handoff_stem .. '.scoc'] = 'marshal'
+      update()
+      assert(saves == 1 and files['zonem/squad-world-handoff-ready.txt'] == tag .. '\n')
+
+      files['zonem/worker-level.txt'] = 'l02_garbage\n'
+      files['zonem/squad-world-control.txt'] = 'restore ' .. tag .. ' 12 garbage\n'
+      files['zonem/squad-world-move-sent.txt'] = nil
+      load_probe()
+      imported = update()
+      assert(writes == 1 and moves == 1 and saves == 1 and #jumps == 2)
 
     `);
     const before = parseSquadFrame(lua.ctx.before, tag);
@@ -246,6 +289,10 @@ test('stock Lua methods select and tag the existing ordinary squad and restore w
     assert.ok(active.members.every(m => m.online));
     assert.equal(active.actorLevel, 'l02_garbage');
     assert.ok(sameSquad(before, active));
+    const imported = parseSquadFrame(lua.ctx.imported, tag);
+    assert.equal(imported.actorLevel, 'l02_garbage');
+    assert.ok(imported.members.every(member => member.online));
+    assert.ok(sameSquad(before, imported));
     const cordon = parseSquadFrame(lua.ctx.travel_cordon, tag);
     const garbage = parseSquadFrame(lua.ctx.travel_garbage, tag);
     const returned = parseSquadFrame(lua.ctx.travel_return, tag);

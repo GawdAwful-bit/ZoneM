@@ -47,24 +47,37 @@ local function token(value)
 end
 
 local function read_control()
-    if read('worker-level.txt', 32) ~= level_name .. '\n' then return end
+    local assigned = read('worker-level.txt', 32)
     local request = read('squad-world-control.txt', 80)
     if not request then return end
+    if assigned == garbage .. '\n' then
+        local tag, id = request:match('^restore ([a-f0-9]+) ([1-9]%d*) garbage\n$')
+        id = tonumber(id)
+        if tag and #tag == 32 and engine_id(id) then
+            return { mode = 'restored', tag = tag, id = id, destination = true }
+        end
+        return
+    end
+    if assigned ~= level_name .. '\n' then return end
     local tag = request:match('^select ([a-f0-9]+)\n$')
     if tag and #tag == 32 then return { mode = 'selected', tag = tag } end
-    local id, travel, relocate
+    local id, travel, relocate, handoff
     tag, id = request:match('^restore ([a-f0-9]+) ([1-9]%d*)\n$')
     if not tag then
         tag, id = request:match('^restore ([a-f0-9]+) ([1-9]%d*) travel\n$')
         if not tag then
             tag, id = request:match('^restore ([a-f0-9]+) ([1-9]%d*) relocate\n$')
             relocate = true
+            if not tag then
+                tag, id = request:match('^restore ([a-f0-9]+) ([1-9]%d*) handoff\n$')
+                handoff = true
+            end
         end
         travel = true
     end
     id = tonumber(id)
     if tag and #tag == 32 and engine_id(id) then
-        return { mode = 'restored', tag = tag, id = id, travel = travel, relocate = relocate }
+        return { mode = 'restored', tag = tag, id = id, travel = travel, relocate = relocate, handoff = handoff }
     end
 end
 
@@ -161,10 +174,31 @@ local function write_receipt(file)
     return output:close() and wrote
 end
 
+local function export_handoff(actor_level)
+    if not control.handoff or actor_level ~= garbage then return end
+    local expected = control.tag .. '\n'
+    if read('squad-world-handoff-save.txt', 33) ~= expected or
+       read('squad-world-handoff-ready.txt', 33) == expected or
+       read('squad-world-leg-1-sent.txt', 33) ~= expected then return end
+    local stem = 'zonem_' .. garbage .. '_' .. control.tag
+    if read('squad-world-handoff-sent.txt', 33) ~= expected then
+        if db.actor:alive() and write_receipt('squad-world-handoff-sent.txt') then
+            get_console():execute('save ' .. stem)
+        end
+        return
+    end
+    if not valid_saved_game(stem) then return end
+    local companion = io.open(getFS():update_path('$game_saves$', stem .. '.scoc'), 'rb')
+    if not companion then return end
+    local first = companion:read(1)
+    companion:close()
+    if first and #first == 1 then write_receipt('squad-world-handoff-ready.txt') end
+end
+
 local function relocated(sim, actor_level, squad, sample)
     local receipt = 'squad-world-move-sent.txt'
     local expected = control.tag .. '\n'
-    if read(receipt, 33) ~= expected then
+    if not control.destination and read(receipt, 33) ~= expected then
         if actor_level ~= level_name or read('squad-world-move.txt', 33) ~= expected then return true end
         local edge = travel_legs[level_name].vertex
         local graph = game_graph()
@@ -174,21 +208,50 @@ local function relocated(sim, actor_level, squad, sample)
             publish('travel-unavailable', actor_level)
             return false
         end
+        -- TeleportSquad moves the entities but leaves their old Cordon job.
+        -- The handoff fixture asks the stock simulation board for a real
+        -- destination so the squad does not immediately route back home.
+        local destination_name, destination, closest
+        if control.handoff then
+            for name, smart in pairs(SIMBOARD.smarts_by_names) do
+                local gvid = smart.m_game_vertex_id
+                if vertex(gvid, 65535) and graph:valid_vertex_id(gvid)
+                    and sim:level_name(graph:vertex(gvid):level_id()) == garbage then
+                    local distance = smart.position:distance_to_sqr(dest:level_point())
+                    if not closest or distance < closest or (distance == closest and name < destination_name) then
+                        destination_name, destination, closest = name, smart, distance
+                    end
+                end
+            end
+            if not destination then publish('travel-unavailable', actor_level); return false end
+        end
         -- Mark the request before mutation. An interrupted move must never be retried.
         if not write_receipt(receipt) then return false end
         TeleportSquad(squad, dest:level_point(), dest:level_vertex_id(), edge)
+        if destination then
+            squad.scripted_target = destination_name
+            SIMBOARD:assign_squad_to_smart(squad, destination.id)
+        end
         return false
     end
-    if sample.map ~= garbage then return false end
+    local function pending(reason, id)
+        local out = io.open(path('squad-world-wait.txt'), 'wb')
+        if out then
+            out:write(control.tag, ' ', tostring(sequence), ' ', actor_level, ' ', sample.map, ' ', reason, ' ', tostring(id), '\n')
+            out:close()
+        end
+        return false
+    end
+    if sample.map ~= garbage then return pending('squad-level', sample.id) end
     for _, m in ipairs(sample.members) do
         local gvid = sim:object(m.id).m_game_vertex_id
         local graph = game_graph()
         if not vertex(gvid, 65535) or not graph:valid_vertex_id(gvid) or
-            sim:level_name(graph:vertex(gvid):level_id()) ~= garbage then return false end
+            sim:level_name(graph:vertex(gvid):level_id()) ~= garbage then return pending('member-level', m.id) end
         local obj = level.object_by_id(m.id)
         if actor_level == garbage then
-            if not m.online or not obj or obj:id() ~= m.id or not obj:alive() then return false end
-        elseif m.online or obj then return false end
+            if not m.online or not obj or obj:id() ~= m.id or not obj:alive() then return pending('member-not-bound', m.id) end
+        elseif m.online or obj then return pending('member-not-offline', m.id) end
     end
     return true
 end
@@ -230,7 +293,8 @@ local function observe()
     end
     if not control or not db.actor then return end
     local actor_level = level.name()
-    if actor_level ~= level_name and not (control.travel and actor_level == garbage) then return end
+    if control.destination and actor_level ~= garbage then return end
+    if actor_level ~= level_name and not ((control.travel or control.destination) and actor_level == garbage) then return end
     if control.travel and actor_level == garbage and read('squad-world-abort.txt', 33) == control.tag .. '\n' then
         -- The stock worker's save/quit mailbox is deliberately pinned to Cordon.
         -- Leave the last committed Cordon checkpoint intact on an interrupted trip.
@@ -247,10 +311,11 @@ local function observe()
         local sample = squad_sample(sim, squad)
         if not sample then publish('roster-unavailable', actor_level); return end
         if not tag_matches(sample) then publish('tag-missing', actor_level); return end
-        if control.relocate and not relocated(sim, actor_level, squad, sample) then
+        if (control.relocate or control.destination) and not relocated(sim, actor_level, squad, sample) then
             return
         end
         publish(control.mode, actor_level, sample)
+        export_handoff(actor_level)
         travel(sim, actor_level)
         return
     end

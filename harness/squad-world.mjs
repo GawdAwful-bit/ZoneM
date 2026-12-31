@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { provisionWorker, startWorker } from '../dedicated/worker.mjs';
+import { stageSquadHandoff } from '../src/squad-handoff.mjs';
 
 const level = 'l01_escape';
 const garbage = 'l02_garbage';
@@ -137,12 +138,13 @@ async function hashFile(path, expected) {
   requireEvidence(hash.digest('hex') === expected.sha256, 'Native save checksum failed: ' + path);
 }
 
-async function verifySave(worker, { expected, previous, live = false } = {}) {
+async function verifySave(worker, { expected, previous, live = false, assigned = level } = {}) {
   const app = join(worker, 'appdata');
   const saves = join(app, 'zonem_saves');
-  const current = JSON.parse(readFileSync(join(saves, 'zonem-' + level + '.json'), 'utf8'));
-  requireEvidence(current.version === 1 && current.level === level &&
-    /^zonem_l01_escape_[a-f0-9]{32}$/.test(current.stem) && current.stem !== previous?.stem &&
+  const current = JSON.parse(readFileSync(join(saves, 'zonem-' + assigned + '.json'), 'utf8'));
+  const prefix = 'zonem_' + assigned + '_';
+  requireEvidence(current.version === 1 && current.level === assigned &&
+    current.stem.startsWith(prefix) && stamp.test(current.stem.slice(prefix.length)) && current.stem !== previous?.stem &&
     (!expected || expected === current.stem) && current.previous?.stem === previous?.stem,
   'Unexpected native checkpoint chain');
   if (previous)
@@ -169,7 +171,7 @@ function allocate(source, root) {
   return { source, root };
 }
 
-async function roundTrip(host, next, selected, start, travel, relocate) {
+async function roundTrip(host, next, selected, start, travel, relocate, outboundOnly) {
   requireEvidence(start.actorLevel === level, 'The restored actor was not loaded in Cordon before travel.');
   travel.cordon = start;
   if (relocate) {
@@ -183,7 +185,8 @@ async function roundTrip(host, next, selected, start, travel, relocate) {
       'Missing tagged squad relocation receipt.');
     console.log('Verified the entire tagged squad offline in Garbage while the actor remained in Cordon.');
   }
-  for (const [leg, destination] of [[1, garbage], [2, level]]) {
+  const legs = outboundOnly ? [[1, garbage]] : [[1, garbage], [2, level]];
+  for (const [leg, destination] of legs) {
     const request = 'squad-world-leg-' + leg;
     writeFileSync(join(host.dir, request + '.txt'), selected.tag + '\n', { flag: 'wx' });
     const arrival = await next('restored', { actorLevel: destination });
@@ -211,36 +214,69 @@ async function roundTrip(host, next, selected, start, travel, relocate) {
   }
 }
 
-export async function runSquadWorld({ source, root, travel = false, relocate = false, signal = new AbortController().signal }) {
+async function exportAndQuit(host, next, selected, signal) {
+  const expected = selected.tag + '\n';
+  writeFileSync(join(host.dir, 'squad-world-handoff-save.txt'), expected, { flag: 'wx' });
+  const verified = await next('restored', { actorLevel: garbage, accept: frame => {
+    requireEvidence(sameSquad(selected, frame), 'Squad identity changed during the handoff save.');
+    return frame.level === garbage && frame.members.every(member => member.online) &&
+      readWorkerFile(join(host.dir, 'squad-world-handoff-ready.txt'), 33) === expected;
+  } });
+  writeFileSync(join(host.dir, 'squad-world-abort.txt'), expected, { flag: 'wx' });
+  const until = performance.now() + 45000;
+  while (host.child.exitCode === null && host.child.signalCode === null && performance.now() < until)
+    await delay(100, undefined, { signal });
+  requireEvidence(host.child.exitCode === 0 && host.child.signalCode === null,
+    'The source worker did not exit cleanly after native export.');
+  return verified;
+}
+
+export async function runSquadWorld({
+  source, root, travel = false, relocate = false, handoff = false, signal = new AbortController().signal,
+}) {
   signal.throwIfAborted();
+  if (handoff) relocate = true;
   if (relocate) travel = true;
   ({ source, root } = allocate(source, root));
   const worker = join(root, 'worker');
   const tag = randomBytes(16).toString('hex');
   const report = { passed: false, tag, frames: {}, checkpoints: {}, graphLevels: [] };
   if (travel) report.travel = {};
+  if (handoff) report.handoff = {};
   let boot = 0;
-  async function withWorker(control, examine) {
+  function provision(directory) {
+    provisionWorker(source, directory);
+    const scripts = join(directory, 'gamedata', 'scripts');
+    mkdirSync(scripts, { recursive: true });
+    copyFileSync(fileURLToPath(new URL('./squad-world.script', import.meta.url)),
+      join(scripts, 'zonem_squad_world_probe.script'), constants.COPYFILE_EXCL);
+  }
+  async function withWorker(control, examine, directory = worker, assigned = level) {
     signal.throwIfAborted();
-    const mailboxes = join(worker, 'appdata', 'zonem');
+    const mailboxes = join(directory, 'appdata', 'zonem');
+    mkdirSync(mailboxes, { recursive: true });
     rmSync(join(mailboxes, outgoing), { force: true });
     writeFileSync(join(mailboxes, 'squad-world-control.txt'), control + '\n');
-    const host = await startWorker(worker, { level, persist: true });
-    let failure;
+    const host = await startWorker(directory, { level: assigned, persist: true });
+    let failure, retired;
     try {
       const next = squadReader(host, tag, signal, report.graphLevels, ++boot);
-      await examine(host, next);
+      retired = await examine(host, next);
     } catch (error) {
       failure = error;
       throw error;
     } finally {
       try {
         try {
-          if (failure && travel && boot === 2)
+          if (failure && travel && boot === 2 && !entry(join(host.dir, 'squad-world-abort.txt')))
             writeFileSync(join(host.dir, 'squad-world-abort.txt'), tag + '\n', { flag: 'wx' });
         } finally {
-          await host.stop();
-          requireEvidence(!entry(join(worker, lockName)), 'The private worker lock survived shutdown.');
+          try {
+            await host.stop();
+          } catch (error) {
+            if (!retired || !/exited before a save could be requested/.test(error.message)) throw error;
+          }
+          requireEvidence(!entry(join(directory, lockName)), 'The private worker lock survived shutdown.');
         }
       } catch (error) {
         if (!failure) throw error;
@@ -250,12 +286,11 @@ export async function runSquadWorld({ source, root, travel = false, relocate = f
   }
 
   try {
-    provisionWorker(source, worker);
-    const scripts = join(worker, 'gamedata', 'scripts');
-    mkdirSync(scripts, { recursive: true });
-    copyFileSync(fileURLToPath(new URL('./squad-world.script', import.meta.url)),
-      join(scripts, 'zonem_squad_world_probe.script'), constants.COPYFILE_EXCL);
-    mkdirSync(join(worker, 'appdata', 'zonem'), { recursive: true });
+    provision(worker);
+    if (handoff) {
+      writeFileSync(join(root, '.squad-handoff'), tag + '\n', { flag: 'wx', flush: true });
+      provision(join(root, 'garbage-worker'));
+    }
     await withWorker('select ' + tag, async (host, next) => {
       const selected = await next('selected');
       report.frames.selected = selected;
@@ -272,16 +307,36 @@ export async function runSquadWorld({ source, root, travel = false, relocate = f
     report.checkpoints.shutdown = await verifySave(worker, { previous: report.checkpoints.live });
 
     const selected = report.frames.selected;
-    await withWorker('restore ' + tag + ' ' + selected.id + (relocate ? ' relocate' : travel ? ' travel' : ''), async (host, next) => {
+    const sourceMode = handoff ? ' handoff' : relocate ? ' relocate' : travel ? ' travel' : '';
+    await withWorker('restore ' + tag + ' ' + selected.id + sourceMode, async (host, next) => {
       const restored = await next('restored');
       const advancing = await next('restored');
       requireEvidence(sameSquad(selected, restored) && sameSquad(selected, advancing),
         'The restored native squad, commander or roster differs from the original.');
       report.frames.restored = restored;
       report.frames.afterRestore = advancing;
-      if (travel) await roundTrip(host, next, selected, advancing, report.travel, relocate);
+      if (travel) await roundTrip(host, next, selected, advancing, report.travel, relocate, handoff);
+      if (handoff) {
+        report.handoff.exported = await exportAndQuit(host, next, selected, signal);
+        return true;
+      }
     });
-    report.checkpoints.afterRestore = await verifySave(worker, { previous: report.checkpoints.shutdown });
+    if (handoff) {
+      signal.throwIfAborted();
+      const destination = join(root, 'garbage-worker');
+      const imported = await stageSquadHandoff(root, tag);
+      report.handoff.imported = imported;
+      await withWorker('restore ' + tag + ' ' + selected.id + ' garbage', async (_host, next) => {
+        const restored = await next('restored', { actorLevel: garbage });
+        const advancing = await next('restored', { actorLevel: garbage });
+        requireEvidence(sameSquad(selected, restored) && sameSquad(selected, advancing) &&
+          [restored, advancing].every(frame => frame.level === garbage && frame.members.every(member => member.online)),
+        'The cold destination did not bind the exact exported squad and roster.');
+        report.handoff.restored = restored;
+        report.handoff.advancing = advancing;
+      }, destination, garbage);
+      report.handoff.destinationSave = await verifySave(destination, { previous: imported, assigned: garbage });
+    } else report.checkpoints.afterRestore = await verifySave(worker, { previous: report.checkpoints.shutdown });
     report.passed = true;
     console.log('Verified the same stock squad, commander, members and persistent tag after restart.');
     return report;
@@ -297,11 +352,11 @@ export async function runSquadWorld({ source, root, travel = false, relocate = f
 
 async function main() {
   const { values } = parseArgs({ options: {
-    live: { type: 'boolean' }, travel: { type: 'boolean' }, relocate: { type: 'boolean' },
+    live: { type: 'boolean' }, travel: { type: 'boolean' }, relocate: { type: 'boolean' }, handoff: { type: 'boolean' },
     source: { type: 'string' }, root: { type: 'string' }, help: { type: 'boolean' },
   } });
   if (values.help) {
-    console.log('Usage: node harness/squad-world.mjs --live --source DIR --root NEW_DIR [--travel | --relocate]');
+    console.log('Usage: node harness/squad-world.mjs --live --source DIR --root NEW_DIR [--travel | --relocate | --handoff]');
     return;
   }
   requireEvidence(values.live && values.source && values.root, 'Specify --live, --source and --root to run the disposable worker.');

@@ -109,3 +109,6 @@ node harness/squad-world.mjs --live --relocate --source .local/hidden21 --root .
 This opt-in test runs only inside a fresh private worker. After cold recovery it calls stock `TeleportSquad` once for the original tagged squad, moving it to Garbage graph vertex 763. The actor stays in Cordon until every member resolves to Garbage and has gone offline. The actor then loads Garbage. The test checks every member against its living native level object and allows eight additional half-second samples before leaving. Once the actor returns to Cordon, every squad member must still belong to Garbage and have no live Cordon object. The ordinary `--travel` control leaves the squad in place.
 
 An initial two-member run activated both stalkers in Garbage, then timed out on the immediate return. With the extra observation period, an advanced one-member squad passed all three phases and clean shutdown with the same tag, member, commander and health. This exercises a forced move in one saved world. Natural routing and cross-process transfers still need separate evidence.
+
+Use the [cold handoff harness](squad-handoff.md) to test that same native world
+in a freshly provisioned Garbage worker after the source process exits.

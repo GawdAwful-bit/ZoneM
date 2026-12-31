@@ -126,6 +126,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Follow an existing [offscreen squad](docs/squad-world.md#native-actor-travel) while one real actor changes maps and returns in a single saved ALife world. Verify its tag, roster and offline state.
 - [x] Verify [squad inventory](docs/squad-inventory.md#live-result) through a native checkpoint and restart for two stock stalkers with loaded weapons. Repeat with an offline three-stalker squad in Rostok and verify each magazine count.
 - [x] [Relocate a tagged stock squad](docs/squad-world.md#activating-a-relocated-squad) in one native world. Verify offline in Garbage, live when the actor follows and offline again when the actor returns to Cordon.
+- [x] [Move a whole native checkpoint to a fresh Garbage worker](docs/squad-handoff.md). Retire the source first, then verify the same three living stalkers and commander after loading. Simultaneous worlds still need reconciliation.
 - [x] Compare [independent Cordon populations](docs/world-diff.md#independent-cordon-captures) by verified story identity and report ambiguous claims without pairing ordinary NPCs by local ID.
 - [x] Suppress conflicting [native and scripted story aliases](docs/world-reference.md) and stale references in the same worker frame. Verify recovery on a clean frame.
 - [x] Invalidate stale hits and corpse inspections on a story character returning after withdrawal. [Authenticated handoff tests](test/migration-live.test.mjs) use simulated workers.
