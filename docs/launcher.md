@@ -14,12 +14,12 @@ Allow at least 25 GiB free in the launcher folder. The installer verifies the so
 
 ## Server browser
 
-- **Internet** opens by default. The release includes the official directory. To switch directories, drop another operator’s descriptor onto the launcher or select **Import file**. [Server directory setup](master.md)
+- **Internet** opens by default and shows servers advertising to the hosted ZoneM directory. Drop a directory JSON file onto the launcher or select **Import invite or directory** to browse a different directory. [Server directory setup](master.md)
 - **Favorites** lists saved servers. Select a server to add or remove it from favorites. **History** lists servers you have joined.
-- **Private** lists saved player invites. Drop your own invite JSON onto the launcher or use **Import file**. The launcher opens **Private** after importing it. Use **Remove invite** to forget a saved profile. Invites in `Servers/` contain access tokens and the server certificate. Keep them private. [Private server setup](dedicated.md)
+- **Private** lists saved player invites. Drop your own invite JSON onto the launcher or use **Import invite or directory**. The launcher opens **Private** after importing it. Use **Remove invite** to forget a saved profile. Invites in `Servers/` contain access tokens and the server certificate. Keep them private. [Private server setup](dedicated.md)
 - **Direct Connect** takes a `host:port` address. On first contact, compare the certificate fingerprint shown by the launcher with the fingerprint supplied by the host before accepting it.
 
-Use search or **Joinable only** to narrow the list. Select a server to see its description, region, tags, mods and any reason it is unavailable. The list shows population, map and ping. Use **Refresh** to query again.
+Use search or **Joinable only** to narrow the list. Select a server to see its description, region, tags, mods and any reason it is unavailable. The list shows population, map and ping. If the launcher can read an Internet listing but cannot reach the game server, it shows the advertised details and disables joining. Use **Refresh** to query again.
 
 Edit **Player** and select **Save** to set the display name used on Internet and Direct Connect servers. Use 2–24 ASCII letters, digits, underscores or hyphens. Renaming keeps the same player ID. The launcher stores the identity and its private key in `%LOCALAPPDATA%/ZoneM` by default. Keep the key private. Private sessions use the profile supplied in the invite.
 

@@ -4,12 +4,6 @@ import { isIPv4 } from 'node:net';
 
 export const MAX_LISTINGS = 256;
 export const MAX_BODY = 12 * 1024;
-export const defaultDirectory = Object.freeze({
-  type: 'zonem-directory',
-  v: 1,
-  host: 'zonem-directory.zonem-services.workers.dev',
-  port: 443,
-});
 const MAX_LIST_BODY = 2 * 1024 * 1024;
 const REQUEST_TIMEOUT = 5000;
 

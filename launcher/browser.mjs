@@ -13,7 +13,8 @@ import tls from 'node:tls';
 import { isIP } from 'node:net';
 import { identityId, validName } from '../src/identity.mjs';
 import { PLAYTEST } from '../src/world.mjs';
-import { defaultDirectory, directory, listServers, validPort } from '../master/directory.mjs';
+import { directory, listServers, validPort } from '../master/directory.mjs';
+import officialDirectory from '../master/official.json' with { type: 'json' };
 
 const read = (path) => JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''));
 function save(file, data) {
@@ -205,7 +206,7 @@ export function browser(root, query, profileDir) {
     const listings = new Map();
     if (tab === 'internet') {
       try {
-        const entries = await listServers(existsSync(descriptor) ? directory(read(descriptor)) : defaultDirectory);
+        const entries = await listServers(existsSync(descriptor) ? read(descriptor) : officialDirectory);
         for (const entry of entries) listings.set(remember(entry), entry);
         data.internet = [...listings.keys()];
         if (data.internet.includes(data.pending)) data.pending = null;

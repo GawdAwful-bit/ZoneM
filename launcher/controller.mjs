@@ -25,6 +25,7 @@ export const payloadFiles = [
   'client/bridge.mjs',
   'src/identity.mjs',
   'master/directory.mjs',
+  'master/official.json',
   'launcher/browser.mjs',
   'launcher/updater.mjs',
   'launcher/swap.mjs',

@@ -81,6 +81,11 @@ test(
       assert.equal(row.joinable, true);
       assert.equal(row.password, true);
       assert.ok(!JSON.stringify(servers).includes('server-specific'));
+      const unreachable = browser(client, async () => { throw Error('TLS status unavailable'); }, profile);
+      const offline = (await unreachable.list('internet')).servers[0];
+      assert.equal(offline.name, 'Cordon');
+      assert.equal(offline.tags, 'RP');
+      assert.equal(offline.joinable, false);
       const otherRoot = temp(t);
       const another = browser(otherRoot, query, profile);
       const first = await another.direct(host + ':' + port);

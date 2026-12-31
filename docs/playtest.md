@@ -6,7 +6,7 @@ This build tests two players joining the same headless server, seeing each other
 
 1. Download **ZoneM-launcher-win-x64.zip** and extract the whole ZIP into a writable folder. Most 0.2 builds need this manual upgrade. [ZoneM releases](https://github.com/GawdAwful-bit/ZoneM/releases)
 2. Run **ZoneM.exe**. Drag the full official Anomaly 1.5.3 `.7z` onto the launcher while it is still compressed. To import an existing Anomaly 1.5.3 installation, drag its `AnomalyLauncher.exe` or `bin/AnomalyDX11.exe` instead. Allow at least 25 GiB free. ZoneM verifies the source and downloads Monolith MT separately. [Installation details](launcher.md#installation)
-3. Drag your own `player-*.json` invite onto the launcher or use **Import file**. The launcher opens **Private**. Use one invite per player and keep it private. It contains a login token and the server certificate.
+3. Drag your own `player-*.json` invite onto the launcher or use **Import invite or directory**. The launcher opens **Private**. Use one invite per player and keep it private. It contains a login token and the server certificate.
 4. Select your profile in **Private** and choose **Join server**. Wait through the loading screens. A fresh character starts in Rookie Village. Check the ZoneM line at the top for nearby players or connection status.
 5. Exit Anomaly before joining another session. The launcher stays open to run the connection. Every join starts a new character and uses separate playtest autosaves.
 

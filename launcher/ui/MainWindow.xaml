@@ -104,8 +104,8 @@
   <Grid Grid.Row="1" Margin="24,14,24,10">
    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
    <DockPanel>
-    <Button x:Name="ImportButton" DockPanel.Dock="Right" Content="Import file" Click="ChooseImport" Margin="8,0,0,0"
-     ToolTip="Import a private player invite or a server directory file"/>
+    <Button x:Name="ImportButton" DockPanel.Dock="Right" Content="Import invite or directory" Click="ChooseImport" Margin="8,0,0,0"
+     ToolTip="Import a private player invite or a server directory JSON file"/>
     <Button x:Name="RefreshButton" DockPanel.Dock="Right" Content="Refresh" Click="RefreshList"/>
     <StackPanel x:Name="Tabs" Orientation="Horizontal">
      <RadioButton Content="Internet" Tag="internet" GroupName="Browser" IsChecked="True" Click="ChangeTab"/>

@@ -316,7 +316,7 @@ public partial class MainWindow : Window
             {
                 "favorites" => ("No favorites yet", "Add a server to favorites from its details."),
                 "history" => ("No session history", "Servers you join will appear here."),
-                "private" => ("No private profiles", "Drop a player invite from your host or select Import file."),
+                "private" => ("No private profiles", "Drop a player invite from your host or select Import invite or directory."),
                 _ => ("No Internet servers", "Refresh the list or enter a server address in Direct Connect.")
             };
         Controls();

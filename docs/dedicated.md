@@ -28,11 +28,13 @@ The default is invite-only. Run setup first to provision TLS and accounts, then 
 | --- | --- | --- | --- |
 | Invite-only | `false` | `false` | Import a per-player invite in the launcher |
 | Unlisted | `false` | `true` | Enter the server address and TCP port in **Direct Connect** |
-| Public | `true` | Enabled automatically | Select the server in **Internet** after configuring the same directory in the launcher, or use **Direct Connect** |
+| Public | `true` | Enabled automatically | Select the server in **Internet** or use **Direct Connect** |
 
 For an **unlisted** server, give players its address and the game certificate fingerprint. The first Direct Connect connection asks players to compare the fingerprint and confirm trust. The server certificate must match the name or IP players enter. Anyone who can reach the address can try profile login, so set a password if you want to restrict entry.
 
-For a **public** server, the release ZIP already includes the official descriptor. To use another directory, place its `ZoneM-directory.json` beside `server.cfg`, or set `directory` to its path. Players can drop the same descriptor onto the launcher. The directory uses the public IPv4 from which the game server contacts it, so use that address when generating the game certificate. Players need to be able to reach the listed TCP port. The server refreshes its listing every 20 seconds and tries to remove it on a clean stop. A listing expires within 60 seconds of its last successful refresh. [Directory setup](master.md)
+For a **public** server, use the server's public IPv4 in setup, then set `public=true`. The server advertises to the hosted ZoneM directory by default, and the launcher's **Internet** tab uses the same directory. The hosted directory takes the advertised IPv4 from the server's outbound connection and checks that the game certificate covers it. Players need to be able to reach the listed TCP port. The server refreshes its listing every 20 seconds and tries to remove it on a clean stop. A listing expires within 60 seconds of its last successful refresh.
+
+To use a different directory, place its `ZoneM-directory.json` beside `server.cfg` or set `directory` to the descriptor's path. Players can import the same descriptor in the launcher. [Directory setup](master.md)
 
 For either profile mode, set `passwordFile` to a private text file if you want a shared password. Use one line of 1–128 characters after trimming. Players enter it when joining with a profile. Existing invite tokens continue to grant access independently. Public status and directory listings publish a password-required flag. Share the password separately and keep it out of descriptions, tags and names.
 
@@ -66,7 +68,7 @@ Use one `key=value` per line. Blank lines and lines beginning with `#` are ignor
 | `tlsCert`, `tlsKey` | empty | PEM certificate chain and private key |
 | `public` | `false` | Opt in to directory advertising and profile logins |
 | `allowProfiles` | `false` | Accept TLS profile logins, including Direct Connect on unlisted servers |
-| `directory` | `ZoneM-directory.json` | Directory descriptor for public advertising |
+| `directory` | `ZoneM-directory.json` | Optional descriptor override for public advertising. If the default file is absent, use the hosted ZoneM directory. |
 | `description`, `tags`, `region` | empty | Browser display fields, limited to 160, 80 and 24 characters respectively |
 | `passwordFile` | empty | Private text file with an optional shared password for profile logins |
 

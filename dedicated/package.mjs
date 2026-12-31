@@ -33,6 +33,7 @@ for (const file of ['server.mjs', 'world.mjs', 'replication.mjs', 'store.mjs', '
   cpSync(resolve(root, 'src', file), resolve(out, 'src', file));
 mkdirSync(resolve(out, 'master'), { recursive: true });
 cpSync(resolve(root, 'master/directory.mjs'), resolve(out, 'master/directory.mjs'));
+cpSync(resolve(root, 'master/official.json'), resolve(out, 'master/official.json'));
 mkdirSync(resolve(out, 'modules'), { recursive: true });
 for (const name of ['index', 'housing', 'businesses', 'missions'])
   cpSync(resolve(root, 'modules', name + '.mjs'), resolve(out, 'modules', name + '.mjs'));
