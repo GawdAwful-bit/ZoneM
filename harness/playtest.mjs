@@ -1505,9 +1505,10 @@ try {
   signal.throwIfAborted();
   result.ok = true;
 } catch (e) {
-  result.error = e.message;
+  // A timer or I/O cancellation can surface a generic AbortError first.
+  result.error = result.storage?.stop && signal.reason?.message || e.message;
   result.last = sample();
-  console.error(e.message);
+  console.error(result.error);
   process.exitCode = 1;
 } finally {
   compactWatch?.close();
