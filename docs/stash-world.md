@@ -58,4 +58,4 @@ For the paired live check, place through Alpha, list from Bravo in reach, reject
 node --test test/native-stash.test.mjs test/stash-world.test.mjs test/containers.test.mjs test/inventory.test.mjs test/depletion.test.mjs
 ```
 
-The focused tests use SQLite and a mocked Lua 5.1 worker. Live worker creation, checkpoint publication and restart remain to be verified in the paired harness.
+The focused tests use SQLite and a mocked Lua 5.1 worker. A separate live Cordon run with the patched worker passed all six checks. The worker placed one native stash, published two checkpoints and reloaded it at the same position with the same UUID. A repeated placement spent no additional backpack. This run used two simulated identities and an empty container. The paired player UI, deposit and withdrawal are separate checks.

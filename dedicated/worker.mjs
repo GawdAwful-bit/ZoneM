@@ -24,6 +24,7 @@ const executable = join('bin', 'AnomalyDX11.exe');
 const startLocations = new Map(surfaceLevels.map(level=>[level,surfaceMaps[level].label]));
 const maxSaveBytes = 512 * 1024 * 1024;
 const saveTimeoutMs = 30000;
+const savedExitGraceMs = 15000;
 const saveStem = new RegExp('^zonem_('+surfaceLevels.join('|')+')_[0-9a-f]{32}$');
 const saveExtensions = ['.scop', '.scoc', '.dds'];
 
@@ -358,6 +359,12 @@ function readReceipt(receipt) {
   if (info?.isFile() && info.size <= 96) return readFileSync(receipt, 'utf8');
 }
 
+function finalSaveMode(receipt, stem) {
+  const acknowledged = readReceipt(receipt);
+  if (acknowledged === `${stem} marshal\n`) return 'marshal';
+  if (acknowledged === `${stem} native\n`) return 'native';
+}
+
 async function fingerprintGeneration(saves, level, stem, mode, current) {
   const data = await fingerprint(join(saves, stem + '.scop'), true);
   const companionPath = join(saves, stem + '.scoc');
@@ -447,6 +454,7 @@ export async function startWorker(root, { level = 'l01_escape', persist = false 
   }
 
   let cleanupError, saveError, requestedSave, abandonedSnapshot, forced = false, closed = false;
+  const finalReceipt = join(dir, savedFile);
   // The stock executable explicitly shows its DX11 window after spawn.
   // Restrict the helper to this child and the exact provisioned executable.
   const windowHelper=fileURLToPath(new URL('./WorkerWindow.exe',import.meta.url));
@@ -488,9 +496,7 @@ export async function startWorker(root, { level = 'l01_escape', persist = false 
         if (requestedSave) {
           if (forced || code !== 0 || signal)
             throw Error(`The ${level} worker did not exit cleanly. The previous save was preserved.`);
-          const acknowledged = readReceipt(join(dir, savedFile));
-          const mode = acknowledged === `${requestedSave} marshal\n` ? 'marshal' :
-            acknowledged === `${requestedSave} native\n` ? 'native' : undefined;
+          const mode = finalSaveMode(finalReceipt, requestedSave);
           if (!mode) throw Error(`The worker did not validate its ${level} save. The previous save was preserved.`);
           await publishSave(requestedSave, mode, false);
         }
@@ -604,7 +610,16 @@ export async function startWorker(root, { level = 'l01_escape', persist = false 
             child.kill();
           }
         }
-        if (!(await waitForExit(processClosed, persist ? saveTimeoutMs : 5000))) {
+        let stopped = await waitForExit(processClosed, persist ? saveTimeoutMs : 5000);
+        if (!stopped && !closed && requestedSave && !forced) {
+          let mode;
+          try { mode = finalSaveMode(finalReceipt, requestedSave); }
+          catch {
+            // An unreadable receipt cannot authorize extra shutdown time.
+          }
+          if (mode) stopped = await waitForExit(processClosed, savedExitGraceMs);
+        }
+        if (!stopped && !closed) {
           forced = true;
           child.kill();
         }

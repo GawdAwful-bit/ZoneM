@@ -93,13 +93,15 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Check stock graph and collision data for [24 surface maps and 71 directed routes](docs/geometry-catalogue.md) offline. Live transitions still need separate verification.
 - [x] Enforce single-map publication and reject stale combat and loot commands for [audited stock story actors](docs/migration.md) using persistent ownership and native story evidence.
 - [x] Trace native [offline squad movement](docs/alife-audit.md) and [visual replication](docs/proxy-audit.md) through Monolith. Native ALife tracks offscreen groups in one world. Each map process currently has its own registry.
+- [x] Track an existing [three-member stalker squad](docs/squad-world.md#live-result) through a live save and cold worker restart. Confirm the same members, commander and persistent tag.
 - [ ] Unify the underlying ALife worlds before relying on cross-map NPC identity, squad migration, story state or durable corpses. Extend portal coverage and geometry checks to the remaining maps.
 - [x] Trace the pinned engine startup and [check native build prerequisites and graphics imports](docs/engine.md).
 - [x] Compile a [pinned Monolith DX11 baseline and measure live graphics dependencies](docs/native-engine.md).
 - [x] Compile and inspect the [pinned control and patched DX11 executables](https://github.com/GawdAwful-bit/ZoneM/actions/runs/52895141426) on Windows.
 - [x] Exercise [patched Monolith](docs/worker-mode.md) on Windows. Verify the engine reports steady-state scene drawing and presentation disabled, native combat, two live saves and the same corpse after process interruption.
 - [x] Verify a hidden worker driving a real bandit firing cycle, injury to the exposed player and no damage to the distant teammate. Replay delayed hit rays, stale strikes and interrupted loot writes. [Combat replay](docs/combat-replay.md)
-- [ ] Verify hidden-worker travel and independently targeted combat in two live games. Loading still initializes DX11.
+- [x] Verify simultaneous Cordon to Garbage travel and independent return in two live games with hidden workers. Confirm one process per map, duplicate login rejection and reuse of both original sessions. [Worker results](docs/worker-mode.md)
+- [ ] Verify overlapping independent combat targets on a hidden worker. Loading still initializes DX11.
 - [ ] Move the host simulation into a renderer-free runtime and support additional levels. The current host still runs a separate DX11 process.
 - [ ] Assign stable IDs and authoritative lifetimes to objects, NPCs, mutants, anomalies and interactables. Synchronize level transitions and verify extended clock drift, emissions and sleeping.
 - [ ] Partition active and offline simulation. Verify a world advances with zero clients, then reconcile late joins, cross-level migration and AI ownership without duplication.
@@ -111,7 +113,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Verify a [contested transfer over delayed TCP](docs/loot.md) after forced disconnect recovery and a server restart.
 - [x] Restart the dedicated server with a dropped box unclaimed, transfer it once and verify both players’ FMJ reserves after restarting both native games. [Harness](docs/loadout.md)
 - [x] Verify both Anomaly backpack placement paths, native menu transfers and matching object IDs on a [disposable live client](docs/stash-probe.md).
-- [x] Exercise the [worker stash lifecycle](docs/stash-world.md) against an isolated ledger and mock native worker. Live validation and connecting player interactions remain open.
+- [x] Verify [stash placement and recovery](docs/stash-world.md) using a live worker and two simulated player identities. Replaying placement after a cold restart preserves the same stash and spends one backpack in total. Player interactions remain open.
 - [ ] Exercise lethal player damage and interrupted contested transfers. Synchronize existing camps and stashes through native interactions.
 
 - [x] Queue confirmed NPC loot for the authenticated character in SQLite and deduplicate completed deliveries. [Receipts and boundaries](docs/loot.md) and [reconnect tests](test/limits.test.mjs).
@@ -146,6 +148,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Add an optional [bounded server supervisor](docs/supervisor.md) and verify clean stop and restart behavior with [process tests](test/supervisor.test.mjs).
 - [x] Recover two authenticated bridge clients after an abrupt dedicated server exit and verify persistent IDs and positions. [Supervisor integration](harness/supervised.mjs)
 - [x] Verify [supervised recovery with two live Monolith players](docs/game-supervised.md) following a forced dedicated process exit.
+- [x] Test a bounded shutdown grace only for a matching [completed save receipt](docs/worker-saves.md). Require clean exit and verified files before publishing a generation.
 - [ ] Test delegated OS accounts and recovery when the worker itself is lost.
 - [x] Add [versioned lifecycle events and private module settings](docs/modules.md) on main after 0.4. Verify a [separate example](examples/visits.mjs) upgrading from schema 1 to 2, stable character IDs, observer rollback and failure reports on a [dedicated server](test/dedicated.test.mjs). The signed 0.4 playtest remains unchanged.
 

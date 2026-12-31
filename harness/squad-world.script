@@ -1,0 +1,178 @@
+-- Disposable native squad observer. Only the private worker receives this file.
+local level_name = 'l01_escape'
+local key = 'zonem_squad_world_probe'
+local control
+local selected
+local last_update
+local sequence = 0
+local max_members = 24
+local common_sections = {
+    simulation_stalker = true,
+    stalker_sim_squad_novice = true,
+    stalker_sim_squad_novice_3_4 = true,
+    stalker_sim_squad_advanced = true,
+    stalker_sim_squad_advanced_3_4 = true,
+    stalker_sim_squad_veteran = true,
+    stalker_sim_squad_veteran_3_4 = true,
+}
+
+local function path(file)
+    return getFS():update_path('$app_data_root$', 'zonem/' .. file)
+end
+
+local function read(file, limit)
+    local input = io.open(path(file), 'rb')
+    if not input then return end
+    local value = input:read(limit + 1)
+    input:close()
+    if value and #value <= limit then return value end
+end
+
+local function engine_id(id)
+    return type(id) == 'number' and id >= 1 and id < 65535 and id % 1 == 0
+end
+
+local function vertex(id, max)
+    return type(id) == 'number' and id >= 0 and id < max and id % 1 == 0
+end
+
+local function token(value)
+    return type(value) == 'string' and #value <= 96 and value:match('^[A-Za-z0-9_.%-]+$')
+end
+
+local function read_control()
+    if read('worker-level.txt', 32) ~= level_name .. '\n' then return end
+    local request = read('squad-world-control.txt', 80)
+    if not request then return end
+    local tag = request:match('^select ([a-f0-9]+)\n$')
+    if tag and #tag == 32 then return { mode = 'selected', tag = tag } end
+    local id
+    tag, id = request:match('^restore ([a-f0-9]+) ([1-9]%d*)\n$')
+    id = tonumber(id)
+    if tag and #tag == 32 and engine_id(id) then
+        return { mode = 'restored', tag = tag, id = id }
+    end
+end
+
+local function ordinary(se)
+    local story = se.m_story_id
+    return (story == 4294967295 or story == 65535) and not get_object_story_id(se.id)
+end
+
+local function squad_sample(sim, squad)
+    if not squad or not engine_id(squad.id) or squad:clsid() ~= clsid.online_offline_group_s then return end
+    local section = squad:section_name()
+    local name = squad:name()
+    if not common_sections[section] or not token(name) or
+        squad.player_id ~= 'stalker' or not squad.common or not ordinary(squad) then return end
+
+    local count = squad:npc_count()
+    local leader = squad:commander_id()
+    if count < 1 or count > max_members or not engine_id(leader) then return end
+    local gvid, lvid = squad.m_game_vertex_id, squad.m_level_vertex_id
+    local graph = game_graph()
+    if not vertex(gvid, 65535) or not vertex(lvid, 4294967295) or not graph:valid_vertex_id(gvid) then return end
+    local map = sim:level_name(graph:vertex(gvid):level_id())
+    if not map or not map:match('^[a-z0-9_]+$') or #map > 64 then return end
+
+    local members, seen = {}, {}
+    for pair in squad:squad_members() do
+        if #members >= count or not engine_id(pair.id) or seen[pair.id] then return end
+        local member = sim:object(pair.id)
+        if not member or not pair.object or pair.object.id ~= member.id or member.group_id ~= squad.id or
+            not IsStalker(member) or not ordinary(member) or not member:alive() then return end
+        local member_name, member_section = member:name(), member:section_name()
+        if not token(member_name) or not token(member_section) or
+            not member_section:match('^sim_default_stalker_[0-4]$') or
+            se_load_var(member.id, member_name, 'companion') or sim:has_info(member.id, 'npcx_is_companion') then return end
+        local health = member:health()
+        if type(health) ~= 'number' or health ~= health or health <= 0 or health > 100 then return end
+        local online = member.online == true
+        members[#members + 1] = {
+            id = member.id, name = member_name, section = member_section, online = online, health = health
+        }
+        seen[member.id] = true
+    end
+    if #members ~= count or not seen[leader] then return end
+    table.sort(members, function(a, b) return a.id < b.id end)
+    return {
+        id = squad.id, name = name, section = section, leader = leader, map = map, gvid = gvid, lvid = lvid,
+        online = squad.online == true, members = members
+    }
+end
+
+local function tag_matches(sample)
+    local saved = se_load_var(sample.id, sample.name, key)
+    return type(saved) == 'table' and saved.tag == control.tag and
+        saved.name == sample.name and saved.section == sample.section
+end
+
+local function find_candidate(sim)
+    local best
+    for id in pairs(sim_board.get_sim_board().squads) do
+        local sample = squad_sample(sim, sim:object(id))
+        if sample and sample.map == level_name and se_load_var(id, sample.name, key) == nil then
+            if not best or #sample.members > #best.members or
+                (#sample.members == #best.members and sample.id < best.id) then best = sample end
+        end
+    end
+    return best
+end
+
+local function publish(status, sample)
+    sequence = sequence + 1
+    local rows = { table.concat({ 'squad-world-v1', control.tag, sequence, status }, ' ') }
+    if sample then
+        rows[#rows + 1] = table.concat({
+            's', sample.id, sample.name, sample.section, sample.leader, #sample.members,
+            sample.online and 1 or 0, sample.map, sample.gvid, sample.lvid
+        }, ' ')
+        for _, member in ipairs(sample.members) do
+            rows[#rows + 1] = table.concat({
+                'm', member.id, member.name, member.section, member.online and 1 or 0,
+                string.format('%.7g', member.health)
+            }, ' ')
+        end
+    end
+    local output = io.open(path('squad-world-out.txt'), 'wb')
+    if not output then return end
+    output:write(table.concat(rows, '\n'), '\nEND\n')
+    output:close()
+end
+
+local function observe()
+    if not control then control = read_control() end
+    if not control or not db.actor or level.name() ~= level_name then return end
+    if not USE_MARSHAL then publish('marshal-required'); return end
+
+    local sim = alife()
+    if not sim then return end
+    local id = control.id or selected
+    if id then
+        local squad = sim:object(id)
+        local sample = squad_sample(sim, squad)
+        if not sample then publish('roster-unavailable'); return end
+        if not tag_matches(sample) then publish('tag-missing'); return end
+        publish(control.mode, sample)
+        return
+    end
+
+    local sample = find_candidate(sim)
+    if not sample then publish('waiting'); return end
+    se_save_var(sample.id, sample.name, key, { tag = control.tag, name = sample.name, section = sample.section })
+    selected = sample.id
+    if tag_matches(sample) then publish('selected', sample) else publish('tag-missing') end
+end
+
+local function update()
+    local now = time_global()
+    if last_update and now >= last_update and now - last_update < 500 then return end
+    last_update = now
+    -- Leave the stock actor callback usable even if an object disappears while probing it.
+    local ok = pcall(observe)
+    if not ok and control then publish('probe-error') end
+end
+
+function on_game_start()
+    RegisterScriptCallback('actor_on_update', update)
+end

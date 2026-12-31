@@ -1,0 +1,267 @@
+import { copyFileSync, constants, createReadStream, lstatSync, mkdirSync, readFileSync,
+  realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
+import { provisionWorker, startWorker } from '../dedicated/worker.mjs';
+
+const level = 'l01_escape';
+const stamp = /^[a-f0-9]{32}$/;
+const identity = /^[A-Za-z0-9_.-]{1,96}$/;
+const commonSquad = /^(?:simulation_stalker|stalker_sim_squad_(?:novice|advanced|veteran)(?:_3_4)?)$/;
+const lifespan = 100000;
+const lockName = '.zonem-host.lock';
+const outgoing = 'squad-world-out.txt';
+
+function requireEvidence(value, message) {
+  if (!value) throw Error(message);
+}
+
+function entry(path) {
+  return lstatSync(path, { throwIfNoEntry: false });
+}
+
+function readWorkerFile(path, limit = 8192) {
+  try {
+    const info = entry(path);
+    if (!info?.isFile() || info.size > limit) return;
+    const text = readFileSync(path, 'utf8');
+    if (text.length <= limit) return text;
+  } catch (error) {
+    if (!['ENOENT', 'EPERM', 'EBUSY', 'EACCES'].includes(error.code)) throw error;
+  }
+}
+
+function number(value, min, max) {
+  if (!/^(?:0|[1-9][0-9]*)$/.test(value ?? '')) return;
+  const n = Number(value);
+  if (Number.isSafeInteger(n) && n >= min && n <= max) return n;
+}
+
+export function parseSquadFrame(text, tag) {
+  if (typeof text !== 'string' || text.length > 8192 || !text.endsWith('\nEND\n')) return;
+  const [header, ...rows] = text.slice(0, -5).split('\n');
+  const [version, actual, rawSeq, status, extra] = header.split(' ');
+  const sequence = number(rawSeq, 1, Number.MAX_SAFE_INTEGER);
+  if (version !== 'squad-world-v1' || !stamp.test(actual) || tag !== actual || !sequence || extra !== undefined) return;
+  if (['waiting', 'marshal-required', 'roster-unavailable', 'tag-missing', 'probe-error'].includes(status))
+    return rows.length === 0 ? { sequence, status } : undefined;
+  if (!['selected', 'restored'].includes(status) || rows.length < 2 || rows.length > 25) return;
+
+  const [group, ...memberRows] = rows;
+  const [s, groupId, name, section, commander, total, online, map, rawGame, rawLevel, tail] = group.split(' ');
+  const id = number(groupId, 1, 65534);
+  const leaderId = number(commander, 1, 65534);
+  const count = number(total, 1, 24);
+  const gameVertex = number(rawGame, 0, 65534);
+  const levelVertex = number(rawLevel, 0, 4294967294);
+  if (s !== 's' || !id || !leaderId || leaderId === id || !identity.test(name ?? '') ||
+    !commonSquad.test(section ?? '') || count !== memberRows.length || !/^[01]$/.test(online) ||
+    !/^[a-z0-9_]{1,64}$/.test(map ?? '') || gameVertex === undefined || levelVertex === undefined || tail !== undefined)
+    return;
+
+  const members = [];
+  let previous = 0;
+  for (const row of memberRows) {
+    const [m, memberId, memberName, memberSection, bound, rawHealth, end] = row.split(' ');
+    const member = number(memberId, 1, 65534);
+    const health = Number(rawHealth);
+    if (m !== 'm' || !member || member <= previous || member === id || !identity.test(memberName ?? '') ||
+      !/^sim_default_stalker_[0-4]$/.test(memberSection ?? '') || !/^[01]$/.test(bound) ||
+      !/^\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(rawHealth ?? '') || !(health > 0 && health <= 100) ||
+      end !== undefined) return;
+    previous = member;
+    members.push({ id: member, name: memberName, section: memberSection, online: bound === '1', health });
+  }
+  if (!members.some(member => member.id === leaderId)) return;
+  return { sequence, status, tag, id, name, section, leaderId, online: online === '1',
+    level: map, gameVertex, levelVertex, members };
+}
+
+export function sameSquad(reference, sample) {
+  return reference.tag === sample.tag && reference.id === sample.id && reference.name === sample.name &&
+    reference.section === sample.section && reference.leaderId === sample.leaderId &&
+    reference.members.length === sample.members.length && reference.members.every((member, index) => {
+      const next = sample.members[index];
+      return member.id === next.id && member.name === next.name && member.section === next.section;
+    });
+}
+
+function squadReader(host, tag, signal, mapChanges, boot) {
+  let highest = 0;
+  let lastLevel;
+  return async mode => {
+    let lastStatus = 'no complete probe frame';
+    const until = performance.now() + lifespan;
+    do {
+      signal.throwIfAborted();
+      if (host.child.exitCode !== null || host.child.signalCode !== null)
+        throw Error('The disposable native worker exited before ' + mode + ' evidence');
+      if (entry(join(host.dir, 'worker-error.txt')))
+        throw Error('The native worker reported an error in worker-error.txt');
+      const frame = parseSquadFrame(readWorkerFile(join(host.dir, outgoing)), tag);
+      if (frame && frame.sequence > highest) {
+        highest = frame.sequence;
+        lastStatus = frame.status;
+        if (frame.status === 'marshal-required') throw Error('Stock Marshal support is required for the persistent tag.');
+        if (frame.status === mode) {
+          if (frame.level !== lastLevel) {
+            mapChanges.push({ boot, sequence: frame.sequence, level: frame.level, gameVertex: frame.gameVertex });
+            lastLevel = frame.level;
+          }
+          return frame;
+        }
+      }
+      await delay(100, undefined, { signal });
+    } while (performance.now() < until);
+    throw Error('Timed out waiting for ' + mode + ' squad evidence (' + lastStatus + ')');
+  };
+}
+
+async function hashFile(path, expected) {
+  const info = entry(path);
+  requireEvidence(Number.isSafeInteger(expected?.size) && expected.size > 0 &&
+    /^[0-9a-f]{64}$/.test(expected.sha256) && info?.isFile() && info.size === expected.size,
+  'Missing or invalid native save file: ' + path);
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  requireEvidence(hash.digest('hex') === expected.sha256, 'Native save checksum failed: ' + path);
+}
+
+async function verifySave(worker, { expected, previous, live = false } = {}) {
+  const app = join(worker, 'appdata');
+  const saves = join(app, 'zonem_saves');
+  const current = JSON.parse(readFileSync(join(saves, 'zonem-' + level + '.json'), 'utf8'));
+  requireEvidence(current.version === 1 && current.level === level &&
+    /^zonem_l01_escape_[a-f0-9]{32}$/.test(current.stem) && current.stem !== previous?.stem &&
+    (!expected || expected === current.stem) && current.previous?.stem === previous?.stem,
+  'Unexpected native checkpoint chain');
+  if (previous)
+    requireEvidence(current.previous.sha256 === previous.sha256 && current.previous.companion?.sha256 === previous.companion.sha256,
+      'The checkpoint no longer retains the prior generation fingerprints.');
+  const receipt = live ? 'worker-snapshot-saved.txt' : 'worker-saved.txt';
+  requireEvidence(readWorkerFile(join(app, 'zonem', receipt)) === current.stem + ' marshal\n',
+    'The worker did not acknowledge a marshaled checkpoint.');
+  await hashFile(join(saves, current.stem + '.scop'), current);
+  await hashFile(join(saves, current.stem + '.scoc'), current.companion);
+  return current;
+}
+
+function allocate(source, root) {
+  source = realpathSync(source);
+  const requested = resolve(root);
+  const parent = dirname(requested);
+  root = join(realpathSync(parent), relative(parent, requested));
+  const child = relative(source, root);
+  requireEvidence(!entry(root), 'The run root must be new.');
+  requireEvidence(child && (isAbsolute(child) || child === '..' || child.startsWith('..' + sep)),
+    'Place the run root outside the source Game.');
+  mkdirSync(root);
+  return { source, root };
+}
+
+export async function runSquadWorld({ source, root, signal = new AbortController().signal }) {
+  signal.throwIfAborted();
+  ({ source, root } = allocate(source, root));
+  const worker = join(root, 'worker');
+  const tag = randomBytes(16).toString('hex');
+  const report = { passed: false, tag, frames: {}, checkpoints: {}, graphLevels: [] };
+  let boot = 0;
+  async function withWorker(control, examine) {
+    signal.throwIfAborted();
+    const mailboxes = join(worker, 'appdata', 'zonem');
+    rmSync(join(mailboxes, outgoing), { force: true });
+    writeFileSync(join(mailboxes, 'squad-world-control.txt'), control + '\n');
+    const host = await startWorker(worker, { level, persist: true });
+    let failure;
+    try {
+      const next = squadReader(host, tag, signal, report.graphLevels, ++boot);
+      await examine(host, next);
+    } catch (error) {
+      failure = error;
+      throw error;
+    } finally {
+      try {
+        await host.stop();
+        requireEvidence(!entry(join(worker, lockName)), 'The private worker lock survived shutdown.');
+      } catch (error) {
+        if (!failure) throw error;
+        report.shutdownError = error.message;
+      }
+    }
+  }
+
+  try {
+    provisionWorker(source, worker);
+    const scripts = join(worker, 'gamedata', 'scripts');
+    mkdirSync(scripts, { recursive: true });
+    copyFileSync(fileURLToPath(new URL('./squad-world.script', import.meta.url)),
+      join(scripts, 'zonem_squad_world_probe.script'), constants.COPYFILE_EXCL);
+    mkdirSync(join(worker, 'appdata', 'zonem'), { recursive: true });
+    await withWorker('select ' + tag, async (host, next) => {
+      const selected = await next('selected');
+      report.frames.selected = selected;
+      const settled = await next('selected');
+      requireEvidence(sameSquad(selected, settled), 'Stock squad roster changed before the checkpoint.');
+      const snapshot = await host.snapshot();
+      report.checkpoints.live = await verifySave(worker, { expected: snapshot.stem, live: true });
+      await next('selected');
+      const afterLive = await next('selected');
+      requireEvidence(sameSquad(selected, afterLive), 'Stock squad roster changed during the live checkpoint.');
+      report.frames.afterLive = afterLive;
+      console.log('Verified stock squad ' + selected.id + ' through a native live checkpoint.');
+    });
+    report.checkpoints.shutdown = await verifySave(worker, { previous: report.checkpoints.live });
+
+    const selected = report.frames.selected;
+    await withWorker('restore ' + tag + ' ' + selected.id, async (_host, next) => {
+      const restored = await next('restored');
+      const advancing = await next('restored');
+      requireEvidence(sameSquad(selected, restored) && sameSquad(selected, advancing),
+        'The restored native squad, commander or roster differs from the original.');
+      report.frames.restored = restored;
+      report.frames.afterRestore = advancing;
+    });
+    report.checkpoints.afterRestore = await verifySave(worker, { previous: report.checkpoints.shutdown });
+    report.passed = true;
+    console.log('Verified the same stock squad, commander, members and persistent tag after restart.');
+    return report;
+  } catch (error) {
+    report.error = error.message;
+    throw error;
+  } finally {
+    const path = join(root, 'report.json');
+    writeFileSync(path, JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
+    console.log('Squad world report written to ' + path);
+  }
+}
+
+async function main() {
+  const { values } = parseArgs({ options: {
+    live: { type: 'boolean' }, source: { type: 'string' }, root: { type: 'string' }, help: { type: 'boolean' },
+  } });
+  if (values.help) {
+    console.log('Usage: node harness/squad-world.mjs --live --source DIR --root NEW_DIR');
+    return;
+  }
+  requireEvidence(values.live && values.source && values.root, 'Specify --live, --source and --root to run the disposable worker.');
+  const abort = new AbortController();
+  const cancel = () => abort.abort();
+  process.on('SIGINT', cancel);
+  process.on('SIGTERM', cancel);
+  try {
+    await runSquadWorld({ ...values, signal: abort.signal });
+  } finally {
+    process.off('SIGINT', cancel);
+    process.off('SIGTERM', cancel);
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch(error => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}

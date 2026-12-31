@@ -14,7 +14,7 @@ Call `stop()` normally on shutdown. It waits for an in-flight snapshot to settle
 
 ## Stop and restart
 
-1. Use the dedicated server's normal shutdown and wait for it to finish. The worker asks Monolith to save, validates the result, and exits before the server publishes a new save manifest. A persistent stop waits up to 30 seconds for the engine before trying to terminate it.
+1. Use the dedicated server's normal shutdown and wait for it to finish. A persistent stop gives Monolith 30 seconds to save and exit. If the worker has already written a complete receipt for the requested final generation at that deadline, it gets one additional 15-second window to exit before termination. The server publishes a new save manifest only after a clean exit and validation of the receipt and its save files.
 2. Restart with persistence enabled. The worker loads the save referenced by `appdata/zonem_saves/zonem-<level>.json`. A worker with no manifest starts a new world.
 
 The manifest points to a uniquely named native `.scop` save and records its size and checksum. It also records the matching `.scoc` script state when the engine writes it. The existing manifest remains selected until publication. A cleanup failure after publication retains the new and preceding committed records. Startup reports missing or changed files referenced by the manifest.

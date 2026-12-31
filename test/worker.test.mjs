@@ -61,6 +61,7 @@ async function mockWorker(t, clock = { now: 0 }, io = {}) {
   globalThis[Symbol.for(key)] = {
     now: () => clock.now,
     open: (...args) => (io.open ?? open)(...args),
+    delay: (...args) => (io.delay ?? delay)(...args),
     spawn(_, args) {
       const child = new EventEmitter();
       Object.assign(child, {
@@ -81,11 +82,12 @@ async function mockWorker(t, clock = { now: 0 }, io = {}) {
   t.after(() => delete globalThis[Symbol.for(key)]);
   const workerModule = new URL(`../dedicated/worker.mjs?mock=${key}`, import.meta.url).href;
   const mock = `const fixture = globalThis[Symbol.for(${JSON.stringify(key)})];
-    export const spawn=fixture.spawn, open=fixture.open, performance={now:fixture.now};`;
+    export const spawn=fixture.spawn, open=fixture.open, performance={now:fixture.now};
+    export const setTimeout=fixture.delay;`;
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
       if (context.parentURL === workerModule &&
-          ['node:child_process', 'node:perf_hooks', 'node:fs/promises'].includes(specifier))
+          ['node:child_process', 'node:perf_hooks', 'node:fs/promises', 'node:timers/promises'].includes(specifier))
         return { url: 'data:text/javascript,' + encodeURIComponent(mock), shortCircuit: true };
       return nextResolve(specifier, context);
     },
@@ -352,6 +354,59 @@ async function liveFixture(t) {
   return { start, clock, io, destination, dir, saves, manifest, journal, request, quit, readStem, record, receipt,
     pair, files, capture, finish };
 }
+
+test('persistent shutdown grants one exit grace only for the requested save receipt', async (t) => {
+  const cases = [
+    { name: 'clean exit with a marshal receipt', grace: true, reply: stem => `${stem} marshal\n` },
+    { name: 'clean exit with a native receipt', grace: true, reply: stem => `${stem} native\n`, native: true },
+    { name: 'no exit before grace expires', grace: true, reply: stem => `${stem} marshal\n`, force: true },
+    { name: 'missing required sidecar at clean exit', grace: true, reply: stem => `${stem} marshal\n`, incomplete: true },
+    { name: 'previous generation receipt', reply: (_, old) => `${old} marshal\n` },
+    { name: 'partial receipt', reply: stem => `${stem} marshal` },
+    { name: 'receipt absent at deadline' },
+  ];
+  for (const scenario of cases) await t.test(scenario.name, async (t) => {
+    const f = await liveFixture(t);
+    const first = await f.finish(await f.start());
+    const baseline = readFileSync(f.manifest, 'utf8');
+    const worker = await f.start();
+    const timers = [];
+    f.io.delay = (ms, value, { signal }) => new Promise((resolve, reject) => {
+      timers.push({ ms, expire: () => resolve(value) });
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+    const stop = worker.stop();
+    const terminated = !scenario.grace || scenario.force;
+    const finished = terminated ? assert.rejects(stop, /did not exit cleanly/) :
+      scenario.incomplete ? assert.rejects(stop, /Expected a nonempty native save/) : stop;
+    const stem = f.readStem(f.quit);
+    f.pair(stem);
+    if (scenario.native || scenario.incomplete) unlinkSync(join(f.saves, stem + '.scoc'));
+    if (scenario.reply) write(f.dir, 'worker-saved.txt', scenario.reply(stem, first));
+
+    assert.deepEqual(timers.map(timer => timer.ms), [30000]);
+    timers[0].expire();
+    await new Promise(setImmediate);
+    if (scenario.grace) {
+      assert.deepEqual(timers.map(timer => timer.ms), [30000, 15000]);
+      assert.equal(worker.child.signalCode, null);
+      assert.equal(readFileSync(f.manifest, 'utf8'), baseline);
+      if (scenario.force) timers[1].expire();
+      else worker.child.close(0);
+    }
+    await finished;
+    assert.deepEqual(timers.map(timer => timer.ms), scenario.grace ? [30000, 15000, 5000] : [30000, 5000]);
+    assert.equal(worker.child.signalCode, terminated ? 'SIGTERM' : null);
+    if (terminated || scenario.incomplete) {
+      assert.equal(readFileSync(f.manifest, 'utf8'), baseline);
+      f.files(stem, false);
+    } else {
+      assert.equal(f.record().stem, stem);
+      assert.equal(f.record().previous.stem, first);
+      assert.equal(f.record().companion === null, Boolean(scenario.native));
+    }
+  });
+});
 
 test('live snapshots coalesce, rotate in place, and finish before a concurrent final save', async (t) => {
   const f = await liveFixture(t);
