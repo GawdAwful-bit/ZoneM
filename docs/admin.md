@@ -71,3 +71,9 @@ When the server supplies a player report callback, `.admin/players.json` updates
 Moderation writes `.admin/moderation.ndjson`, with a separate 16 MiB limit so it cannot fill the owner audit. The server records the moderation channel and does not attempt to identify an individual OS user from a request file. Only the owner has access to the audit files. Moderators receive their own command results in their role directory.
 
 Each command inbox accepts one pending request. The server processes one action at a time and checks the owner inbox first. Requests expire after 30 seconds and apply only to the server instance that accepted them. After a timeout, check the audit before retrying. If `status` shows `offline`, start the server normally. Gameplay metrics remain in `health.json` when operator reporting is enabled. [Dedicated health reports](dedicated.md#monitor-server-health-and-audit-events)
+
+### Windows setup and concurrent replies
+
+The port helper accepts the documented npcTargetLimit setting alongside the other server options. If a new reply replaces the receipts file while a command is polling it, the controller opens and validates the latest file again. It never resends the command. Unsafe files remain an error. See the concurrent replacement test in test/admin.test.mjs.
+
+The original PvP and Monolith NET_Server.cpp read portsv= when connecting. xrRazom uses XrrNetManager for host transport. None provides a local Windows firewall configuration parser or file-based admin receipt queue for ZoneM.

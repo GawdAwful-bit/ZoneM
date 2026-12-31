@@ -101,6 +101,7 @@ export function stageDuelSight(worker, stock) {
 
 async function run({source,checkpoint,root,geometry,spawn,active=false,peers=false,light=false,bones=false,sight,observe=false}) {
   checkSchedule("",{active,peers,bones,light});
+  if (existsSync(join(source,'duel.json'))) throw Error('Use a source without a previous duel report');
   const graph = loadGeometry(geometry);
   const worker = provisionWorker(source, root);
   if (sight) stageDuelSight(worker,sight);

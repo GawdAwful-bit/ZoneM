@@ -70,8 +70,8 @@ test('peer pass leaves the pinned camera body intact and adds only deduplicated 
   const edited = transformWorkerSource(paths.engine, original);
   const start = 'void XRay::Engine::CalculateBonesThread()';
   const end = 'extern BOOL psLua_ParallelGC;';
-  const appended = '\n\n    Fvector peerAnchors[8];\n' +
-    '    const unsigned peerCount = ZoneMCopyPeerBoneAnchors(g_pGameLevel, peerAnchors, 8);\n' +
+  const appended = '\n\n    Fvector peerAnchors[32];\n' +
+    '    const unsigned peerCount = ZoneMCopyPeerBoneAnchors(g_pGameLevel, peerAnchors, 32);\n' +
     '    if (peerCount)\n        ZoneMCalculatePeerBones(spatialsSnapshot, peerAnchors, peerCount);';
   const camera = source => source.slice(source.indexOf(start), source.indexOf(end));
   assert.ok(camera(edited).includes(appended));

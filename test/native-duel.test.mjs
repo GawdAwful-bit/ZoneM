@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -110,4 +111,16 @@ test('peer light trials require actual engine sampling on the scheduled worker',
   assert.equal(checkSchedule(peer,options).matched,false);
   assert.equal(checkSchedule(trace,options).matched,true);
   assert.equal(checkSchedule(trace,{peers:true}).matched,false);
+});
+
+test('a previous duel report blocks the run before staging or loading geometry', t=>{
+  const source=mkdtempSync(join(tmpdir(),'zonem-stale-report-'));
+  t.after(()=>rmSync(source,{recursive:true,force:true}));
+  const root=join(source,'unused');
+  writeFileSync(join(source,'duel.json'),'{"passed":true}');
+  const child=spawnSync(process.execPath,['harness/native-duel.mjs','--live','--source',source,
+    '--root',root,'--checkpoint',root,'--geometry',root],{encoding:'utf8'});
+  assert.equal(child.status,1);
+  assert.match(child.stderr,/without a previous duel report/);
+  assert.equal(existsSync(root),false);
 });

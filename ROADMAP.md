@@ -10,7 +10,7 @@ For every task and follow-up, trace the [original PvP and xrRazom paths](docs/re
 
 ## Release scope
 
-- **Private playtest available.** The signed [0.6.1 packages](docs/releases.md) cover the current two-player test. Use disposable characters. The forwarded connection still needs verification from an outside network.
+- **Private playtest available.** The [0.6.5 packages](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.6.5-playtest.1) are available. A remote friend joined the previous build. Use disposable characters. Verify the updated build on two independent PCs, including terrain in Cordon and Garbage.
 - **Limited public alpha candidate.** Keep the initial scope to two players in Cordon and Garbage. Test independent PCs, launcher updates, different zones, repeatable combat and revives, item ownership through interrupted transfers, and reconnects after a server restart. Publish supported and unsupported actions with the build. Avoid promising shared progression or larger groups until verified.
 - **Full core release.** The remaining gates include a single persistent NPC world across active maps, general inventory and progression, renderer-free hosting, and a supported player count established under real load.
 

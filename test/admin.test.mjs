@@ -324,3 +324,33 @@ test('POSIX rejects a writable delegated response directory', { skip: process.pl
   assert.equal(existsSync(join(moderator, 'endpoint.json')), false);
   assert.equal((await adminCommand(f.root, 'status')).state, 'ready');
 });
+
+test('receipt replacement between lookup and open retries the read without resubmitting', async t=>{
+  const {default:fs}=await import('node:fs');
+  const {syncBuiltinESMExports}=await import('node:module');
+  const f=fixture(t);
+  f.start();
+  const receipts=join(f.control,'receipts.json');
+  writeFileSync(receipts,'[]\n');
+  let swaps=0;
+  const open=fs.openSync;
+  const intercepted=t.mock.method(fs,'openSync',function(file,...args) {
+    if(file===receipts && !swaps){
+      swaps++;
+      const tmp=join(f.control,'replacement.tmp');
+      writeFileSync(tmp,'[]\n');
+      fs.renameSync(tmp,receipts);
+    }
+    return open.call(this,file,...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    const answer=await adminCommand(f.root,'ban','guest');
+    assert.equal(answer.code,'changed');
+    assert.equal(swaps,1);
+    assert.equal(f.audit().filter(e=>e.outcome==='accepted').length,1);
+  } finally {
+    intercepted.mock.restore();
+    syncBuiltinESMExports();
+  }
+});

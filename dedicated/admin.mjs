@@ -72,12 +72,14 @@ function regular(info) {
   return info?.isFile() && info.nlink === 1;
 }
 
+class ReplacedFile extends Error {}
 function checkedFile(path, flags, previous) {
   const fd = openSync(path, flags | noFollow, 0o600);
   try {
     const info = fstatSync(fd);
-    if (!regular(info) || (previous && (info.dev !== previous.dev || info.ino !== previous.ino)))
-      throw Error('Expected a regular file with one directory entry.');
+    if (!regular(info)) throw Error('Expected a regular file with one directory entry.');
+    if (previous && (info.dev !== previous.dev || info.ino !== previous.ino))
+      throw new ReplacedFile('The file was replaced before opening.');
     return fd;
   } catch (error) {
     closeSync(fd);
@@ -495,7 +497,13 @@ export async function adminCommand(directory, action, id, { role = 'owner', valu
   }
   const deadline = Date.now() + maxAge;
   do {
-    const current = JSON.parse(readBounded(receiptsPath, 16 * 1024));
+    // An atomic receipt publication may change the file between lstat and open.
+    // Revalidate it from scratch on the next poll. Never resubmit the action.
+    let current;
+    try { current = JSON.parse(readBounded(receiptsPath, 16 * 1024)); }
+    catch (error) {
+      if (!(error instanceof ReplacedFile)) throw error;
+    }
     const answer = Array.isArray(current) && current.find((item) => item?.epoch === epoch && item.requestId === request.requestId);
     if (answer && ['accepted', 'completed', 'failed'].includes(answer.outcome) &&
         typeof answer.code === 'string' && /^[a-z-]{1,32}$/.test(answer.code))
