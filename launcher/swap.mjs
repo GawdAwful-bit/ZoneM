@@ -15,7 +15,7 @@ const launcherFiles = new Set([
 const launcherDirectories = new Set(['tools', 'licenses', 'payload']);
 const localFiles = new Set(['update-source.json', 'ZoneM-directory.json']);
 const gameScripts = new Map(
-  ['zonem.script', 'zonem_render.script', 'zonem_loot.script'].map((name) => [
+  ['zonem.script', 'zonem_render.script', 'zonem_loot.script', 'zonem_admin.script'].map((name) => [
     `payload/client/gamedata/scripts/${name}`,
     `Game/gamedata/scripts/${name}`,
   ]),

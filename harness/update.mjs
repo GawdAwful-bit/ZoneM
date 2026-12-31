@@ -26,7 +26,7 @@ if (arg === 'parent') {
   execFileSync(join(process.env.ProgramFiles, '7-Zip/7z.exe'), ['x', '-o' + root, resolve(arg)], {
     windowsHide: true,
   });
-  const existingScripts=['zonem.script','zonem_render.script','zonem_loot.script'].filter(name=>
+  const existingScripts=['zonem.script','zonem_render.script','zonem_loot.script', 'zonem_admin.script'].filter(name=>
     existsSync(join(root,'payload/client/gamedata/scripts',name)));
   assert.ok(existingScripts.includes('zonem.script') && existingScripts.includes('zonem_render.script'));
   const doc = await available(root, source);
@@ -56,11 +56,11 @@ if (arg === 'parent') {
   // used on the first Join after updating the Windows launcher.
   const controller=await import(pathToFileURL(join(root,'controller.mjs')));
   if(controller.verifyGameScripts)controller.verifyGameScripts();
-  for (const name of ['zonem.script', 'zonem_render.script', 'zonem_loot.script'])
+  for (const name of ['zonem.script', 'zonem_render.script', 'zonem_loot.script', 'zonem_admin.script'])
     assert.deepEqual(
       readFileSync(join(root, 'Game/gamedata/scripts', name)),
       readFileSync(join(root, 'payload/client/gamedata/scripts', name)),
     );
   assert.equal(await available(root, source), null);
-  console.log('Full upgrade passed. All three scripts verified and saves, profile and invite preserved.');
+  console.log('Full upgrade passed. All four scripts verified and saves, profile and invite preserved.');
 }

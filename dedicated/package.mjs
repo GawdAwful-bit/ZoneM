@@ -45,6 +45,7 @@ for (const file of [
   'setup.bat',
   'backup.mjs',
   'admin.mjs',
+  'admin-items.json',
   'backup.bat',
   'restore.bat',
   'provision.mjs',

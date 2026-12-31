@@ -24,7 +24,7 @@ The owner can delegate moderation or status to separate local OS accounts. The e
 
 | Role | Commands | Filesystem access |
 | --- | --- | --- |
-| `owner` | `status`, `ban`, `unban`, `stop`, `restart` | Private `.admin` directory |
+| `owner` | `status`, `ban`, `unban`, `stop`, `restart`, `god`, `noclip`, `give` | Private `.admin` directory |
 | `moderator` | `status`, `ban`, `unban` | Read `.admin-roles/moderator` output. Write requests inside `.admin-roles/moderator/inbox`. |
 | `observer` | `status` | Read `.admin-roles/observer` output. There is no request inbox. |
 
@@ -45,9 +45,28 @@ The `ban` and `unban` commands update the configured `bannedFile`. Player IDs ar
 
 `stop` and `restart` use the dedicated server's normal shutdown callback. A lifecycle reply of `accepted` means the callback was dispatched. Use `status` to check when the replacement is `ready`, or the audit log to verify completion or failure. Existing players reconnect once the new server is ready. World database, worker saves, and backups are managed by the server's existing shutdown and backup paths. [Backup and restore](backups.md)
 
+## Owner playtest controls
+
+Use the player's case-sensitive ID. `god` and `noclip` require `on` or `off`. `give` requires an item section from the server's `admin-items.json` catalog and a decimal count from 1 to 10. The section token accepts 1 to 64 lowercase ASCII letters, digits, and underscores.
+
+```powershell
+.\node.exe .\admin.mjs god guest-1 on
+.\node.exe .\admin.mjs noclip guest-1 off
+.\node.exe .\admin.mjs give guest-1 medkit 2
+```
+
+A `completed` receipt with code `queued` confirms that the server accepted the request for delivery. Check the player's result for confirmation from the game. An unavailable or declining handler returns a `failed` receipt and the CLI exits with code 1. Check the result before retrying a grant.
+
+When the server supplies a player report callback, `.admin/players.json` updates once a second. It contains `updatedAt` in Unix milliseconds and a `players` list with `id`, `name`, `god`, `noclip`, `supported`, and `result` for each player. `supported` indicates whether the player can receive playtest controls, and `result` describes the latest action. A graceful stop removes the report. After a crash, use `status` and the report timestamp to check freshness.
+
+### Reference behavior
+
+- Vanilla PvP binds `g_god` and `g_no_clip` to local actor flags behind build gates. The deathmatch purchase handler resolves the sending client and actor for match inventory changes. ZoneM uses three fixed owner actions and leaves player eligibility and item validation to the server. [Console registrations](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/console_commands.cpp#L1976-L1984), [deathmatch server event handler](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/game_sv_deathmatch_process_event.cpp#L6-L27)
+- xrRazom gates the same flags in its console and sends typed item-spawn facts from the host to peers. The pinned Monolith release registers `g_god` with `-dbg` and gates `g_no_clip` to debug builds. ZoneM lets the game confirm whether it could apply a typed request and reports that result separately from queue acceptance. [xrRazom console gates](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/console_commands.cpp#L2992-L3011), [xrRazom item replication](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom/sync/xrr_item_facts_host.cpp#L276-L294), [Monolith console gates](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/console_commands.cpp#L2926-L2945)
+
 ## Audit and command limits
 
-`.admin/audit.ndjson` records the UTC time, action, request ID, outcome, and player ID for ban changes. Invalid requests produce rate-limited rejection entries without copying their contents. The log preserves accepted requests and the outcomes of completed actions across restarts. Once the audit reaches its 16 MiB limit, the server rejects new changes. Move the log to a private archive while the admin controller is stopped to resume with a fresh log.
+`.admin/audit.ndjson` records the UTC time, action, request ID, outcome, player ID for targeted actions, and the validated arguments for playtest actions. Invalid requests produce rate-limited rejection entries without copying their contents. The log preserves accepted requests and the outcomes of completed actions across restarts. Once the audit reaches its 16 MiB limit, the server rejects new changes. Move the log to a private archive while the admin controller is stopped to resume with a fresh log.
 
 Moderation writes `.admin/moderation.ndjson`, with a separate 16 MiB limit so it cannot fill the owner audit. The server records the moderation channel and does not attempt to identify an individual OS user from a request file. Only the owner has access to the audit files. Moderators receive their own command results in their role directory.
 

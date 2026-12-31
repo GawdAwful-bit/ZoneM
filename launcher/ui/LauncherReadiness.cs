@@ -21,7 +21,8 @@ internal static class LauncherReadiness
     static readonly string[] InstallerFiles =
     [
         "node.exe", "installer.mjs", "payload/client/gamedata/scripts/zonem.script",
-        "payload/client/gamedata/scripts/zonem_render.script", "payload/client/gamedata/scripts/zonem_loot.script"
+        "payload/client/gamedata/scripts/zonem_render.script", "payload/client/gamedata/scripts/zonem_loot.script",
+        "payload/client/gamedata/scripts/zonem_admin.script", "payload/dedicated/admin-items.json"
     ];
 
     static readonly string[] UpdaterFiles =
@@ -47,7 +48,7 @@ internal static class LauncherReadiness
             return GameState.Incomplete;
         }
 
-        // The controller supplies a missing loot script on first join after an older update.
+        // The controller supplies missing loot and admin scripts on first join after an older update.
         return GameFiles.All(file => IsPlainFile(game, file)) ? GameState.Installed : GameState.Incomplete;
     }
 

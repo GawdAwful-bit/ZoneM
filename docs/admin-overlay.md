@@ -24,9 +24,27 @@ Release **F8** while `AnomalyDX11` or the dashboard has focus to toggle it. Set 
 
 With `operatorReports=true`, fresh `health.json` data can show the aggregate player count and capacity. The health report contains no player roster. The dashboard does not scrape logs for player IDs or show raw CLI output.
 
+## Playtest controls
+
+Use the current server and launcher on both PCs. Choose **God mode** for damage protection. **Noclip** uses movement bindings, Jump to rise and Crouch to descend. Turn it off close to clear ground. Modes reset between sessions. Choose among [160 stock items](admin-items.md). Quantity counts objects, including whole ammo boxes. Treat grants as temporary playtest gear.
+
+Select an **Online player** to see their ID, God mode and Noclip state, and latest player result. Selecting a roster entry also fills the moderation ID field. You can still type an offline ID for **Ban** or **Unban**. While the panel is open, it reads `.admin/players.json` every second. Missing, malformed or stale rosters disable the playtest controls, as do players marked unsupported. The dashboard rechecks the player immediately before dispatch and keeps the item search and roster selection intact across routine updates.
+
+**God mode** and **Noclip** request the opposite of the displayed state. To grant an item, search its human name or section ID, select it, set the quantity from 1 to 10, and choose **Give item**. The catalog is read from `admin-items.json` next to the overlay and loaded on open and **Refresh**. It is a JSON object mapping lowercase stock section IDs to display names. A missing or empty catalog disables item grants. These three controls send their requests directly. The moderation and lifecycle confirmation prompts still apply.
+
+```text
+god ID on|off
+noclip ID on|off
+give ID SECTION COUNT
+```
+
+The CLI receipt `outcome=completed` with `code=queued` means the request entered the server queue. The overlay leaves the displayed toggle values tied to the roster and shows the player's latest reported result separately. The backend supplies `.admin/players.json` with an `updatedAt` Unix millisecond timestamp and `players` entries containing `id`, `name`, `god`, `noclip`, `supported`, and `result`. The overlay accepts snapshots up to three seconds old and tolerates one second of future clock skew. Use short operator-facing messages in `result`.
+
 ## Integration decisions
 
-- Vanilla X-Ray PvP and the pinned Monolith match client open `CUIMpAdminMenu` from `game_cl_mp.cpp::kSHOW_ADMIN_MENU` and checks the in-match administrator flag. `console_commands_mp.cpp::CCC_RadminCmd` sends network admin messages. This dashboard keeps the in-game shortcut and moderation workflow and delegates authority to ZoneM's local owner CLI.
+- Vanilla X-Ray PvP and the pinned Monolith match client open `CUIMpAdminMenu` from `game_cl_mp.cpp::kSHOW_ADMIN_MENU` and check the in-match administrator flag. `console_commands_mp.cpp::CCC_RadminCmd` sends network admin messages. This dashboard keeps the in-game shortcut and moderation workflow and delegates authority to ZoneM's local owner CLI.
 - xrRazom's `xrr_menu.script` calls `EndSession` through its in-game session owner. `xrr_link.cpp` handles connection cleanup through Steam networking. ZoneM keeps lifecycle ownership in its dedicated server. The dashboard submits fixed owner commands without opening a network listener, injecting into Anomaly, intercepting graphics, or installing input hooks.
+- Vanilla `CCC_ListPlayers` supplies session IDs for moderation and can print addresses. The dashboard uses the local roster's validated player IDs and limited display fields. Vanilla and Monolith `g_god` act on local actor flags, and vanilla's `CCC_NoClip` implementation is commented out. The dashboard delegates player-targeted toggles to the existing ZoneM CLI contract.
+- xrRazom exposes roster data through `xrr_net_script.cpp::GetPeerCount` and verifies a recipient and source-owned native item in `xrr_net_rpc.cpp::host_give_item` before completing a peer transfer. Its `AF_GODMODE_RT` is temporary protection during world entry. ZoneM keeps target selection, request scheduling and application evidence distinct. The overlay leaves actor mutation and grants to the dedicated service.
 
-`node --test test/admin-overlay.test.mjs` builds the GUI executable and checks configuration, key-release handling, fixed CLI invocation, redacted errors and health parsing with a dummy CLI. An offscreen rendering check displayed Ready from the running private server through the same CLI. The tray process started successfully. Game focus and toggling over fullscreen still need an interactive check. Use a windowed or borderless Anomaly session. A separate desktop window may sit behind exclusive fullscreen.
+`node --test test/admin-overlay.test.mjs` builds the GUI executable and checks configuration, key-release handling, fixed CLI invocation, redacted errors, health, roster freshness, catalog search, and queued receipts with a dummy CLI. An earlier dashboard check rendered Ready offscreen from a running private server and started the tray process. The [live game probe](playtest-powers.md) covers both modes and three grant types. Overlay focus still needs an interactive check. Use a windowed or borderless Anomaly session. A separate desktop window may sit behind exclusive fullscreen.

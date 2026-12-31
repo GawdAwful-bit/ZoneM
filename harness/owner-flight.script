@@ -1,0 +1,41 @@
+-- Disposable game only. Exercise the native bindings before simulating Jump.
+local actual_held, actual_fly = held, fly
+held = function(action)
+    actual_held(action)
+    return action == key_bindings.kJUMP and 1 or 0
+end
+fly = function(actor, now)
+    local ok, result = pcall(actual_fly, actor, now)
+    if not ok then
+        local f = io.open(path('flight-error.txt'), 'wb')
+        if f then f:write(tostring(result)); f:close() end
+        error(result)
+    end
+end
+
+local original_frame = frame
+local next_at, fired_at, hp
+function frame(now, active)
+    original_frame(now, active)
+    if not active or (next_at and now < next_at) then return end
+    next_at = now + 100
+    local actor = db.actor
+    if god() and not fired_at then
+        fired_at, hp = now, actor.health
+        local shot = hit()
+        shot.type, shot.power, shot.direction, shot.impulse = hit.fire_wound, 0.25, vector():set(0,0,1), 0
+        shot.draftsman, shot.weapon_id = actor, 65535
+        shot:bone('bip01_spine1')
+        actor:hit(shot)
+    end
+    local guns, ammo = 0, 0
+    actor:iterate_inventory(function(_, item)
+        if item:section() == 'wpn_ak74' then guns = guns + 1 end
+        if item:section() == 'ammo_5.45x39_fmj' then ammo = ammo + item:ammo_get_count() end
+    end, actor)
+    local f = io.open(path('powers-observed.txt'), 'wb')
+    if f then
+        f:write(string.format('%d %d %d %.6f %.6f\n', guns, ammo, fired_at and now-fired_at or -1, hp or 0, actor.health))
+        f:close()
+    end
+end

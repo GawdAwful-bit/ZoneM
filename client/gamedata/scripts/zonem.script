@@ -902,6 +902,7 @@ local scene_key, scene_seq, scene_serial, scene_last, scene_actions, won, sound_
 local downed,recover,revives,ally_hp=false,0,0,{}
 local restored_vitals,aid
 local function scene_reset()
+    if zonem_admin and zonem_admin.reset then pcall(zonem_admin.reset) end
     restored_vitals=nil
     if aid then aid.reset() end
     downed,recover,revives,ally_hp=false,0,0,{}
@@ -971,6 +972,11 @@ local function native_sound(p, section, serial)
 end
 local function before_death(_,flags)
     if not scene_key or not refreshed or time_global()-refreshed>1800 or not supported_level(level.name()) then return end
+    if zonem_admin and zonem_admin.god() then
+        flags.ret_value=false
+        db.actor.health=1
+        return
+    end
     if not downed then scene_action('down','actor',0) end
     db.actor.health=0.05
     flags.ret_value=false
@@ -1241,6 +1247,7 @@ local function hostile_hit(t)
     local seq=number(t[2])
     if not seq or seq<=strike_ack or downed or not db.actor:alive() then return end
     strike_ack=seq
+    if zonem_admin and zonem_admin.god() then return end
     local impact=hit()
     local kinds={hit.fire_wound,hit.wound,hit.strike}
     local kind=kinds[number(t[4])]
@@ -1965,6 +1972,12 @@ local function update()
     if rendering and not render_error then
         local ok, err = pcall(zonem_render.frame, now)
         if not ok then render_error = tostring(err) end
+    end
+    if rendering and zonem_admin and zonem_admin.frame then
+        local active = scene_key~=nil and refreshed~=nil and now>=refreshed and now-refreshed<1800
+            and db and db.actor and not downed
+        local ok, err = pcall(zonem_admin.frame, now, active and true or false)
+        if not ok then pcall(zonem_admin.reset) end
     end
     if rendering then crowd_sample(now) end
     if last_tick and now >= last_tick and now - last_tick < 100 then

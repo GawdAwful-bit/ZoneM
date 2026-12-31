@@ -127,7 +127,7 @@ export function measureWalk(frames) {
   return { movingFrames, pausedFrames, worstStallMs };
 }
 
-function disposableGame(root, _dir, npcWalk) {
+function disposableGame(root, _dir, npcWalk, powers) {
   if (process.platform !== 'win32') throw Error('Monolith crowd runs require Windows');
   const exe = join(root, 'bin', 'AnomalyDX11.exe');
   for (const path of [exe, join(root, 'fsgame.ltx'), join(root, 'gamedata', 'scripts', 'zonem.script'),
@@ -151,17 +151,26 @@ function disposableGame(root, _dir, npcWalk) {
   }
   const originalLayout = existsSync(layout) ? readFileSync(layout) : undefined;
   const originalVideo = existsSync(video) ? readFileSync(video) : undefined;
-  let boot, instrumented;
+  let boot;
+  const instruments = [];
   const renderer = join(root, 'gamedata', 'scripts', 'zonem_render.script');
-  const original = npcWalk && readFileSync(renderer);
+  function instrument(script, name) {
+    const stat = lstatSync(script);
+    if (!stat.isFile() || stat.nlink !== 1 || !inside(root, realpathSync(script)))
+      throw Error('Use a private, unshared copy of the game scripts');
+    const original = readFileSync(script);
+    const probe = readFileSync(new URL(name,import.meta.url));
+    const instrumented = Buffer.concat([original, Buffer.from('\n'), probe]);
+    instruments.push(() => {
+      if (!readFileSync(script).equals(instrumented)) throw Error('Script changed during instrumented run');
+      writeFileSync(script, original);
+    });
+    writeFileSync(script, instrumented);
+  }
   function restore() {
     const errors = [];
     for (const cleanup of [() => boot?.restore(),
-      () => {
-        if (!instrumented) return;
-        if (!readFileSync(renderer).equals(instrumented)) throw Error('Renderer changed during NPC probe');
-        writeFileSync(renderer, original);
-      },
+      ...instruments,
       () => originalLayout ? writeFileSync(layout, originalLayout) : rmSync(layout, { force: true }),
       () => originalVideo ? writeFileSync(video, originalVideo) : rmSync(video, { force: true }),
     ]) {
@@ -170,12 +179,8 @@ function disposableGame(root, _dir, npcWalk) {
     if (errors.length) throw new AggregateError(errors, 'Could not restore launcher test settings');
   }
   try {
-    if (npcWalk) {
-      if (lstatSync(renderer).nlink !== 1) throw Error('Use an unshared copy of the renderer');
-      const probe = readFileSync(new URL('./npc-walk.script', import.meta.url));
-      instrumented = Buffer.concat([original, Buffer.from('\n'), probe]);
-      writeFileSync(renderer, instrumented);
-    }
+    if (npcWalk) instrument(renderer, './npc-walk.script');
+    if (powers) instrument(join(dirname(renderer), 'zonem_admin.script'), './owner-flight.script');
     boot = prepareGame(root);
     const child = spawn(exe, boot.args, { cwd: root, stdio: 'ignore', windowsHide: true });
     let closed = false;
@@ -296,7 +301,9 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
     if (failure) throw failure;
   }
 
+  let observedKits;
   function event(msg) {
+    if (msg.type === 'native') observedKits = msg.inventory.kits?.medkit;
     if (msg.type === 'actor') actor = msg;
     if (msg.type === 'retry' || msg.type === 'outside') fail(Error(`Game client left the crowd session (${msg.type})`));
     if (msg.type !== 'state') return;
@@ -391,11 +398,12 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
     writeFileSync(join(dir, 'test.flag'), '', { flag: 'wx' });
     writeFileSync(join(dir, 'replica.txt'), 'client', { flag: 'wx' });
 
-    server = await startServer({ ...(options.npcWalk && { simulation: walkSimulation() }), host, port: 0, accounts, maxPlayers: cohort.length + 1, dbPath: ':memory:',
+    const adminItems = options.powers ? JSON.parse(readFileSync(new URL('../dedicated/admin-items.json', import.meta.url), 'utf8')) : undefined;
+    server = await startServer({ adminItems, ...(options.npcWalk && { simulation: walkSimulation() }), host, port: 0, accounts, maxPlayers: cohort.length + 1, dbPath: ':memory:',
       playtest: true, persistCharacters: false, maxVisible: cap });
     bridge = startBridge(dir, { host, port: server.port, id: viewerId, token: accounts[viewerId],
       build: PLAYTEST, run: token }, { onEvent: event, onError: fail });
-    game = await launchGame(root, dir, options.npcWalk);
+    game = await launchGame(root, dir, options.npcWalk, options.powers);
     game.exited.then(({ code, signal, error }) => {
       if (!expectExit) fail(error ?? Error(`Disposable game exited during ${phase} (${code ?? signal})`));
     });
@@ -403,6 +411,59 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
 
     await settle('baseline viewer telemetry', 0, () => actor?.level === map && !!viewer);
     await measure('baseline', options.baselineSeconds, 0);
+    if (options.powers) {
+      phase = 'owner controls';
+      const owner = () => server.getPlayers().find(p => p.id === viewerId);
+      const waitFor = async (label, ready) => {
+        const expires = performance.now() + 12000;
+        while (!ready()) {
+          poll();
+          if (performance.now() > expires) throw Error('Timed out verifying ' + label + ': ' + owner()?.result);
+          await sleep(50, undefined, {signal});
+        }
+      };
+      await waitFor('playtest support', () => owner()?.supported && Number.isInteger(observedKits));
+      const nativeResult = () => {
+        const file = join(dir, 'powers-observed.txt');
+        if (!existsSync(file)) return;
+        const line = readFileSync(file, 'utf8');
+        if (!line.endsWith('\n')) return;
+        const [guns, ammo, elapsed, beforeHit, hp] = line.trim().split(' ').map(Number);
+        return {guns, ammo, elapsed, beforeHit, hp};
+      };
+      await waitFor('native owner probe', nativeResult);
+      const initial = nativeResult();
+      const groundY = viewer.y;
+      report.powers = { before: observedKits, steps: [] };
+      for (const [action, value, count] of [['god','on'],['noclip','on'],['noclip','off'],['give','medkit',2],['give','wpn_ak74',1],['give','ammo_5.45x39_fmj',1],['god','off']]) {
+        if (!server.onPlaytest({id:viewerId,action,value,count})) throw Error('Rejected ' + action);
+        await waitFor(action, () => owner().result !== 'Waiting for game');
+        const result = owner();
+        report.powers.steps.push({action,value, result:result.result, god: result.god, noclip: result.noclip});
+        if (action === 'god' && value === 'on') {
+          await waitFor('god mode hit test', () => nativeResult()?.elapsed >= 500);
+          const {beforeHit, hp} = nativeResult();
+          report.powers.hit = {beforeHit,hp};
+          if (hp < beforeHit-0.001) throw Error('God mode allowed direct hit damage');
+        }
+        if (action === 'give' && value !== 'medkit') {
+          const field = value === 'wpn_ak74' ? 'guns' : 'ammo';
+          await waitFor('inventory grant of ' + value, () => nativeResult()?.[field] > initial[field]);
+          report.powers[field] = nativeResult()[field] - initial[field];
+        } else if (action === 'give') {
+          await waitFor('medkit inventory increase', () => observedKits >= report.powers.before + count);
+          report.powers.after = observedKits;
+        } else if (result.result !== 'Applied' || result[action] !== (value === 'on')) throw Error('Failed ' + action);
+        if (action === 'noclip' && value === 'on') {
+          await waitFor('server-observed flight', () => {
+            const error = join(dir, 'flight-error.txt');
+            if (existsSync(error)) throw Error(readFileSync(error, 'utf8'));
+            return viewer.y > groundY + 0.6;
+          });
+          report.powers.lift = viewer.y - groundY;
+        } else await sleep(250, undefined, {signal});
+      }
+    }
     phase = 'joining';
     for (let i = 0; i < cohort.length; i++) bots.push(openPeer(server.port, cohort[i], accounts[cohort[i]], i, viewer, fail));
     const target = Math.min(cap, cohort.length);
@@ -468,7 +529,7 @@ export function parseCrowdArgs(args) {
   const settings = { peers: [24, 1, maxPeers], seconds: [15, 0.5, 900], 'baseline-seconds': [3, 0.5, 120],
     'startup-ms': [120000, 500, 300000], 'min-samples': [30, 1, 5000], 'p95-ms': [undefined, 1, 60000] };
   const { values } = parseArgs({ args, options: { game: { type: 'string' }, output: { type: 'string' },
-    disposable: { type: 'boolean' }, 'npc-walk': { type: 'boolean' }, ...Object.fromEntries(Object.keys(settings).map((key) => [key, { type: 'string' }])) } });
+    disposable: { type: 'boolean' }, powers: { type: 'boolean' }, 'npc-walk': { type: 'boolean' }, ...Object.fromEntries(Object.keys(settings).map((key) => [key, { type: 'string' }])) } });
   if (!values.game || !values.output || !values.disposable)
     throw Error('Supply --game, --disposable, and a new --output report');
   const options = { game: resolve(values.game), output: resolve(values.output) };
@@ -479,6 +540,7 @@ export function parseCrowdArgs(args) {
       throw Error(`--${key} must be within ${min}–${max}`);
     options[key.replace(/-(\w)/g, (_, letter) => letter.toUpperCase())] = value;
   }
+  if (values.powers) options.powers = true;
   if (values['npc-walk']) {
     if (options.seconds + options.baselineSeconds > 30) throw Error('Use a short NPC walk of at most 30 seconds');
     options.npcWalk = true;
@@ -490,7 +552,7 @@ if (import.meta.main) {
   const args = process.argv.slice(2);
   if (args.includes('--help')) {
     console.log('Usage: node harness/crowd.mjs --game DIR --disposable --output REPORT [--peers N] [--seconds N] ' +
-      '[--npc-walk] [--baseline-seconds N] [--startup-ms N] [--min-samples N] [--p95-ms N]');
+      '[--npc-walk] [--powers] [--baseline-seconds N] [--startup-ms N] [--min-samples N] [--p95-ms N]');
   } else {
     const control = new AbortController();
     const interrupt = () => control.abort(Error('Crowd run interrupted'));

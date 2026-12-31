@@ -31,6 +31,12 @@ test('builds a GUI executable and checks WinForms-independent logic with the bun
       console.log(JSON.stringify({outcome:'completed', code:'changed'}));
     else if (process.argv.length === 3 && process.argv[2] === 'stop')
       console.log(JSON.stringify({outcome:'accepted', code:'stop'}));
+    else if (['god guest-1 on', 'noclip guest-1 off', 'give guest-1 ammo_9x18_fmj 10'].includes(process.argv.slice(2).join(' ')))
+      console.log(JSON.stringify({outcome:'completed', code:'queued'}));
+    else if (process.argv.slice(2).join(' ') === 'give guest-1 medkit 1') {
+      console.log(JSON.stringify({outcome:'failed', code:'private-result'}));
+      process.exitCode = 1;
+    }
     else {
       console.error('fixture-sensitive-text');
       process.exitCode = 1;
@@ -40,6 +46,7 @@ test('builds a GUI executable and checks WinForms-independent logic with the bun
   writeFileSync(checks, String.raw`
 using System;
 using System.IO;
+using System.Linq;
 
 internal static class Checks
 {
@@ -59,6 +66,13 @@ internal static class Checks
         var info = OwnerCli.Command(root, "ban", "guest-1");
         Check(info.FileName == Path.Combine(root, "node.exe") && info.Arguments == "admin.mjs ban guest-1" &&
             info.WorkingDirectory == root && !info.UseShellExecute && info.CreateNoWindow, "adjacent executable and working directory");
+        Check(OwnerCli.Command(root, "give", "guest-1", "medkit", 1).Arguments == "admin.mjs give guest-1 medkit 1", "give argument order");
+        try { OwnerCli.Command(root, "give", "guest-1", "medkit & whoami", 1); throw new Exception("unsafe section accepted"); }
+        catch (ArgumentException) { }
+        try { OwnerCli.Command(root, "give", "guest-1", "medkit", 11); throw new Exception("invalid count accepted"); }
+        catch (ArgumentException) { }
+        try { OwnerCli.Command(root, "god", "guest-1", "toggle"); throw new Exception("invalid toggle accepted"); }
+        catch (ArgumentException) { }
 
         var input = new KeyRelease();
         IntPtr game = new IntPtr(1), own = new IntPtr(2);
@@ -73,6 +87,11 @@ internal static class Checks
         Check(ready.State == "ready", "real CLI fixture status and stripped Node options");
         Check(OwnerCli.Run(root, "ban", "guest-1").GetAwaiter().GetResult().Message == "Player ban saved.", "fixed ban invocation");
         Check(OwnerCli.Run(root, "stop", null).GetAwaiter().GetResult().State == "stopping", "accepted stop is pending");
+        Check(OwnerCli.Run(root, "god", "guest-1", "on").GetAwaiter().GetResult().Message.StartsWith("Request queued"), "god is queued");
+        Check(OwnerCli.Run(root, "noclip", "guest-1", "off").GetAwaiter().GetResult().Message.StartsWith("Request queued"), "noclip is queued");
+        Check(OwnerCli.Run(root, "give", "guest-1", "ammo_9x18_fmj", 10).GetAwaiter().GetResult().Message.StartsWith("Request queued"), "give is queued");
+        var playtestFailure = OwnerCli.Run(root, "give", "guest-1", "medkit", 1).GetAwaiter().GetResult();
+        Check(playtestFailure.Message.Contains("rejected") && !playtestFailure.Message.Contains("private-result"), "safe playtest failure");
         var refused = OwnerCli.Run(root, "unban", "guest-1").GetAwaiter().GetResult();
         Check(!refused.Message.Contains("fixture-sensitive-text"), "raw stderr stays private");
         Check(OwnerCli.Parse("status", 0, "{state:", "private").State == null, "malformed JSON rejected");
@@ -83,6 +102,28 @@ internal static class Checks
         var update = DateTimeOffset.Parse("2026-01-01T00:00:10Z");
         Check(OwnerCli.Population(health, ready.StartedAt, update) == "2 / 20", "fresh aggregate health");
         Check(OwnerCli.Population(health, ready.StartedAt, update.AddMinutes(1)) == null, "ignore stale health");
+
+        var now = DateTimeOffset.UtcNow;
+        string guest = "{\"id\":\"guest-1\",\"name\":\"Guest\\nOne\",\"god\":true,\"noclip\":false,\"supported\":true,\"result\":\"Applied\\u202e\\u0007\"}";
+        string other = "{\"id\":\"other\",\"name\":\"Other\",\"god\":false,\"noclip\":false,\"supported\":false,\"result\":\"\"}";
+        string head = "{\"updatedAt\":" + now.ToUnixTimeMilliseconds() + ",\"players\":[";
+        string json = head + guest + "," + other + "]}";
+        Directory.CreateDirectory(Path.Combine(root, ".admin"));
+        File.WriteAllText(Path.Combine(root, ".admin", "players.json"), json);
+        var roster = OwnerCli.ReadRoster(root);
+        var chosen = roster.Find("guest-1", now);
+        Check(chosen.Name == "Guest One" && chosen.Result == "Applied" && chosen.God && !chosen.Noclip && chosen.Supported, "sanitized roster data");
+        Check(!roster.Find("other", now).Supported && roster.Find("Guest-1", now) == null &&
+            roster.Find("guest-1", now.AddSeconds(4)) == null, "selection is exact and expires");
+        Check(OwnerCli.ParseRoster(json, now.AddSeconds(4)) == null && OwnerCli.ParseRoster(json, now.AddSeconds(-2)) == null,
+            "reject stale and future rosters");
+        Check(OwnerCli.ParseRoster(head + guest + "," + guest + "]}", now) == null, "reject ambiguous roster IDs");
+
+        File.WriteAllText(Path.Combine(root, "admin-items.json"), "{\"medkit\":\"Medical Kit\",\"ammo_9x18_fmj\":\"9x18 FMJ\",\"Bad\":\"ignored\",\"empty\":false}");
+        var items = OwnerCli.ReadItems(root);
+        Check(items.Length == 2 && OwnerCli.FilterItems(items, "medical").Single().Section == "medkit" &&
+            OwnerCli.FilterItems(items, "FMJ").Single().Section == "ammo_9x18_fmj" &&
+            OwnerCli.FilterItems(items, "ammo_9").Single().Name == "9x18 FMJ", "search catalog by human name or section");
         Console.WriteLine("PASS headless overlay checks");
     }
 }

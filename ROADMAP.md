@@ -177,7 +177,8 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 
 ## 5. Persistence, operations and mod contracts · active
 
-- [x] Package a configurable F8 [host dashboard](docs/admin-overlay.md) for the local Windows server owner. Confirm focus and keyboard behavior during a live game.
+- [x] Package a configurable F8 [host dashboard](docs/admin-overlay.md) for the local Windows server owner. Use its online roster for [God mode, noclip and searchable stock items](docs/playtest-powers.md). Real game automation verified hit protection, flight and inventory readback.
+- [ ] Check overlay focus during internet play and exercise wall crossings with different collision shapes.
 
 - [x] Add consistent SQLite backup and guarded restore, opt-in local metrics and audit logging, and live access revocation.
 - [x] Register versioned module contracts, explicit query and command metadata, dependency ordering and transactional migrations. [Neutral contract tests](test/module-contracts.test.mjs) run without enabling the server-specific prototypes.

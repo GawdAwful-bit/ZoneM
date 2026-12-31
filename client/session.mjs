@@ -40,7 +40,7 @@ export function connect(
   socket.once('close', () => fail(Error('Server disconnected')));
   socket.once(encrypted ? 'secureConnect' : 'connect', () => {
     const { level, x, y, z, yaw } = pose;
-    const request = { type: 'join', v: 1, delta: true, id, token, level, x, y, z, yaw, build, run, ...(liveWorld && {liveWorld:true,pm:true}) };
+    const request = { type: 'join', v: 1, delta: true, id, token, level, x, y, z, yaw, build, run, ...(liveWorld && {liveWorld:true,pm:true,controls:1}) };
     try {
       send(identity ? authenticate(socket, request, identity, password) : request);
     } catch (error) {

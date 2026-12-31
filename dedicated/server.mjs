@@ -494,7 +494,10 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
       throw error;
     }
   }
+  const itemsPath = fileURLToPath(new URL('./admin-items.json', import.meta.url));
+  const adminItems = config.localAdmin && existsSync(itemsPath) ? JSON.parse(readFileSync(itemsPath, 'utf8')) : undefined;
   const server = await startServer({
+    adminItems,
     simulation,
     zones,
     ...(rotation && { rotation }),
@@ -687,6 +690,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     try {
       const {startAdmin}=await import('./admin.mjs');
       admin=startAdmin(directory,{
+        onPlaytest:server.onPlaytest, getPlayers:server.getPlayers,
         bannedFile:config.bannedFile,
         protectedPaths:[config.accounts,config.database,config.database+'-wal',config.database+'-shm',
           config.database+'-journal',config.log,config.tlsCert,config.tlsKey,config.passwordFile,config.directory,

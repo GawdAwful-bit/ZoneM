@@ -79,14 +79,15 @@ export function validYaw(m) {
   return !Object.hasOwn(m, 'yaw') || (Number.isFinite(m.yaw) && Math.abs(m.yaw) <= Math.PI + 1e-6);
 }
 
-export function move(player, m, now, geometry) {
+export function move(player, m, now, geometry, flying = false) {
   if (!Number.isSafeInteger(m.seq) || m.seq <= player.ack) return 'STALE_SEQUENCE';
   if (!validPosition(m)) return 'INVALID_POSITION';
   if (!validYaw(m)) return 'INVALID_YAW';
   if (m.flags !== undefined && (!Number.isInteger(m.flags) || m.flags < 0 || m.flags > 7))
     return 'INVALID_FLAGS';
   // A bounded distance budget tolerates network jitter without giving a bonus per packet.
-  const available = Math.min(16, player.credit + (now - player.movedAt) * 0.008);
+  const available = flying ? Math.min(32, player.credit + (now - player.movedAt) * 0.032) :
+    Math.min(16, player.credit + (now - player.movedAt) * 0.008);
   const p = player.pose;
   const distance = Math.hypot(p.x - m.x, p.y - m.y, p.z - m.z);
   if (distance > available) return 'TOO_FAST';

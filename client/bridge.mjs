@@ -195,7 +195,43 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     loading,
     lastPing = 0;
   const transferFile = join(directory, 'travel.txt');
+  const modFile = join(directory, 'mod.txt'), modAck = join(directory, 'mod-ack.txt');
+  let pendingMod, itemCatalog;
+  function clearMod() {
+    pendingMod = undefined;
+    for (const file of [modFile, modAck]) rmSync(file, {force:true});
+  }
+  function applyMod(msg) {
+    if (typeof msg.request !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(msg.request) ||
+        typeof msg.god !== 'boolean' || typeof msg.noclip !== 'boolean') throw Error('Invalid playtest control');
+    if (msg.section !== undefined) {
+      itemCatalog ??= JSON.parse(readFileSync(new URL('../dedicated/admin-items.json',import.meta.url),'utf8'));
+      if (typeof msg.section !== 'string' || !/^(?:[a-z0-9_]{1,64}|ammo_[0-9]{0,2}\.[0-9]{1,3}[a-z0-9_]{1,48})$/.test(msg.section) ||
+          !Object.hasOwn(itemCatalog,msg.section) || !Number.isInteger(msg.count) || msg.count<1 || msg.count>10)
+        throw Error('Invalid playtest item');
+    }
+    if (pendingTravel || !ready || loading || !connection) {
+      session.send({type:'playtestAck', request:msg.request, ok:false});
+      return;
+    }
+    if (msg.request===pendingMod) return;
+    clearMod();
+    const line = [msg.request, Number(msg.god), Number(msg.noclip), msg.section ?? '-', msg.section ? msg.count : 0].join(' ');
+    writeFileSync(modFile + '.tmp', line + '\n');
+    renameSync(modFile + '.tmp', modFile);
+    pendingMod = msg.request;
+  }
+  function pollMod() {
+    if (!pendingMod) return;
+    let text;
+    try { text=readFileSync(modAck,'utf8').trim(); }
+    catch (error) { if (error.code==='ENOENT') return; throw error; }
+    if (text !== pendingMod+' ok' && text !== pendingMod+' failed') return;
+    session.send({type:'playtestAck', request:pendingMod, ok:text.endsWith(' ok')});
+    clearMod();
+  }
   function resetScene() {
+    clearMod();
     connection = randomUUID();
     scene = lastScene = state = undefined;
     nativeSeq = -1;
@@ -211,6 +247,7 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     loot = new Map();
   function nativePoll() {
     if (!controlled || !ready || !connection) return;
+    pollMod();
     const pending=new Map([...loot].filter(([id,r])=>!r.id || !applied.has(receiptScope+id)));
     const text = writeScene(scene, connection, grants, pending, vitals, pm, kits);
     if (text !== lastScene) {
@@ -291,6 +328,7 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
   }
   function disconnect() {
     session?.close();
+    clearMod();
     if (loading) rmSync(transferFile, { force: true });
     serverLevel = loading = pendingTravel = undefined;
     scene = connection = lastScene = undefined;
@@ -304,6 +342,7 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     publish([]);
   }
   function receive(msg) {
+    if (controlled && msg.type === 'playtest') return applyMod(msg);
     if (msg.type === 'welcome' && controlled && msg.build !== PLAYTEST) throw Error('INCOMPATIBLE');
     if (controlled && msg.type === 'welcome')
       levels = ['l01_escape',...surfaceLevels.filter(l=>l!=='l01_escape' && Array.isArray(msg.levels) && msg.levels.includes(l))];

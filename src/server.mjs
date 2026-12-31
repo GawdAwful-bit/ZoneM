@@ -2,7 +2,7 @@ import { destination, enteringChanger } from './travel.mjs';
 import { createScene } from './scene.mjs';
 import net from 'node:net';
 import tls from 'node:tls';
-import { timingSafeEqual } from 'node:crypto';
+import { timingSafeEqual, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { indexWorld, validPosition, validYaw, move, PLAYTEST, cordonSpawn } from './world.mjs';
 import { openStore } from './store.mjs';
@@ -12,6 +12,55 @@ import { snapshot } from './replication.mjs';
 const validId = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(id);
 const validToken = (token) => typeof token === 'string' && /^[a-f0-9]{64}$/.test(token);
 const encode = (msg) => JSON.stringify(msg) + '\n';
+
+
+// Only the local owner CLI calls this function. A network acknowledgement
+// can confirm a server-issued request but cannot select its target or effect.
+export function ownerControls(players, items, isDown) {
+  function queue({ action, id, value, count }) {
+    const p = players.get(id);
+    if (!items || !p?.controls || !p.sceneReady || p.transfer || p.pendingPower ||
+        p.socket.destroyed || p.socket.writableEnded || p.socket.writableNeedDrain) return false;
+    const give = action === 'give';
+    if (give ? typeof value !== 'string' || !/^(?:[a-z0-9_]{1,64}|ammo_[0-9]{0,2}\.[0-9]{1,3}[a-z0-9_]{1,48})$/.test(value) || !Object.hasOwn(items, value) ||
+        !Number.isInteger(count) || count < 1 || count > 10 :
+        !['god','noclip'].includes(action) || !['on','off'].includes(value) || count !== undefined) return false;
+    if (isDown(id) && (give || value === 'on')) return false;
+    const command = {
+      type: 'playtest', request: randomUUID(),
+      god: action === 'god' ? value === 'on' : !!p.god,
+      noclip: action === 'noclip' ? value === 'on' : !!p.noclip,
+      ...(give && {section: value, count}),
+    };
+    p.pendingPower = command;
+    p.powerDeadline = performance.now() + 10000;
+    p.powerResult = 'Waiting for game';
+    p.socket.write(encode(command));
+    return true;
+  }
+  function confirm(p, msg) {
+    const command = p.pendingPower;
+    if (!command || msg.request !== command.request || typeof msg.ok !== 'boolean') return false;
+    p.pendingPower = undefined;
+    if (msg.ok) {
+      p.god = command.god;
+      p.noclip = command.noclip;
+      p.powerResult = command.section ? 'Given ' + command.count + ' x ' + command.section : 'Applied';
+    } else p.powerResult = 'Game could not apply the request';
+    return true;
+  }
+  function roster() {
+    return [...players.values()].map(p => {
+      if (p.pendingPower && performance.now() > p.powerDeadline) {
+        p.pendingPower = undefined;
+        p.powerResult = 'Unconfirmed. Check in game before retrying';
+      }
+      return { id: p.pose.id, name: p.pose.name ?? p.pose.id, god: !!p.god, noclip: !!p.noclip,
+        supported: !!(items && p.controls && p.sceneReady && !p.transfer), result: p.powerResult ?? '' };
+    });
+  }
+  return {queue, confirm, roster};
+}
 
 export async function startServer({
   port = 25370,
@@ -36,7 +85,7 @@ export async function startServer({
   onAudit = () => {},
   geometry,garbageGeometry,extraGeometry={},portals,packs,
   simulation,
-  zones, rotation,
+  zones, rotation, adminItems,
 } = {}) {
   if (typeof name !== 'string' || !name.trim() || name.length > 80 || /[\x00-\x1f]/.test(name))
     throw Error('Invalid server name');
@@ -94,6 +143,7 @@ export async function startServer({
   const scene = playtest ? createScene(geometryFor, zones?.simulation ?? simulation,persistVitals,persistCharacters?world?.ground:undefined,treatment) : undefined;
   const players = new Map(),
     connections = new Set();
+  const controls = ownerControls(players, playtest && adminItems, id => scene.down(id));
   const resumes = new Map();
   function audit(type, id) {
     try {
@@ -264,6 +314,7 @@ export async function startServer({
           movedAt: now,
           credit: 2,
           delta: m.delta === true,
+          controls: m.controls === 1 && m.liveWorld === true,
         };
         if (usingProfile) player.pose.name = m.name;
         if (world) {
@@ -319,6 +370,8 @@ export async function startServer({
         if (world) {
           send(world.clock());
         }
+      } else if (m.type === 'playtestAck') {
+        if (!controls.confirm(player, m)) return reject('INVALID_PLAYTEST_ACK');
       } else if (player.transfer) {
         if (m.type === 'ping') send({ type: 'pong', tick: metrics.tick });
       } else if (playtest && m.type === 'travel') {
@@ -330,6 +383,8 @@ export async function startServer({
           const releaseTarget=zones.retain?.(target.level);
           player.transfer = true;
           scene.transfer(player.pose.id);
+          player.god = player.noclip = player.sceneReady = false;
+          player.pendingPower = player.powerResult = undefined;
           const active = () =>
             !closing && !ended && !socket.destroyed && players.get(player.pose.id) === player;
           zones
@@ -368,7 +423,7 @@ export async function startServer({
             return send({ type: 'correction', pose: p });
           Object.assign(m, { x: p.x, y: p.y, z: p.z, flags: (p.flags ?? 0) | 1 });
         }
-        const code = move(player, m, now, geometryFor(player.pose.level));
+        const code = move(player, m, now, player.noclip ? undefined : geometryFor(player.pose.level), player.noclip === true);
         if (playtest && (code === 'TOO_FAST' || code === 'OBSTRUCTED')) {
           if (zones && (portals??{enteringChanger}).enteringChanger(player.pose, m)) return;
           metrics.rejected++;
@@ -390,6 +445,7 @@ export async function startServer({
             throw error;
           }
         }
+        if (player.god && m.inventory && typeof m.inventory === 'object') m.inventory.hp = 1;
         const frame = scene.update(player.pose, m, now, recipient ?
           grant => {
             const result=world.confirmLoot(player.characterId,grant);
@@ -405,6 +461,13 @@ export async function startServer({
             const track=player.gear.track();
             if(track.length)frame.track=track;
           }else if(recipient)frame.rewards=recipient.pending(player.characterId);
+          player.sceneReady = true;
+          if (player.god && frame.strikes) {
+            // Retire covered strikes while keeping the NPC target active.
+            const last = frame.strikes.at(-1);
+            if (last) (zones?.simulation ?? simulation)?.defend?.(player.pose, now, false, last.seq);
+            delete frame.strikes;
+          }
           send(frame);
         }
       } else if (m.type === 'command') {
@@ -538,6 +601,8 @@ export async function startServer({
   let closing;
   return {
     port: server.address().port,
+    onPlaytest: controls.queue,
+    getPlayers: controls.roster,
     stats: () => ({ ...metrics, online: players.size }),
     close() {
       return (closing ??= new Promise((resolve, reject) => {

@@ -1,0 +1,265 @@
+-- Actor-thread adapter for the ZoneM playtest mailbox.
+local mailbox = 'zonem/'
+local outcomes = {}
+local checked_ack, last_poll
+local actor_in_session, map_in_session
+local god_on, veto_bound = false, false
+local restore_native_god
+local flight
+local speed = 6 -- metres per second
+
+-- Native inventory classes from the stock debug item spawner. Check class
+-- rather than kind because kind is only a debug catalogue label.
+local item_classes = {}
+for class in ([[
+    ARTEFACT SCRPTART II_FOOD S_FOOD II_BOTTL II_BANDG II_MEDKI II_ANTIR
+    DET_SIMP DET_ADVA DET_ELIT DET_SCIE II_DOC EQ_PATCH II_ATTCH II_BTTCH
+    D_FLALIT S_PDA D_PDA E_HLMET EQU_HLMET EQ_BAKPK E_STLK EQU_STLK
+    AMMO AMMO_S S_OG7B S_VOG25 S_M209 WP_KNIFE WP_HPSA WP_PM WP_USP45
+    WP_ASHTG WP_BM16 WP_AK74 WP_GROZA WP_LR300 WP_VAL WP_SVD WP_SVU
+    WP_RG6 WP_RPG7 G_F1_S G_RGD5_S G_F1 G_RGD5
+    WP_SCOPE WP_SILEN WP_GLAUN S_WPN_MISC WP_BINOC II_BOLT
+]]):gmatch('%S+') do
+    item_classes[class] = true
+end
+
+local function path(name)
+    return getFS():update_path('$app_data_root$', mailbox .. name)
+end
+
+local function read(name, max)
+    local file = io.open(path(name), 'rb')
+    if not file then return end
+    local value = file:read(max + 1)
+    file:close()
+    if value and #value <= max then return value end
+end
+
+local function write_ack(line)
+    if read('mod-ack.txt', 64) == line then return end
+    local file = io.open(path('mod-ack.txt'), 'wb')
+    if not file then return end
+    file:write(line)
+    file:close()
+end
+
+local function uuid_key(value)
+    if value and #value == 36 and value:sub(9, 9) == '-' and value:sub(14, 14) == '-' and
+        value:sub(19, 19) == '-' and value:sub(24, 24) == '-' then
+        local hex = value:gsub('%-', '')
+        if #hex == 32 and hex:match('^%x+$') then return value:lower() end
+    end
+end
+
+local function valid_number(value)
+    return type(value) == 'number' and math.abs(value) <= 100000
+end
+
+local function actor_before_hit(_, _, flags)
+    if god_on and db and db.actor == actor_in_session then flags.ret_value = false end
+end
+
+local function restore_god()
+    god_on = false
+    if veto_bound then
+        local ok = pcall(UnregisterScriptCallback, 'actor_on_before_hit', actor_before_hit)
+        if ok then veto_bound = false end
+    end
+    if restore_native_god ~= nil then
+        local console = get_console()
+        if console:get_bool('g_god') ~= restore_native_god then
+            console:execute(restore_native_god and 'g_god on' or 'g_god off')
+        end
+        if console:get_bool('g_god') ~= restore_native_god then return false end
+        restore_native_god = nil
+    end
+    return true
+end
+
+local function set_god(enabled)
+    if not enabled then return restore_god() end
+    if god_on then return true end
+    local console = get_console()
+    local native = console:get_string('g_god')
+    if native == 'on' or native == 'off' then
+        if restore_native_god == nil then restore_native_god = console:get_bool('g_god') end
+        if not console:get_bool('g_god') then console:execute('g_god on') end
+        if not console:get_bool('g_god') then return false end
+    elseif not veto_bound then
+        RegisterScriptCallback('actor_on_before_hit', actor_before_hit)
+        veto_bound = true
+    end
+    god_on = true
+    return true
+end
+
+local function flight_start(actor, now)
+    if actor:get_current_holder() or not actor.set_actor_position then return end
+    local pos = actor:position()
+    if pos and valid_number(pos.x) and valid_number(pos.y) and valid_number(pos.z) then
+        return { x = pos.x, y = pos.y, z = pos.z, now = now }
+    end
+end
+
+local function held(action)
+    for index = 0, 1 do
+        local code = bind_to_dik(action, index)
+        if code and code > 0 then
+            local state = key_state(code)
+            if state == 1 or state == true then return 1 end
+        end
+    end
+    return 0
+end
+
+local function fly(actor, now)
+    if actor:get_current_holder() then flight = nil; return end
+    local dt = math.min(50, math.max(0, now - flight.now)) / 1000
+    flight.now = now
+    local view = device()
+    if not level.is_input_captured() and not view:is_paused() and not level.is_demo_record() then
+        local forward = held(key_bindings.kFWD) - held(key_bindings.kBACK)
+        local strafe = held(key_bindings.kR_STRAFE) - held(key_bindings.kL_STRAFE)
+        local rise = held(key_bindings.kJUMP) - held(key_bindings.kCROUCH)
+        local dir = view.cam_dir
+        local fx, fz = dir.x, dir.z
+        local len = math.sqrt(fx * fx + fz * fz)
+        if len < 0.001 then
+            local right = view.cam_right
+            fx, fz = -right.z, right.x
+            len = math.sqrt(fx * fx + fz * fz)
+        end
+        if len >= 0.001 then fx, fz = fx / len, fz / len
+        else fx, fz = 0, 1 end
+        local step = speed * dt / math.max(1, math.sqrt(forward * forward + strafe * strafe + rise * rise))
+        local x = flight.x + (fx * forward + fz * strafe) * step
+        local y = flight.y + rise * step
+        local z = flight.z + (fz * forward - fx * strafe) * step
+        if valid_number(x) and valid_number(y) and valid_number(z) then flight.x, flight.y, flight.z = x, y, z end
+    end
+    -- The second argument skips ForceTransform's collision correction.
+    -- The third clears velocity so gravity and key movement do not accumulate.
+    actor:set_actor_position(vector():set(flight.x, flight.y, flight.z), true, false)
+end
+
+local function item_allowed(section)
+    local ini = system_ini()
+    if not ini:section_exist(section) or not ini:line_exist(section, 'class') or
+        not ini:line_exist(section, 'inv_name') or not ini:line_exist(section, 'inv_weight') then return false end
+    return item_classes[ini:r_string(section, 'class')] == true
+end
+
+local function owns_item(item, id, section, owner)
+    return item and item.id == id and item.parent_id == owner and item:section_name() == section
+end
+
+local function apply(actor, now, want_god, want_flight, section, count)
+    if not actor:alive() then return false end
+    local sim, owner
+    if count > 0 then
+        if not item_allowed(section) then return false end
+        sim, owner = alife(), actor:id()
+        if not sim then return false end
+    end
+    local next_flight
+    if want_flight then
+        next_flight = flight or flight_start(actor, now)
+        if not next_flight then return false end
+    end
+    local old_god = god_on
+    local created = {}
+    local ok = pcall(function()
+        assert(set_god(want_god))
+        for _ = 1, count do
+            local item = alife_create_item(section, actor)
+            local id = item and item.id
+            assert(type(id) == 'number' and id >= 1 and id < 65535 and id % 1 == 0 and not created[id] and
+                owns_item(item, id, section, owner))
+            created[id] = true
+        end
+    end)
+    if not ok then
+        for id in pairs(created) do
+            pcall(function()
+                local item = sim:object(id)
+                if owns_item(item, id, section, owner) then alife_release(item) end
+            end)
+        end
+        pcall(set_god, old_god)
+        return false
+    end
+    flight = next_flight
+    return true
+end
+
+local function poll(actor, now)
+    if not checked_ack then
+        local old = read('mod-ack.txt', 64)
+        if old then
+            local token, outcome = old:match('^(%S+) ([a-z]+)\r?\n?$')
+            local key = uuid_key(token)
+            if key and (outcome == 'ok' or outcome == 'failed') then
+                outcomes[key] = outcome
+            end
+        end
+        checked_ack = true
+    end
+    local text = read('mod.txt', 160)
+    if not text then return end
+    local token = text:match('^(%S+)')
+    local key = uuid_key(token)
+    if not key then return end
+    if not outcomes[key] then
+        outcomes[key] = 'failed'
+        local _, god_bit, flight_bit, section, raw_count =
+            text:match('^(%S+) ([01]) ([01]) ([%w_.%-]+) (%d%d?)\r?\n?$')
+        local count = tonumber(raw_count)
+        if actor and count and ((section == '-' and raw_count == '0') or
+            (section ~= '-' and #section <= 96 and not section:find('__%d') and count >= 1 and count <= 10 and
+            raw_count == tostring(count))) then
+            local ok, applied = pcall(apply, actor, now, god_bit == '1', flight_bit == '1', section, count)
+            if ok and applied then outcomes[key] = 'ok' end
+        end
+    end
+    write_ack(token .. ' ' .. outcomes[key] .. '\n')
+end
+
+local function clear_modes()
+    actor_in_session, map_in_session, flight = nil, nil, nil
+    pcall(restore_god)
+end
+
+function reset()
+    clear_modes()
+    last_poll = nil
+    pcall(poll)
+end
+
+function frame(now, active)
+    if type(now) ~= 'number' or not (now >= 0 and now < math.huge) then reset(); return end
+    local actor = active == true and db and db.actor
+    local map = actor and level.name()
+    if not actor or not actor:alive() or not map then
+        if actor_in_session or flight or god_on or restore_native_god ~= nil or veto_bound then
+            reset()
+            return
+        end
+        actor = nil
+    elseif actor ~= actor_in_session or map ~= map_in_session then
+        if actor_in_session then reset() end
+        actor_in_session, map_in_session = actor, map
+    end
+    if not last_poll or now < last_poll or now - last_poll >= 100 then
+        last_poll = now
+        pcall(poll, actor, now)
+    end
+    if flight and actor and not pcall(fly, actor, now) then flight = nil end
+end
+
+function god()
+    return god_on
+end
+
+function noclip()
+    return flight ~= nil
+end

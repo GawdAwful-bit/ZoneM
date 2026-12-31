@@ -14,11 +14,13 @@ const banLimit = 1024 * 1024;
 const receiptLimit = 32;
 const auditLimit = 16 * 1024 * 1024;
 const playerId = /^[A-Za-z0-9_-]{1,40}$/;
+const itemSection = /^(?:[a-z0-9_]{1,64}|ammo_[0-9]{0,2}\.[0-9]{1,3}[a-z0-9_]{1,48})$/;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const moderation = new Set(['ban', 'unban']);
 const lifecycle = new Set(['stop', 'restart']);
+const playtest = new Set(['god', 'noclip', 'give']);
 const roleActions = new Map([
-  ['owner', new Set(['status', ...moderation, ...lifecycle])],
+  ['owner', new Set(['status', ...moderation, ...lifecycle, ...playtest])],
   ['moderator', new Set(['status', ...moderation])],
   ['observer', new Set(['status'])],
 ]);
@@ -197,17 +199,24 @@ function updateBan(path, action, id, protectedPaths, adminDir) {
   return 'changed';
 }
 
-function validCommand(action, id) {
-  return moderation.has(action) ? typeof id === 'string' && playerId.test(id) : lifecycle.has(action) && id === undefined;
+function validCommand(action, id, value, count) {
+  if (action === 'status' || lifecycle.has(action))
+    return id === undefined && value === undefined && count === undefined;
+  if (typeof id !== 'string' || !playerId.test(id)) return false;
+  if (moderation.has(action)) return value === undefined && count === undefined;
+  if (action === 'give')
+    return typeof value === 'string' && itemSection.test(value) && Number.isInteger(count) && count >= 1 && count <= 10;
+  return playtest.has(action) && (value === 'on' || value === 'off') && count === undefined;
 }
 
 function acceptedRequest(raw, epoch, now, role) {
   const request = JSON.parse(raw);
   if (!request || Object.getPrototypeOf(request) !== Object.prototype ||
-      !Object.keys(request).every((key) => ['action', 'id', 'requestId', 'epoch', 'createdAt'].includes(key)) ||
+      !Object.keys(request).every((key) => ['action', 'id', 'value', 'count', 'requestId', 'epoch', 'createdAt'].includes(key)) ||
       typeof request.requestId !== 'string' || !uuid.test(request.requestId) || request.epoch !== epoch ||
       !Number.isSafeInteger(request.createdAt) || request.createdAt > now + 1000 || now - request.createdAt > maxAge ||
-      !validCommand(request.action, request.id) || !roleActions.get(role).has(request.action))
+      request.action === 'status' || !validCommand(request.action, request.id, request.value, request.count) ||
+      !roleActions.get(role).has(request.action))
     throw Error('Invalid admin request.');
   return request;
 }
@@ -223,11 +232,14 @@ function loadReceipts(path) {
   ).map(({ epoch, requestId, outcome, code }) => ({ epoch, requestId, outcome, code }));
 }
 
-export function startAdmin(directory, { bannedFile, protectedPaths = [], onLifecycle, onError = () => {} } = {}) {
+export function startAdmin(directory, {
+  bannedFile, protectedPaths = [], onLifecycle, onPlaytest, getPlayers, onError = () => {},
+} = {}) {
   const dir = privateDir(directory, true);
   const root = dirname(dir);
   const owner = { role: 'owner', endpoint: join(dir, 'endpoint.json'), queue: join(dir, 'request.json'),
     receiptsPath: join(dir, 'receipts.json') };
+  const playersPath = join(dir, 'players.json');
   const delegated = [];
   for (const role of ['observer', 'moderator']) {
     try {
@@ -266,6 +278,18 @@ export function startAdmin(directory, { bannedFile, protectedPaths = [], onLifec
   }
   function report(code) {
     try { onError(code); } catch { /* Diagnostics cannot stop the server. */ }
+  }
+  function publishPlayers() {
+    try {
+      const current = JSON.parse(readBounded(owner.endpoint, requestLimit));
+      if (current?.epoch !== epoch) return;
+      const players = getPlayers().map(({ id, name, god, noclip, supported, result }) => ({
+        id, name, god, noclip, supported, result,
+      }));
+      replace(playersPath, { updatedAt: Date.now(), players });
+    } catch {
+      report('players-unavailable');
+    }
   }
   function rejectRequest(now, role) {
     if (now - (lastRejections.get(role) ?? -Infinity) < 5000) return;
@@ -330,9 +354,9 @@ export function startAdmin(directory, { bannedFile, protectedPaths = [], onLifec
         rejectRequest(now, role);
         return false;
       }
-      const { action, id, requestId, createdAt } = request;
+      const { action, id, value, count, requestId, createdAt } = request;
       seen.set(role + requestId, createdAt + maxAge);
-      const event = { action, requestId, ...(id === undefined ? {} : { id }) };
+      const event = { action, requestId, id, value, count };
       try {
         appendAudit(dir, { ...event, outcome: 'accepted' }, role);
       } catch {
@@ -370,9 +394,14 @@ export function startAdmin(directory, { bannedFile, protectedPaths = [], onLifec
       }
 
       let code;
-      try { code = updateBan(bannedFile, action, id, protectedFiles, dir); }
-      catch { code = 'ban-file-unavailable'; }
-      const outcome = ['changed', 'unchanged'].includes(code) ? 'completed' : 'failed';
+      if (playtest.has(action)) {
+        try { code = onPlaytest?.({ action, id, value, count }) === true ? 'queued' : 'failed'; }
+        catch { code = 'failed'; }
+      } else {
+        try { code = updateBan(bannedFile, action, id, protectedFiles, dir); }
+        catch { code = 'ban-file-unavailable'; }
+      }
+      const outcome = ['changed', 'unchanged', 'queued'].includes(code) ? 'completed' : 'failed';
       try { appendAudit(dir, { ...event, outcome, code }, role); }
       catch { report('audit-unavailable'); }
       receipt(channel, requestId, outcome, code);
@@ -397,14 +426,27 @@ export function startAdmin(directory, { bannedFile, protectedPaths = [], onLifec
   status('ready');
   const timer = setInterval(() => void poll().catch(() => report('control-unavailable')), pollMs);
   timer.unref();
+  let playersTimer;
+  if (typeof getPlayers === 'function') {
+    publishPlayers();
+    playersTimer = setInterval(publishPlayers, 1000);
+    playersTimer.unref();
+  }
 
   function close() {
     if (closed) return;
     closed = true;
     clearInterval(timer);
+    clearInterval(playersTimer);
     try {
       const current = JSON.parse(readBounded(owner.endpoint, requestLimit));
-      if (current?.epoch === epoch) status('stopped');
+      if (current?.epoch === epoch) {
+        if (playersTimer) {
+          try { unlinkSync(playersPath); }
+          catch (error) { if (error.code !== 'ENOENT') report('players-unavailable'); }
+        }
+        status('stopped');
+      }
     } catch {
       report('control-unavailable');
     }
@@ -427,8 +469,8 @@ function readEndpoint(path) {
   return result;
 }
 
-export async function adminCommand(directory, action, id, { role = 'owner' } = {}) {
-  if ((action !== 'status' || id !== undefined) && !validCommand(action, id)) throw Error('Invalid admin command or player ID.');
+export async function adminCommand(directory, action, id, { role = 'owner', value, count } = {}) {
+  if (!validCommand(action, id, value, count)) throw Error('Invalid admin command or player ID.');
   const actions = roleActions.get(role);
   if (!actions) throw Error('Unknown admin role.');
   if (!actions.has(action)) throw Error('This admin role cannot run the command.');
@@ -443,7 +485,7 @@ export async function adminCommand(directory, action, id, { role = 'owner' } = {
   const { epoch, state, startedAt } = readEndpoint(channel.endpoint);
   if (action === 'status') return { state, startedAt };
   if (state !== 'ready') throw Error('The admin endpoint is not ready.');
-  const request = { epoch, requestId: randomUUID(), createdAt: Date.now(), action, id };
+  const request = { epoch, requestId: randomUUID(), createdAt: Date.now(), action, id, value, count };
   const { queue, receiptsPath } = channel;
   try {
     temporaryWrite(queue, json(request), (temp) => linkSync(temp, queue), role === 'moderator' ? 0o640 : undefined);
@@ -475,9 +517,11 @@ async function main(args) {
     else role = value;
     args = args.slice(2);
   }
-  const [action, id, extra] = args;
-  if (extra !== undefined) throw Error('Unexpected admin command argument.');
-  const result = await adminCommand(directory, action, id, { role });
+  const [action, id, value, count] = args;
+  if (args.length > (action === 'give' ? 4 : playtest.has(action) ? 3 : 2))
+    throw Error('Unexpected admin command argument.');
+  if (action === 'give' && !/^(?:[1-9]|10)$/.test(count ?? '')) throw Error('Give needs a count from 1 to 10.');
+  const result = await adminCommand(directory, action, id, { role, value, count: count === undefined ? undefined : Number(count) });
   console.log(JSON.stringify(result));
   if (result.outcome === 'failed') process.exitCode = 1;
 }

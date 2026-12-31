@@ -45,7 +45,7 @@ test('mocked install stages both archives, preserves imports, and refuses an exi
   t.after(() => rm(root, { recursive: true, force: true }));
   const payload = path.join(root, 'payload/client/gamedata/scripts');
   await mkdir(payload, { recursive: true });
-  for (const name of ['zonem.script', 'zonem_render.script', 'zonem_loot.script']) await writeFile(path.join(payload, name), name);
+  for (const name of ['zonem.script', 'zonem_render.script', 'zonem_loot.script', 'zonem_admin.script']) await writeFile(path.join(payload, name), name);
   const archive = path.join(root, 'source.7z'),
     monolith = path.join(root, 'source.zip');
   await writeFile(archive, 'stock');
@@ -85,7 +85,7 @@ test('failed extraction cleans only its staging directory', async (t) => {
   t.after(() => rm(root, { recursive: true, force: true }));
   const payload = path.join(root, 'payload/client/gamedata/scripts');
   await mkdir(payload, { recursive: true });
-  for (const name of ['zonem.script', 'zonem_render.script', 'zonem_loot.script']) await writeFile(path.join(payload, name), name);
+  for (const name of ['zonem.script', 'zonem_render.script', 'zonem_loot.script', 'zonem_admin.script']) await writeFile(path.join(payload, name), name);
   await writeFile(path.join(root, 'keep'), 'safe');
   await assert.rejects(
     install(
@@ -110,7 +110,7 @@ test('insufficient space and interrupted Monolith download leave no partial game
   t.after(() => rm(root, { recursive: true, force: true }));
   const scripts = path.join(root, 'payload/client/gamedata/scripts');
   await mkdir(scripts, { recursive: true });
-  for (const name of ['zonem.script', 'zonem_render.script', 'zonem_loot.script']) await writeFile(path.join(scripts, name), name);
+  for (const name of ['zonem.script', 'zonem_render.script', 'zonem_loot.script', 'zonem_admin.script']) await writeFile(path.join(scripts, name), name);
   await assert.rejects(
     install({ root, archive: 'source.7z' }, { statfs: async () => ({ bavail: 24, bsize: 1024 ** 3 }) }),
     /25 GiB/,
@@ -166,7 +166,7 @@ async function existingFixture(t) {
   }
   const payload = path.join(root, 'payload/client/gamedata/scripts');
   await mkdir(payload, { recursive: true });
-  for (const name of ['zonem.script', 'zonem_render.script', 'zonem_loot.script']) await writeFile(path.join(payload, name), name);
+  for (const name of ['zonem.script', 'zonem_render.script', 'zonem_loot.script', 'zonem_admin.script']) await writeFile(path.join(payload, name), name);
   await writeFile(monolith, 'release');
   const options = { root, existing: path.join(source, 'AnomalyLauncher.exe'), monolith };
   const deps = {
@@ -258,7 +258,7 @@ test('existing importer refuses linked input directories and destinations inside
   const inside = path.join(source, 'launcher');
   const payload = path.join(inside, 'payload/client/gamedata/scripts');
   await mkdir(payload, { recursive: true });
-  for (const name of ['zonem.script', 'zonem_render.script', 'zonem_loot.script']) await writeFile(path.join(payload, name), name);
+  for (const name of ['zonem.script', 'zonem_render.script', 'zonem_loot.script', 'zonem_admin.script']) await writeFile(path.join(payload, name), name);
   await assert.rejects(install({ ...options, root: inside }, deps), /outside the source/);
   const textures = path.join(source, 'db/textures');
   const externalTextures = path.join(path.dirname(source), 'external textures');
