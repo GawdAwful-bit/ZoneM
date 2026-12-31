@@ -45,7 +45,7 @@ test('a moving target can leave the captured ray before ammo confirmation or mai
   });
   const crossed = {
     targetSamples: [{ ms: 0, x: 0 }, { ms: 200, x: 0.4 }],
-    atFire: 'stalker', atEnd: null, confirmedShots: 1, dispatched: false,
+    atFire: 'stalker', atEnd: null, confirmedShots: 1, dispatched: true,
   };
   assert.deepEqual(result.crossedBeforeConfirmation, {
     ...crossed, confirmationMs: 250, workerReplyMs: 100, observedMs: 300,
@@ -62,4 +62,10 @@ test('corrected loot replies and capped backoff recover the original receipt aft
   assert.equal(result.clearedSqliteLock.recovered, true);
   assert.deepEqual(result.correctedReply, { recovered: true, attempts: 1 });
   assert.deepEqual(result.persistentSqliteLock, { recovered: true, attempts: 7, writeWasBlocked: true });
+});
+
+test('bounded shot correction never turns a miss into a hit or follows a changed target',async()=>{
+  const { 'delayed-shot-guards': cases } = await runCombatReplay({ scenario:'delayed-shot-guards' });
+  assert.equal(Object.keys(cases).length,9);
+  for(const [cause, command] of Object.entries(cases)) assert.equal(command,'',cause);
 });

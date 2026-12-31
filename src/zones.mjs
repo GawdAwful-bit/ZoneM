@@ -91,8 +91,11 @@ export function createZones({ start, maxResident=Infinity, enabled=['l01_escape'
       return at(pose?.level)?.view(pose, now) ?? [];
     },
     defend(pose,...args) { return at(pose.level)?.defend?.(pose,...args); },
-    shoot(pose, action, now, geometry) {
-      return at(pose?.level)?.shoot(pose, action, now, geometry);
+    captureShot(pose,...args) {
+      return at(pose?.level)?.captureShot?.(pose,...args) ?? null;
+    },
+    shoot(pose, ...args) {
+      return at(pose?.level)?.shoot(pose, ...args);
     },
     inspectState(pose,...args) {return at(pose.level)?.inspectState?.(pose,...args);},
     loot(pose, action, now, geometry,...receipt) {

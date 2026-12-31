@@ -121,9 +121,10 @@ export function createScene(cordonGeometry, simulation, saveVitals, ground, trea
     } else if(player.confirm){
       const reserve=inventory.compatible??(inventory.weapon==='wpn_pm'?inventory.reserve:undefined);
       const frame={seq:m.seq,inventory:{...inventory,reserve},actions:intents};
-      for(const shot of player.confirm.update(pose,frame,now,!player.down)){
+      const capture = simulation?.captureShot && ((p,a)=>simulation.captureShot(p,a,now,geometry));
+      for(const shot of player.confirm.update(pose,frame,now,!player.down,capture)){
         player.shots++;
-        simulation?.shoot(shot.pose,shot.action,now,geometry);
+        simulation?.shoot(shot.pose,shot.action,now,geometry,shot.contact);
       }
     }
     if(player.down) saveVitals?.(id,0.05,player.recoverAt);

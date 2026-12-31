@@ -17,6 +17,14 @@ function transientReceiptError(error) {
     ['SQLITE_BUSY', 'SQLITE_LOCKED', 'EBUSY', 'EAGAIN'].includes(error?.code);
 }
 
+const depth = ([x,,z,dx,,dz],row) =>
+  ((row.x-x)*dx + (row.z-z)*dz) / Math.max(0.001,dx*dx+dz*dz);
+const heightAt = ([,y,,,dy],row,t) =>
+  Math.max(row.y+0.16,Math.min(row.y+(row.kind==='s'?1.72:0.9),y+t*dy));
+function clearContact(geometry,pose,[x,y,z],row,h) {
+  return !geometry || (geometry.clearShot ? geometry.clearShot({x,y,z},{...row,y:h}) : geometry.allows(pose,row));
+}
+
 // Use a capsule around the current host pose. Clients report their muzzle ray,
 // never a victim, damage value, NPC pose, loot section or quantity.
 export function trace(pose, ray, rows, geometry) {
@@ -30,13 +38,12 @@ export function trace(pose, ray, rows, geometry) {
   for (const row of rows) {
     if (row.hp <= 0) continue;
     const tall = row.kind === 's';
-    const height = tall ? 1.72 : 0.9;
     const radius = tall ? 0.33 : 0.48;
-    const t = ((row.x-x)*dx + (row.z-z)*dz) / Math.max(0.001,dx*dx+dz*dz);
+    const t = depth(ray,row);
     if (t <= 0 || t >= best) continue;
-    const h = Math.max(row.y+0.16, Math.min(row.y+height, y+t*dy));
+    const h = heightAt(ray,row,t);
     if (distance({x:x+t*dx,y:y+t*dy,z:z+t*dz},{...row,y:h}) > radius) continue;
-    if (geometry && !(geometry.clearShot ? geometry.clearShot({x,y,z},{...row,y:h}) : geometry.allows(pose,row))) continue;
+    if (!clearContact(geometry,pose,ray,row,h)) continue;
     best = t;
     victim = row;
   }
@@ -120,6 +127,30 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
   function matchesAuthority(row, authority) {
     return row && authority && row.id === authority.target && row.storyKey === authority.storyKey &&
       row.migrationRevision === authority.migrationRevision;
+  }
+  // Bind a contact to one worker and one host trace, never a client victim ID.
+  // An explicit null means the ray missed, including during worker startup.
+  const source = Symbol('worker');
+  function captureShot(pose,action,now,geometry) {
+    const target = trace(pose,action.ray,population.view(pose,now),geometry);
+    const row = target && population.get(target.id,now);
+    if (!row) return null;
+    return { source, at:now, authority:authorityOf(row), x:row.x, y:row.y, z:row.z,
+      kind:row.kind, section:row.section };
+  }
+  function validContact(item,row,now) {
+    const { contact, pose, ray, geometry } = item;
+    if (!matchesAuthority(row,contact.authority) || row.kind!==contact.kind || row.section!==contact.section) return false;
+    const rows = population.view(pose,now);
+    const current = trace(pose,ray,rows,geometry);
+    if (current) return current.id===row.id;
+    // At most one 250 ms scene sample and two 50 ms worker polls of slack.
+    // Recheck static cover at both endpoints and reject jumps or stale interest.
+    if (now-contact.at>350 || distance(row,contact)>1.2 || !rows.some(r=>r.id===row.id)) return false;
+    return [contact,row].every(point=> {
+      const t = depth(ray,point);
+      return t>0 && t<120 && clearContact(geometry,pose,ray,point,heightAt(ray,point,t));
+    });
   }
   function forgetList(viewer, authority) {
     if (viewer.bodyAuthority !== authority) return;
@@ -246,7 +277,7 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
         continue;
       }
       if (!row || (row.hp === 0) !== !!item.ticket) {settle(item,false); continue;}
-      if (item.verb === 'hit' && trace(item.pose, item.ray, population.view(item.pose, now), item.geometry)?.id !== item.target)
+      if (item.verb === 'hit' && !validContact(item,row,now))
         continue;
       if (item.verb === 'claim' && item.recordLoot && receiptWrites.length >= maxReceiptBacklog) {
         pending.unshift(item);
@@ -311,14 +342,13 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
       targets.set(pose.id,entry);
       return entry.strikes.map(({at,...hit})=>hit);
     },
-    shoot(pose,action,now,geometry) {
-      if (pending.length >= 64 || !/^wpn_[a-z0-9_]{1,59}$/.test(action.id)) return;
-      const target = trace(pose,action.ray,population.view(pose,now),geometry);
-      if (!target) return;
-      const row = registry && population.get(target.id, now);
-      if (registry && !row) return;
-      pending.push({verb:'hit',key:targets.get(pose.id)?.key,weapon:action.id,ray:[...action.ray],pose:{...pose},geometry,target:target.id,player:pose.id,at:now,
-        ...(row && { authority: authorityOf(row) })});
+    captureShot,
+    shoot(pose,action,now,geometry,contact=captureShot(pose,action,now,geometry)) {
+      if (pending.length >= 64 || !/^wpn_[a-z0-9_]{1,59}$/.test(action.id) ||
+          contact?.source !== source || now<contact.at || now-contact.at>1500) return;
+      pending.push({verb:'hit',key:targets.get(pose.id)?.key,weapon:action.id,ray:[...action.ray],
+        pose:{...pose},geometry,contact,target:contact.authority.target,player:pose.id,at:contact.at,
+        authority:contact.authority});
     },
     inspectState(pose,now,down,geometry,inventory) {
       const viewer=observe(pose,now,down,geometry,inventory);

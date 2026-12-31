@@ -436,9 +436,35 @@ async function movingTarget() {
   assert.equal(stillOnRay.dispatched, true);
   for (const result of [crossedBeforeConfirmation, crossedWhileQueued]) {
     assert.equal(result.atEnd, null);
-    assert.equal(result.dispatched, false);
+    assert.equal(result.dispatched, true);
   }
   return { stillOnRay, crossedBeforeConfirmation, crossedWhileQueued };
+}
+
+async function delayedShotGuards() {
+  const results = {};
+  for (const mode of ['late','miss','dead','changed','blocked','nearer','vanished','teleport','new-cover']) {
+    results[mode] = await inReplay(({ origin, zones, now, step }) => {
+      const actor = pose('alpha');
+      let covered = mode === 'blocked';
+      const geometry = {clearShot:()=>!covered};
+      const scene = createScene(geometry, zones.simulation);
+      const shooter = player({ scene, now }, actor);
+      origin.population(row('stalker',{x:mode==='miss'?1:0, z:4}));
+      step();
+      shooter.update();
+      shooter.update({actions:[shotAt(actor)]});
+      if (mode === 'blocked' || mode === 'new-cover') covered = !covered;
+      const after = row('stalker',{x:mode==='miss'?0:mode==='teleport'?5:0.4, z:4,
+        hp:mode==='dead'?0:1, section:mode==='changed'?'other':'stalker'});
+      origin.population(...(mode==='vanished'?[]:[after]), ...(mode==='nearer'?[row('other')]:[]));
+      step(mode==='late'?450:200);
+      shooter.update({rounds:7});
+      step();
+      return origin.command();
+    });
+  }
+  return results;
 }
 
 async function strikeLag() {
@@ -549,6 +575,7 @@ const cases = new Map([
   ['story-fence', storyFence],
   ['shot-lag', shotLag],
   ['moving-target', movingTarget],
+  ['delayed-shot-guards', delayedShotGuards],
   ['strike-lag', strikeLag],
   ['receipt-recovery', receiptRecovery],
 ]);

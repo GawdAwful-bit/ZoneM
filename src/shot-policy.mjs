@@ -40,7 +40,7 @@ export function createShotPolicy({ windowMs = 1200, section='wpn_pm' } = {}) {
     acceptedCounts.clear();
   }
 
-  function update(pose, frame, now, canShoot = true) {
+  function update(pose, frame, now, canShoot = true, capture) {
     if (!validPose(pose) || (actor !== undefined && pose.id !== actor) || !Number.isFinite(now) || now < lastAt ||
         !frame || !integer(frame.seq, 0, Number.MAX_SAFE_INTEGER) || frame.seq <= lastFrame ||
         !Array.isArray(frame.actions) || frame.actions.length > maxBatch) return [];
@@ -107,8 +107,10 @@ export function createShotPolicy({ windowMs = 1200, section='wpn_pm' } = {}) {
       // Keep the server pose at intent arrival. A later sample can confirm
       // consumption even after the shooter has moved or turned.
       const { id, level, x, y, z, yaw } = pose;
-      pending.push({ action: { type: 'shot', id: section, seq: action.seq, count, ray: [...ray] },
-        pose: { id, level, x, y, z, yaw }, receivedAt: now });
+      const intent = { action: { type: 'shot', id: section, seq: action.seq, count, ray: [...ray] },
+        pose: { id, level, x, y, z, yaw }, receivedAt: now };
+      if (capture) intent.contact = capture(intent.pose, intent.action);
+      pending.push(intent);
     }
 
     const approved = [];
