@@ -18,7 +18,7 @@ const fixture = async (t) => {
 const xml = (text) => text.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
 
 test('Windows launcher detects game and bundle readiness and classifies exact installer inputs',
-  { skip: process.platform !== 'win32' || !hasNet8, timeout: 60000 }, async (t) => {
+  { skip: process.platform !== 'win32' || !hasNet8, timeout: 135000 }, async (t) => {
     const root = await fixture(t);
     const project = join(root, 'ReadinessFixture.csproj');
     const source = fileURLToPath(new URL('../launcher/ui/LauncherReadiness.cs', import.meta.url));
@@ -96,8 +96,11 @@ Check(LauncherReadiness.ClassifyDrop(Path.Combine(root, "ZoneM.zip")) == DropKin
 
 Console.WriteLine("Launcher readiness fixture passed.");
 `);
-    const { stdout } = await run('dotnet', ['run', '--project', project, '--no-launch-profile', '--', root, linkedRoot],
-      { cwd: root, windowsHide: true, timeout: 45000 });
+    // Allow a cold SDK build on a shared runner without hiding a hung readiness check.
+    const options = { cwd: root, windowsHide: true };
+    await run('dotnet', ['build', project, '--nologo'], { ...options, timeout: 110000 });
+    const { stdout } = await run('dotnet', [join(root, 'bin', 'Debug', 'net8.0', 'ReadinessFixture.dll'), root, linkedRoot],
+      { ...options, timeout: 10000 });
     assert.match(stdout, /Launcher readiness fixture passed/);
   });
 
