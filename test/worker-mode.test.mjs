@@ -91,6 +91,10 @@ test('pinned Monolith patch preflights and applies in a disposable checkout', {
   assert.match(device, /!skipWorkerRender && b_is_Active && Begin\(\)[\s\S]+seqRender\.Process\(rp_Render\)[\s\S]+End\(\);[\s\S]+secondary_tasks\.wait\(\)/);
   assert.match(device, /load_screen_renderer\.start\(b_wait_user_input && !IsZoneMWorkerMode\(\)\)/);
   assert.match(device, /workerFrameStart \+ std::chrono::milliseconds\(16\)/);
+  const level = readFileSync(join(root, 'src/xrGame/Level.cpp'), 'latin1');
+  assert.match(level, /if \(!IsZoneMWorkerMode\(\)\)\s+return false;/);
+  assert.match(level, /GetEnvironmentVariableW\(L"ZONEM_WORKER_ACTIVE_OBJECTS", value, 2\) == 1/);
+  assert.match(level, /GameID\(\) != eGameIDSingle \|\| zoneMUpdateActiveObjects\)\s+psDeviceFlags.set\(rsDisableObjectsAsCrows, true\);/);
   if (!process.env.ZONEM_MONOLITH_TEST_CHECKOUT)
     assert.throws(() => workerMode(reference, { apply: true }), /local reference is read-only/);
 });

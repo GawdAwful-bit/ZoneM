@@ -121,6 +121,20 @@ ENGINE_API CRenderDevice Device;`],
     ['\t\tu32 prev_mode = g_screenmode;\n\t\tCCC_Token::Execute(args);',
       '\t\tif (IsZoneMWorkerMode())\n\t\t\treturn;\n\t\tu32 prev_mode = g_screenmode;\n\t\tCCC_Token::Execute(args);'],
   ],
+  ['src/xrGame/Level.cpp']: [
+    ['\tif (GameID() != eGameIDSingle)\n\t\tpsDeviceFlags.set(rsDisableObjectsAsCrows, true);', `	// Test the multiplayer active-object workload without changing ALife game type.
+	static const bool zoneMUpdateActiveObjects = [] {
+		if (!IsZoneMWorkerMode())
+			return false;
+		wchar_t value[2] = {};
+		const bool enabled = GetEnvironmentVariableW(L"ZONEM_WORKER_ACTIVE_OBJECTS", value, 2) == 1 && value[0] == L'1';
+		if (enabled)
+			Log("* ZoneM worker: multiplayer active-object updates enabled");
+		return enabled;
+	}();
+	if (GameID() != eGameIDSingle || zoneMUpdateActiveObjects)
+		psDeviceFlags.set(rsDisableObjectsAsCrows, true);`],
+  ],
   ['src/Layers/xrRenderDX10/dx10HW.cpp']: [
     ['void CHW::updateWindowProps(HWND m_hWnd)\n{', `void CHW::updateWindowProps(HWND m_hWnd)
 {
