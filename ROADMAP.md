@@ -210,6 +210,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [ ] Validate weapon use, ammunition, damage, hazards, healing, death and corpse state on the server. Test simultaneous hits and latency compensation.
 - [x] Add a [read-only task probe](docs/progression.md) for Fanatic’s tutorial with Lua and log tests. Native validation remains open.
 - [x] Confirm the [Fanatic tutorial acceptance callbacks](docs/progression.md) in a real isolated Cordon worker with a separate observer for Lua status, native task state and story flags.
+- [x] Verify [owner-specific tutorial state](docs/progression.md#character-bound-acceptance-and-reconnect) across a server restart with SQLite and two TCP logins. Native save and client display remain separate checks.
 - [ ] Synchronize world interactions, dialogue and baseline progression. Test conflicts and resynchronization after a client reload.
 
 ## 5. Persistence, operations and mod contracts · active

@@ -87,7 +87,7 @@ export async function startServer({
   onAudit = () => {},
   geometry,garbageGeometry,extraGeometry={},portals,packs,
   simulation,
-  zones, rotation, adminItems, stashPlacement,
+  zones, rotation, adminItems, stashPlacement, training,
 } = {}) {
   if (typeof name !== 'string' || !name.trim() || name.length > 80 || /[\x00-\x1f]/.test(name))
     throw Error('Invalid server name');
@@ -120,6 +120,8 @@ export async function startServer({
   ])
     if (!Number.isInteger(value) || value < min || value > max)
       throw Error('Invalid server simulation setting');
+  if (training!==undefined && (!playtest || !persistCharacters || typeof training?.snapshot!=='function'))
+    throw Error('Native training requires a persistent playtest world and a trusted observer');
   let stashAccounts, stashDbPath;
   if (stashPlacement !== undefined && stashPlacement?.enabled !== false) {
     const policy = stashPlacement;
@@ -374,6 +376,7 @@ export async function startServer({
           }
         }
         if(player.characterId) {
+          player.training=training?.snapshot(world.worldId,player.characterId);
           player.vitals=world.vitals(player.characterId);
           if(player.vitals?.recoverAt!=null)
             downUntil=now+Math.max(0,player.vitals.recoverAt-Date.now());
@@ -403,6 +406,7 @@ export async function startServer({
           spawn,
           characterId: player.characterId,
           worldId: world?.worldId,
+          ...(player.training && {training:player.training}),
           ...(player.ammunition && {pm:player.ammunition.initial,kits:player.firstAid.initial}),
           ...(player.awaitVitals && {vitals:{hp:player.vitals.hp,down:downUntil!==undefined}}),
           restored: !!character?.spawn,
@@ -520,6 +524,10 @@ export async function startServer({
             const last = frame.strikes.at(-1);
             if (last) (zones?.simulation ?? simulation)?.defend?.(player.pose, now, false, last.seq);
             delete frame.strikes;
+          }
+          if(training && player.characterId) {
+            player.training??=training.snapshot(world.worldId,player.characterId);
+            if(player.training)frame.training=player.training;
           }
           send(scenePacket(player,frame));
           if (stashScene) {
