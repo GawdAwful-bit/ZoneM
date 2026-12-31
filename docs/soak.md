@@ -80,3 +80,16 @@ Both phases finished with 64 connected clients. Neither recorded a stream failur
 ### Windows runner timing
 
 Two cold PowerShell processes timed out during the same hosted Windows job. The CI-only checks now allow 15 seconds for startup and CI limits Windows test-file concurrency to two. The firewall check still reads the generated port with `-CheckConfig`. The synthetic process check still requires valid CPU and memory values. Normal worker sampling retains its three-second deadline. Both checks passed locally. A source search for GetProcessTimes and GetProcessMemoryInfo in CoP, xrRazom and Monolith engine and core code found no equivalent Windows CI process sampler. CoP's allocator timing is internal to the process.
+
+## 0.6.5 repeat on December 31
+
+Windows, Node 24.18.0, one disposable native Cordon worker and 64 local synthetic connections. The 7,500-second traffic run passed in 7,527.8 seconds including setup and shutdown. Use the [host runner](../harness/soak.mjs) with `--seconds 7500 --clients 64 --hz 4 --spread 36 --churn-ms 2500 --sample-ms 5000 --timeout-ms 8000` and a new output file. The machine also ran other native trials during part of this run.
+
+| 62.5-minute phase | NPC frames | Reconnects | Tick rate | Overruns | Worst tick | p99 local RTT | Worst local RTT |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Crowded | 927,210 | 1,494 | 19.94 Hz | 8 | 265.5 ms | ≤10 ms | 795.9 ms |
+| Distributed | 927,842 | 1,494 | 19.94 Hz | 5 | 95.3 ms | ≤10 ms | 657.0 ms |
+
+All 64 peers received NPCs in both phases. Stream failures, stale source events, skipped server snapshots and movement rejections were zero. Both phases had a p95 local RTT at or below 5 ms. Outbound server counters reached 977,304,937 and 1,091,481,135 bytes respectively. The worker's 1,433 process samples peaked at 5.07 GiB private memory and 2.15 GiB resident. The worst-case delays still exceed an interactive frame budget. These results do not measure real combat capacity or external latency.
+
+CoP and pinned Monolith buffer server sends through `xrServer::SendTo_LL`. xrRazom's `xrr_net_health.cpp` maintains a peer latency estimate. ZoneM measures each application reply over its own TCP protocol and samples the worker process separately.

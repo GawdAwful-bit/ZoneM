@@ -78,6 +78,19 @@ test('dry run preflights routes, includes the baseline, and creates no workers o
   assert.equal(readFileSync(join(directory, 'server.cfg'), 'utf8'), original);
 });
 
+test('adding Garbage preserves an explicit Cordon combat policy, target limit and stock portal data',async t=>{
+  const {directory,original,options,loadPortals,oldCordon,portalDir}=await fixture(t,{keepCordon:true});
+  write(directory,'server.cfg',original+'npcCombat=true\r\nnpcTargetLimit=12\r\n');
+  const result=await provisionZones(options,{loadPortals});
+  const config=loadConfig(directory);
+  assert.equal(config.npcCombat,true);
+  assert.equal(config.npcTargetLimit,12);
+  assert.equal(config.simulationGame,oldCordon);
+  assert.ok(config.garbageGame && config.garbageGame!==oldCordon);
+  assert.equal(config.portalDir,portalDir);
+  assert.ok(result);
+});
+
 test('provision keeps the existing Cordon and configures stock paths with verified optional geometry', async (t) => {
   const { options, directory, portalDir, geometryDir, oldCordon, original, loadPortals, game } =
     await fixture(t, { keepCordon: true });

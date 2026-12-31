@@ -107,7 +107,8 @@ function plan(options, { loadRouteCatalogue, verifyGeometry }) {
   requireFile(configPath);
   const original = readFileSync(configPath);
   const config = loadConfig(directory);
-  if (config.npcCombat) throw Error('Disable npcCombat before enabling persistent map workers.');
+  // Combat is already an explicit server option. Each managed map receives
+  // its own connector, target namespace and stock level cross table.
   const selected = typeof requested === 'string' ? requested.split(',').map((level) => level.trim()) : [];
   if (!selected.length || selected.some((level) => !surfaceLevels.includes(level)) ||
     new Set(selected).size !== selected.length)
