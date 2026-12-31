@@ -11,9 +11,10 @@ function readScene(data, connection) {
   const [header, ...lines] = data.trimEnd().split('\n');
   const [key, seq, hp, weapon, loaded, reserve] = header.split(' ');
   if (key !== connection || !Number.isSafeInteger(+seq) || !sceneID(weapon)) return;
-  const actions = [];
+  const actions = [], received=[];
   for (const line of lines.slice(0, -1)) {
     const [type, id, x, y, z, yaw, health, last] = line.split(' ');
+    if (type==='l' && /^[0-9a-f-]{36}$/.test(id) && received.length<8) received.push(id);
     if (type === 'a' && sceneID(y))
       actions.push({
         seq: +id,
@@ -29,6 +30,7 @@ function readScene(data, connection) {
     seq: +seq,
     inventory: { hp: +hp, weapon, loaded: +loaded, reserve: +reserve },
     actions,
+    ...(received.length && {received}),
   };
   if (JSON.stringify(message).length <= 3900) return message;
 }
@@ -54,11 +56,11 @@ function writeScene(frame, connection, pending, loot) {
         !['m', 's'].includes(p.kind) ||
         typeof p.section !== 'string' ||
         !/^[a-zA-Z0-9_.-]{1,96}$/.test(p.section) ||
-        (p.target && !sceneID(p.target))
+        (p.target && !sceneID(p.target)) || (p.impact !== undefined && (!Number.isSafeInteger(p.impact) || p.impact<0 || p.impact>9999999999))
       )
         throw Error('Invalid NPC identity');
       lines.push(
-        ['n', p.id, p.x, p.y, p.z, p.yaw, p.hp, p.kind, p.section, p.model, p.target || '-'].join(' '),
+        ['n', p.id, p.x, p.y, p.z, p.yaw, p.hp, p.kind, p.section, p.model, p.target || '-', p.impact ?? 0].join(' '),
       );
     }
     for (const d of frame.drops) {
@@ -78,7 +80,7 @@ function writeScene(frame, connection, pending, loot) {
       lines.push(['p', p.id, p.hp, p.shots].join(' '));
     }
   }
-  for (const p of loot.values()) lines.push(['r', p.seq, p.section, p.count, p.condition, p.ammo].join(' '));
+  for (const p of loot.values()) lines.push(['r', p.id ?? p.seq, p.section, p.count, p.condition, p.ammo,p.scope ?? '-'].join(' '));
   for (const [id, count] of pending) lines.push(['w', id, count].join(' '));
   return lines.join('\n') + '\nEND\n';
 }
@@ -131,6 +133,7 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     scene,
     lastScene,
     nativeSeq = -1;
+  let receiptScope;
   let serverLevel,
     levels = ['l01_escape'],
     pendingTravel,
@@ -274,10 +277,12 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
       }
       if (![msg.ack, msg.revives, msg.recover].every((n) => Number.isSafeInteger(n) && n >= 0))
         throw Error('Invalid native status');
+      for (const [k,r] of loot) if(r.id) loot.delete(k);
+      if ((msg.rewards?.length ?? 0)>16) throw Error('Invalid loot batch');
       for (const r of msg.rewards ?? []) {
         if (
-          !Number.isSafeInteger(r.seq) ||
-          r.seq <= 0 ||
+          (r.id !== undefined ? !receiptScope || typeof r.id!=='string' || !/^[0-9a-f-]{36}$/.test(r.id)
+           : !Number.isSafeInteger(r.seq) || r.seq <= 0) ||
           typeof r.section !== 'string' ||
           !/^[a-zA-Z0-9_.-]{1,96}$/.test(r.section) ||
           !Number.isInteger(r.count) ||
@@ -292,11 +297,13 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
         )
           throw Error('Invalid loot response');
         if (loot.size >= 16) loot.delete(loot.keys().next().value);
-        loot.set(r.seq, r);
+        loot.set(r.id ?? r.seq, r.id ? {...r,scope:receiptScope} : r);
       }
       scene = msg;
     }
     if (msg.type === 'welcome') {
+      receiptScope = /^[0-9a-f]{32}$/.test(msg.worldId) && /^[0-9a-f-]{36}$/.test(msg.characterId)
+        ? msg.worldId+'-'+msg.characterId : undefined;
       failures = 0;
       retryAt = 0;
       ready = true;

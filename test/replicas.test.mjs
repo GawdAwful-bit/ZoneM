@@ -115,3 +115,32 @@ test('population eases over 200 ms, reads live attachment transforms and keeps p
   accept_population({},600)
   assert(not next(objects))
 `));
+
+test('stalkers and blind dogs react once to each host hit and resume locomotion', () => withReplicas(`
+  for _, kind in ipairs({'s','m'}) do
+    local function sample(serial,hp,x)
+      local target=row('target',x or 0,0,0,hp,kind,kind=='s' and human or dog)
+      target.impact=serial
+      return {target}
+    end
+    accept_population(sample(5,0.95),0)
+    local model=objects.zonem_population_target.body
+    assert(#model.motions==1)
+    accept_population(sample(5,0.91),100)
+    assert(#model.motions==1)
+    accept_population(sample(6,0.70),200)
+    local expected=kind=='s' and 'norm_critical_hit_torso_0' or 'critical_hit_torso_0'
+    assert(#model.motions==2 and model.motions[2]==expected)
+    accept_population(sample(6,0.69,0.5),400)
+    frame(500)
+    assert(#model.motions==2)
+    frame(600)
+    assert(#model.motions==3 and model.motions[3]~=expected)
+    accept_population(sample(7,0.47,0.5),750)
+    assert(#model.motions==4 and model.motions[4]==expected)
+    accept_population(sample(8,0,0.5),850)
+    frame(2000)
+    assert(#model.motions==5 and model.motions[5]~=expected)
+    clear()
+  end
+`));

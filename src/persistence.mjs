@@ -1,3 +1,4 @@
+import { openLoot } from './loot.mjs';
 import { randomUUID } from 'node:crypto';
 import { validPosition, validYaw } from './world.mjs';
 
@@ -60,5 +61,5 @@ export function openWorld(db) {
     }
   }
 
-  return { worldId, character, checkpoint, clock };
+  return { worldId, character, checkpoint, clock, loot:openLoot(db) };
 }

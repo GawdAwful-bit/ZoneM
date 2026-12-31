@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import {
   existsSync,
   mkdirSync,
@@ -9,6 +11,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -18,7 +21,8 @@ import { provisionWorker, startWorker } from '../dedicated/worker.mjs';
 const stockFiles = {
   'bin/AnomalyDX11.exe': 'Fixture text, not an executable',
   'db/configs/configs.db0': 'Stock archive fixture',
-  'fsgame.ltx': '$app_data_root$ = true | false | $fs_root$ | appdata\\\n',
+  'fsgame.ltx': '$app_data_root$ = true | false | $fs_root$ | appdata\\\n' +
+    '$game_saves$ = true | false | $app_data_root$ | savedgames\\ | *.scop\n',
   'gamedata/configs/axr_options.ltx': 'Stock settings',
   'gamedata/scripts/stock.script': 'Stock script',
 };
@@ -121,6 +125,96 @@ test('startup rejects unsupported levels before touching the destination', async
   assert.equal(existsSync(destination), false);
 });
 
+test('persistent workers commit complete stock saves, resume them, and preserve them through failures', async (t) => {
+  const { source, destination } = fixture(t);
+  provisionWorker(source, destination);
+  const level = 'l02_garbage';
+  const dir = join(destination, 'appdata', 'zonem');
+  const saves = join(destination, 'appdata', 'zonem_saves');
+  const manifest = join(saves, `zonem-${level}.json`);
+  const settings = join(destination, 'gamedata', 'configs', 'axr_options.ltx');
+
+  const spawnKey = Symbol.for('zonem-test-worker-spawn');
+  globalThis[spawnKey] = (_, args) => {
+    const child = new EventEmitter();
+    Object.assign(child, {
+      args,
+      exitCode: null,
+      signalCode: null,
+      close(code) {
+        this.exitCode = code;
+        this.emit('close', code, null);
+      },
+    });
+    queueMicrotask(() => child.emit('spawn'));
+    return child;
+  };
+  t.after(() => delete globalThis[spawnKey]);
+  const workerModule = new URL('../dedicated/worker.mjs?mock-save-spawn', import.meta.url).href;
+  const fakeSpawn = "export const spawn = (...args) => globalThis[Symbol.for('zonem-test-worker-spawn')](...args)";
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (context.parentURL === workerModule && specifier === 'node:child_process')
+        return { url: 'data:text/javascript,' + encodeURIComponent(fakeSpawn), shortCircuit: true };
+      return nextResolve(specifier, context);
+    },
+  });
+  let start;
+  try {
+    ({ startWorker: start } = await import(workerModule));
+  } finally {
+    hooks.deregister();
+  }
+
+  const first = await start(destination, { level, persist: true });
+  assert.equal(first.dir, dir);
+  assert.ok(first.child.args.includes('server(all/single/alife/new)'));
+  assert.match(readFileSync(settings, 'utf8'), /new_game_map = train_hangar/);
+  const firstStop = first.stop();
+  const stem = readFileSync(join(dir, 'quit.txt'), 'utf8').match(/^save (zonem_l02_garbage_[0-9a-f]{32})\n$/)[1];
+  write(saves, stem + '.scop', 'Native game state');
+  write(saves, stem + '.scoc', 'Stock script state');
+  write(dir, 'worker-saved.txt', stem + ' marshal\n');
+  first.child.close(0);
+  await firstStop;
+  const saved = readFileSync(manifest, 'utf8');
+  assert.deepEqual(JSON.parse(saved), {
+    version: 1, level, stem, size: 17,
+    sha256: createHash('sha256').update('Native game state').digest('hex'),
+    companion: { size: 18, sha256: createHash('sha256').update('Stock script state').digest('hex') },
+  });
+  assert.equal(readFileSync(settings, 'utf8'), 'Stock settings');
+
+  const resumed = await start(destination, { level, persist: true });
+  assert.ok(resumed.child.args.includes(`server(${stem}/single/alife/load)`));
+  assert.doesNotMatch(readFileSync(settings, 'utf8'), /character_creation|new_game_map|new_game_loadout/);
+  assert.equal(existsSync(join(dir, 'worker-saved.txt')), false);
+  const failedStop = resumed.stop();
+  resumed.child.close(0);
+  await assert.rejects(failedStop, /did not validate/);
+  assert.equal(readFileSync(manifest, 'utf8'), saved);
+
+  const interrupted = await start(destination, { level, persist: true });
+  const interruptedStop = interrupted.stop();
+  const interruptedStem = readFileSync(join(dir, 'quit.txt'), 'utf8').match(/^save (\w+)\n$/)[1];
+  write(saves, interruptedStem + '.scop', 'Uncommitted native generation');
+  write(dir, 'worker-saved.txt', interruptedStem + ' native\n');
+  interrupted.child.close(23);
+  await assert.rejects(interruptedStop, /did not exit cleanly/);
+  assert.equal(readFileSync(manifest, 'utf8'), saved);
+
+  write(saves, stem + '.scoc', 'Corrupted');
+  await assert.rejects(start(destination, { level, persist: true }), /Script save checksum mismatch/);
+  assert.equal(existsSync(join(destination, '.zonem-host.lock')), false);
+  const temporary = await start(destination, { level });
+  assert.ok(temporary.child.args.includes('server(all/single/alife/new)'));
+  const temporaryStop = temporary.stop();
+  assert.equal(readFileSync(join(dir, 'quit.txt'), 'utf8'), 'quit\n');
+  temporary.child.close(0);
+  await temporaryStop;
+  assert.equal(readFileSync(manifest, 'utf8'), saved);
+});
+
 for (const assigned of ['l01_escape', 'l02_garbage']) {
   test(`host publishes population and services the mailbox only in ${assigned}`, async () => {
     const lua = await Lua.create();
@@ -129,6 +223,11 @@ for (const assigned of ['l01_escape', 'l02_garbage']) {
       lua.ctx.source = readFileSync(new URL('../dedicated/zonem_host.script', import.meta.url), 'utf8');
       await lua.doString(String.raw`
         local now, current, files, callbacks = 0, assigned, {}, {}
+        local console, valid = {}, false
+        local stem = 'zonem_' .. assigned .. '_' .. string.rep('a', 32)
+        USE_MARSHAL = assigned == 'l02_garbage'
+        function get_console() return { execute = function(_, cmd) console[#console+1] = cmd end } end
+        function valid_saved_game(name) assert(name == stem); return valid end
         local other = assigned == 'l01_escape' and 'l02_garbage' or 'l01_escape'
         local radius = 750
         local sim = {switch_distance=function(_,value) radius=value or radius; return radius end,
@@ -148,7 +247,7 @@ for (const assigned of ['l01_escape', 'l02_garbage']) {
             close = function() return true end
           }
         end
-        db = { actor = { id = function() return 1 end }, storage = {[2] = {}} }
+        db = { actor = { id = function() return 1 end, alive = function() return true end }, storage = {[2] = {}} }
         local npc = {
           id = function() return 2 end,
           is_stalker = function() return true end,
@@ -191,6 +290,25 @@ for (const assigned of ['l01_escape', 'l02_garbage']) {
         update(assigned)
         assert(files['zonem/population-out.txt']:match('^2\n'))
         assert(files['zonem/results.txt'] == '2 none\n')
+
+        files['zonem/quit.txt'] = 'save ' .. stem .. '\n'
+        update(other)
+        assert(#console == 0)
+        update(assigned)
+        assert(#console == 1 and console[1] == 'save ' .. stem)
+        update(assigned)
+        assert(#console == 1 and not files['zonem/worker-saved.txt'])
+        valid = true
+        if USE_MARSHAL then
+          update(assigned)
+          assert(#console == 1 and not files['zonem/worker-saved.txt'])
+          files[stem .. '.scoc'] = 'state'
+        end
+        update(assigned)
+        assert(#console == 2 and console[2] == 'quit')
+        assert(files['zonem/worker-saved.txt'] == stem .. (USE_MARSHAL and ' marshal\n' or ' native\n'))
+        update(assigned)
+        assert(#console == 2)
       `);
     } finally {
       lua.global.close();

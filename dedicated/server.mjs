@@ -93,6 +93,8 @@ export function loadConfig(directory) {
     maxVisible: '47',
     persistCharacters: 'true',
     operatorReports: 'false',
+    localAdmin:'false',
+    persistSimulation:'false',
     enabledModules: '',
     accounts: 'accounts.json',
     bannedFile: 'bans.txt',
@@ -144,7 +146,7 @@ export function loadConfig(directory) {
   if (!!config.tlsCert !== !!config.tlsKey) throw Error('Set both tlsCert and tlsKey, or leave both empty');
   if (!config.tlsCert && !['127.0.0.1', '::1'].includes(config.host))
     throw Error('A non-loopback host requires tlsCert and tlsKey');
-  for (const key of ['public', 'allowProfiles', 'persistCharacters', 'operatorReports']) {
+  for (const key of ['public', 'allowProfiles', 'persistCharacters', 'operatorReports','localAdmin','persistSimulation']) {
     if (!['true', 'false'].includes(config[key])) throw Error(key + ' must be true or false');
     config[key] = config[key] === 'true';
   }
@@ -267,7 +269,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
       async start(level) {
         const path = level === 'l01_escape' ? config.simulationGame : config.garbageGame;
         if (!path) throw Error('No worker installed for ' + level);
-        const worker = await startWorker(path, { level });
+        const worker = await startWorker(path, { level,persist:config.persistSimulation });
         const instance = connectSimulation(worker.dir, level);
         let closing = false;
         async function stop() {
@@ -346,6 +348,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     throw error;
   });
   log(`${config.name} listening on ${config.host}:${server.port}`);
+  let admin;
   let stopping = false,
     banTimer,
     healthTimer,
@@ -448,6 +451,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
   async function stop() {
     if (stopping) return;
     stopping = true;
+    admin?.close();
     shuttingDown = true;
     clearTimeout(banTimer);
     clearInterval(healthTimer);
@@ -491,6 +495,29 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     stopOnSignal();
   };
   if (shuttingDown) onFailure();
+  if (config.localAdmin) {
+    try {
+      const {startAdmin}=await import('./admin.mjs');
+      admin=startAdmin(directory,{
+        bannedFile:config.bannedFile,
+        protectedPaths:[config.accounts,config.database,config.database+'-wal',config.database+'-shm',
+          config.database+'-journal',config.log,config.tlsCert,config.tlsKey,config.passwordFile,config.directory,
+          resolve(directory,'server.cfg'),healthPath].filter(Boolean),
+        async onLifecycle(action) {
+          if (stopping) throw Error('Already shutting down');
+          await stop();
+          if(action==='restart') {
+            try { await run(directory,{extensions,moduleSettings}); }
+            catch(error) {process.exitCode=1; throw error;}
+          }
+        },
+        onError:code=>console.warn('Local administration failed',code),
+      });
+    } catch (error) {
+      await stop();
+      throw error;
+    }
+  }
   return { server, stop };
 }
 

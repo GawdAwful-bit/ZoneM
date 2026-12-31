@@ -73,6 +73,16 @@ local function worker_resolve_id(npc)
     worker_init_sequence()
     worker_generation = worker_generation + 1
     local key = string.format('e%d_%s%08d', engine_id, worker_epoch, worker_generation)
+    -- Stock server entity storage follows the CSE through a native save.
+    if se_load_var and se_save_var then
+        local saved=se_load_var(engine_id,name,'zonem_entity')
+        if type(saved)=='table' and saved.name==name and saved.section==section and
+            type(saved.id)=='string' and saved.id:match('^e%d+_%d+$') and #saved.id<=64 and not worker_keys[saved.id] then
+            key=saved.id
+        else
+            se_save_var(engine_id,name,'zonem_entity',{id=key,name=name,section=section})
+        end
+    end
     worker_records[engine_id] = { key = key, name = name, section = section, kind = kind }
     worker_keys[key] = engine_id
     return key
@@ -144,6 +154,16 @@ local function worker_target(npc, kind)
     if enemy then return enemy:id() end
 end
 
+-- A native damage event is distinct from a sampled health change. Bleeding
+-- must not replay a flinch, and a new viewer starts at the current serial.
+local function worker_wounded(npc,amount)
+    if not worker_in_zone() or not npc or not worker_number(amount,10000) or amount<=0 then return end
+    if worker_id(npc) then
+        local record=worker_records[npc:id()]
+        record.impact=(record.impact or 0)+1
+    end
+end
+
 local function worker_sample(engine_id)
     local npc = level.object_by_id(engine_id)
     local key = npc and worker_resolve_id(npc)
@@ -175,7 +195,7 @@ local function worker_sample(engine_id)
     return {
         key = key, x = p.x, y = p.y, z = p.z, yaw = record.yaw or 0,
         hp = math.max(0, math.min(1, hp)), kind = record.kind, section = record.section,
-        model = record.model, target = target,
+        model = record.model, target = target, impact = record.impact,
     }
 end
 
@@ -204,6 +224,8 @@ local function worker_step(now)
         -- This affects only stock script enemy evaluations targeting the
         -- private actor. All other targets and native ALife scheduling remain.
         RegisterScriptCallback('on_enemy_eval', worker_ignore_actor)
+        RegisterScriptCallback('npc_on_hit_callback', worker_wounded)
+        RegisterScriptCallback('monster_on_hit_callback', worker_wounded)
         worker_callbacks = true
     end
 
@@ -227,7 +249,7 @@ local function worker_step(now)
     for _, row in ipairs(rows) do
         local target = row.target == actor_id and 'actor' or identities[row.target] or '-'
         lines[#lines + 1] = string.format('n %s %.4f %.4f %.4f %.8f %.5f %s %s %s %s',
-            row.key, row.x, row.y, row.z, row.yaw, row.hp, row.kind, row.section, row.model, target)
+            row.key, row.x, row.y, row.z, row.yaw, row.hp, row.kind, row.section, row.model, target) .. (row.impact and (' '..row.impact) or '')
     end
     if not worker_publish(lines) then return false end
     worker_seq = next_seq
@@ -501,7 +523,7 @@ end
 
 local zm_hurt_bones = {"bip01_spine", "bip01_spine1", "bip01_pelvis", "bip01"}
 
-local function apply_hit(npc, amount)
+local function apply_hit(npc, amount, ray)
     if type(amount) ~= "number" or amount ~= amount or amount <= 0 or amount > 10 then return false end
     local ok, queued = pcall(function()
         local target, actor = zm_death_target(npc)
@@ -516,15 +538,10 @@ local function apply_hit(npc, amount)
         end
         if not bone then return false end
 
-        local a, b = actor:position(), target:position()
-        local x, y, z = b.x-a.x, b.y-a.y, b.z-a.z
-        local length2 = x*x + y*y + z*z
-        local direction = vector():set(0, 1, 0)
-        if length2 > 1e-8 and length2 < math.huge then
-            local length = math.sqrt(length2)
-            direction:set(x/length, y/length, z/length)
-        end
-
+        local dx,dy,dz=ray:match('^ ([%d%.%-]+) ([%d%.%-]+) ([%d%.%-]+)$')
+        local x,y,z=tonumber(dx),tonumber(dy),tonumber(dz)
+        if not x or not y or not z or math.abs(x*x+y*y+z*z-1)>0.025 then return false end
+        local direction=vector():set(x,y,z)
         local impact = hit()
         impact.type = hit.wound
         impact.power = amount
@@ -544,7 +561,7 @@ local function respond(text)
     if f then f:write(text..'\n');f:close() end
 end
 
-local function serve(verb,npc,weapon)
+local function serve(verb,npc,weapon,ray)
     if verb=='loot' and not npc:alive() then
         for _,row in ipairs(body_items(npc)) do
             local class=ini_sys:r_string_ex(row.section,'class')
@@ -561,7 +578,7 @@ local function serve(verb,npc,weapon)
     elseif verb=='hit' and npc:alive() and weapon:match('^wpn_[%w_]+$') and ini_sys:section_exist(weapon) then
         local power=ini_sys:r_string_ex(weapon,'hit_power')
         local value=power and tonumber(power:match('^[%d%.]+'))
-        if value and value>0 and value<=10 and apply_hit(npc,value) then return 'hit' end
+        if value and value>0 and value<=10 and apply_hit(npc,value,ray) then return 'hit' end
     end
     return 'none'
 end
@@ -569,12 +586,52 @@ end
 local function commands()
     local line=read_file('commands.txt',256)
     if not line then return end
-    local seq,verb,id,weapon=line:match('^(%d+) (%a+) ([%w_]+) ([%w_%-]+)\n$')
+    local seq,verb,id,weapon,ray=line:match('^(%d+) (%a+) ([%w_]+) ([%w_%-]+)([^\n]*)\n$')
     if not seq or tonumber(seq)<=last_command then return end
     last_command=tonumber(seq)
     local npc=worker_lookup(id)
-    local ok,result=pcall(serve,verb,npc,weapon)
+    local ok,result=pcall(serve,verb,npc,weapon,ray)
     respond(seq..' '..(ok and result or 'error'))
+end
+
+local pending_save, quit_sent
+local function worker_shutdown()
+    if quit_sent then return true end
+    local request = read_file('quit.txt', 96)
+    if not request then return false end
+    if request == 'quit\n' then
+        quit_sent = true
+        get_console():execute('quit')
+        return true
+    end
+
+    if not worker_in_zone() then return true end
+    local prefix = 'zonem_' .. worker_level .. '_'
+    local stem = request:match('^save ([a-z0-9_]+)\n$')
+    if not stem or stem:sub(1, #prefix) ~= prefix or #stem ~= #prefix + 32 or
+        not stem:sub(#prefix + 1):match('^[0-9a-f]+$') then return true end
+    if not pending_save then
+        if not db.actor:alive() then return true end
+        pending_save = stem
+        get_console():execute('save ' .. stem)
+        -- The engine queues M_SAVE_GAME. Validate the new save on later updates.
+        return true
+    end
+    if pending_save ~= stem or not valid_saved_game(stem) then return true end
+    if USE_MARSHAL then
+        local companion = io.open(getFS():update_path('$game_saves$', stem .. '.scoc'), 'rb')
+        if not companion then return true end
+        local first = companion:read(1)
+        companion:close()
+        if not first then return true end
+    end
+    local f = io.open(path('worker-saved.txt'), 'wb')
+    if not f then return true end
+    local written = f:write(stem .. (USE_MARSHAL and ' marshal\n' or ' native\n'))
+    if not f:close() or not written then return true end
+    quit_sent = true
+    get_console():execute('quit')
+    return true
 end
 
 local last_step
@@ -582,7 +639,7 @@ local function run()
     local now=time_global()
     if last_step and now>=last_step and now-last_step<80 then return end
     last_step=now
-    if read_file('quit.txt',32) then get_console():execute('quit');return end
+    if worker_shutdown() then return end
     if not worker_in_zone() then return end
     commands()
     worker_step(now)

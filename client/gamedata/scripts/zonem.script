@@ -871,6 +871,44 @@ local function before_death(_,flags)
     downed=true
 end
 local nearest_body,aim_target,loot_probe
+local function mark_receipt(file,state)
+    local f=io.open(path(file),'wb')
+    if not f then return false end
+    local ok=f:write(state)
+    return f:close() and ok
+end
+
+local function receive_loot(t,acks)
+    local id,scope=t[2],t[7]
+    local key='r'..id
+    local persistent=scope and scope~='-'
+    local file
+    if persistent then
+        if #id~=36 or #scope~=69 or not id:match('^[a-f0-9%-]+$') or not scope:match('^[a-f0-9%-]+$') then return end
+        file='received-'..scope..'-'..id..'.txt'
+    end
+    if not won[key] then
+        local old=file and read_file(file,32)
+        if old=='done' then won[key]='done'
+        elseif old or (file and not mark_receipt(file,'applying')) then
+            won[key]='uncertain'
+            printf('ZoneM interrupted inventory delivery requires review %s',id)
+        else
+            won[key]='applying'
+            local before=read_file('test.flag',1024) and native_inventory()
+            local ok,reason=grant_native(t[3],number(t[4]),number(t[5]),number(t[6]))
+            if not ok then printf('ZoneM item delivery failed %s',tostring(reason))
+            elseif not file or mark_receipt(file,'done') then won[key]='done' end
+            if before then
+                local n=before.items[t[3]] or 0
+                local amount=number(t[4])*math.max(1,number(t[6]))
+                loot_probe={section=t[3],before=n,expected=n+amount,ok=ok,reason=reason}
+            end
+        end
+    end
+    if persistent and won[key]=='done' then acks[#acks+1]='l '..id end
+end
+
 local function loot_nearest()
     if nearest_body and not downed then scene_action('loot',nearest_body,0) end
 end
@@ -914,22 +952,13 @@ local function native_step(lvl,now)
     recover=tonumber(cooldown)
     if downed then db.actor.health=0.05 end
     ally_hp={}
-    local rows,drops={},{}
+    local rows,drops,receipts={},{},{}
     for line in data:gmatch('[^\n]+') do
         local t={}
         for v in line:gmatch('%S+') do t[#t+1]=v end
         if t[1]=='n' then
-            rows[#rows+1]={id=t[2],x=number(t[3]),y=number(t[4]),z=number(t[5]),yaw=number(t[6]),hp=number(t[7]),kind=t[8],section=t[9],model=t[10],target=t[11]}
-        elseif t[1]=='r' and not won['r'..t[2]] then
-            won['r'..t[2]]=true
-            local before=read_file('test.flag',1024) and native_inventory()
-            local ok,reason=grant_native(t[3],number(t[4]),number(t[5]),number(t[6]))
-            if not ok then printf('ZoneM item delivery failed %s',tostring(reason)) end
-            if before then
-                local n=before.items[t[3]] or 0
-                local amount=number(t[4])*math.max(1,number(t[6]))
-                loot_probe={section=t[3],before=n,expected=n+amount,ok=ok,reason=reason}
-            end
+            rows[#rows+1]={id=t[2],x=number(t[3]),y=number(t[4]),z=number(t[5]),yaw=number(t[6]),hp=number(t[7]),kind=t[8],section=t[9],model=t[10],target=t[11],impact=number(t[12]) or 0}
+        elseif t[1]=='r' then receive_loot(t,receipts)
         elseif t[1]=='d' then
             drops[#drops+1]={id=t[2],x=number(t[3]),y=number(t[4]),z=number(t[5]),count=number(t[6]),source=t[7]}
         elseif t[1]=='w' and not won[t[2]] then
@@ -973,6 +1002,7 @@ local function native_step(lvl,now)
     local lines={string.format('%s %d %.5f %s %d %d',scene_key,scene_seq,math.min(1,math.max(0,inv.hp)),
         inv.weapon,inv.loaded,inv.items.ammo_9x18_fmj or 0)}
     for _,a in ipairs(scene_actions) do lines[#lines+1]=string.format('a %d %s %s %d',a.seq,a.action,a.id,a.count)..a.coords end
+    for _,ack in ipairs(receipts) do lines[#lines+1]=ack end
     local f=io.open(path('native.txt'),'wb')
     if f then f:write(table.concat(lines,'\n')..'\nEND\n'); f:close() end
     return string.format('%d %d %d %d %d',0,#rows,0,#drops,scene_seq)

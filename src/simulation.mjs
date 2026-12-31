@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { createPopulation, populationLevel } from './population.mjs';
@@ -56,9 +57,13 @@ export function connectSimulation(dir,level = populationLevel) {
         if (active.verb === 'loot' && kind === 'item' && fields.length === 6 && section.test(sku) &&
             Number.isInteger(+count) && +count>0 && +count<=16 && +condition>=0 && +condition<=1 &&
             Number.isInteger(+ammo) && +ammo>=0 && +ammo<=100) {
-          const items = rewards.get(active.player) ?? [];
-          items.push({seq:active.seq, section:sku, count:+count, condition:+condition, ammo:+ammo});
-          rewards.set(active.player,items);
+          const grant={section:sku,count:+count,condition:+condition,ammo:+ammo};
+          if (active.recordLoot) active.recordLoot({id:active.receipt,...grant});
+          else {
+            const items = rewards.get(active.player) ?? [];
+            items.push({seq:active.seq,...grant});
+            rewards.set(active.player,items);
+          }
         }
         active = undefined;
       } else if (now - active.sentAt > 5000) {
@@ -73,7 +78,7 @@ export function connectSimulation(dir,level = populationLevel) {
       const file = join(dir,'commands.txt');
       const next = seq+1;
       try {
-        writeFileSync(file+'.tmp',[next,item.verb,item.target,item.weapon].join(' ')+'\n');
+        writeFileSync(file+'.tmp',[next,item.verb,item.target,item.weapon,...(item.ray ?? [])].join(' ')+'\n');
         renameSync(file+'.tmp',file);
       } catch (error) {
         if (!['EBUSY','EPERM','EACCES'].includes(error.code)) throw error;
@@ -103,14 +108,14 @@ export function connectSimulation(dir,level = populationLevel) {
     shoot(pose,action,now,geometry) {
       if (pending.length >= 64 || !/^wpn_[a-z0-9_]{1,59}$/.test(action.id)) return;
       const target = trace(pose,action.ray,population.view(pose,now),geometry);
-      if (target) pending.push({verb:'hit',weapon:action.id,target:target.id,player:pose.id,at:now});
+      if (target) pending.push({verb:'hit',weapon:action.id,ray:action.ray.slice(3).map(v=>v.toFixed(6)),target:target.id,player:pose.id,at:now});
     },
-    loot(pose,action,now,geometry) {
+    loot(pose,action,now,geometry,recordLoot) {
       if (pose.level !== level || !id.test(action.id) || pending.length >= 64 || pending.some((p)=>p.target===action.id) ||
           active?.target===action.id) return;
       const corpse = population.get(action.id,now);
       if (!corpse || corpse.hp !== 0 || distance(corpse,pose)>3 || (geometry && !geometry.allows(pose,corpse))) return;
-      pending.push({verb:'loot',weapon:'-',target:corpse.id,player:pose.id,at:now});
+      pending.push({verb:'loot',weapon:'-',recordLoot,receipt:randomUUID(),target:corpse.id,player:pose.id,at:now});
     },
     collect(player) {
       const items = rewards.get(player) ?? [];

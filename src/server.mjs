@@ -327,8 +327,21 @@ export async function startServer({
         if (code) return reject(code);
         metrics.moves++;
       } else if (scene && m.type === 'scene') {
-        const frame = scene.update(player.pose, m, now);
-        if (frame) send(frame);
+        const recipient = player.characterId && world?.loot;
+        if (recipient && m.received !== undefined) {
+          try {
+            recipient.acknowledge(player.characterId, m.received);
+          } catch (error) {
+            if (error instanceof RangeError) return reject('INVALID_RECEIPT',true);
+            throw error;
+          }
+        }
+        const frame = scene.update(player.pose, m, now, recipient ?
+          grant => recipient.enqueue(player.characterId,grant) : undefined);
+        if (frame) {
+          if (recipient) frame.rewards = recipient.pending(player.characterId);
+          send(frame);
+        }
       } else if (m.type === 'command') {
         const result = store.execute(player.pose.id, m);
         send({ type: 'result', request: typeof m.request === 'string' ? m.request : null, ...result });

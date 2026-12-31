@@ -130,3 +130,14 @@ test('accepts 2048 entities and rejects a larger population without replacing it
   assert.equal(pop.get('extra', 1), undefined);
   assert.deepEqual(pop.get('npc-2047', 1), rows.at(-1));
 });
+
+test('native hit serials survive repeated frames and malformed event fields never renew a snapshot',()=>{
+  const pop=createPopulation();
+  const sample=(seq,event)=>frame(seq,stalker).replace(' -\nEND',' - '+event+'\nEND');
+  assert.ok(pop.ingest(sample(1,7),0));
+  assert.equal(pop.get(stalker.id,0).impact,7);
+  for (const field of ['-1','0','x','7.2','5 6','12345678901'])
+    assert.equal(pop.ingest(sample(2,field),10),false);
+  assert.ok(pop.ingest(sample(2,7),20));
+  assert.equal(pop.get(stalker.id,20).impact,7);
+});

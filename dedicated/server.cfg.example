@@ -38,3 +38,7 @@ passwordFile=
 simulationGame=
 # Optional second private worker directory for Cordon to Garbage travel.
 garbageGame=
+# Save the worker's native world on a clean shutdown and resume it at next start.
+persistSimulation=false
+# Local operator CLI. Requires a private server folder. See docs/admin.md.
+localAdmin=false

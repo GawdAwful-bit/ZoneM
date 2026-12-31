@@ -29,6 +29,8 @@ const { values } = parseArgs({
     server: { type: 'string' },
     internet: { type: 'boolean', default: false },
     mutant: { type: 'boolean', default: false },
+    bandit: {type:'boolean',default:false},
+    reactions: {type:'boolean',default:false},
     combat: { type: 'boolean', default: false },
     worker: { type: 'string' },
     garbage: { type: 'string' },
@@ -42,7 +44,7 @@ if (!values.alpha || !values.bravo || !values.server)
 if (values.returning && !values.garbage) throw Error('Use --returning with --garbage');
 if (values.garbage && (!values.worker || values.combat || values.mutant || values.internet))
   throw Error('Use --garbage with --worker and private test identities');
-if (values.mutant) values.combat = true;
+if (values.mutant || values.bandit || values.reactions) values.combat = true;
 if (values.combat && (!values.worker || !values.native)) throw Error('Combat requires --worker and --native');
 const started = Date.now();
 const report = resolve('artifacts', 'playtest-' + started);
@@ -206,8 +208,10 @@ function replicas(c) {
       rows: lines
         .filter((l) => l && l !== 'END')
         .map((line) => {
-          const [id, x, y, z, hp, kind] = line.split(' ');
-          return { id, x: +x, y: +y, z: +z, hp: +hp, kind };
+          const [id, x, y, z, hp, kind, serial, clip, length, peak, samples, phase] = line.split(' ');
+          return { id, x: +x, y: +y, z: +z, hp: +hp, kind, ...(clip && {
+            reaction:{serial:+serial,clip,length:+length,peak:+peak,samples:+samples,phase}
+          }) };
         }),
     });
   } catch (e) {
@@ -692,16 +696,16 @@ try {
           (a, b) =>
             Number(!a.section.startsWith('dog')) - Number(!b.section.startsWith('dog')) || a.hp - b.hp,
         )[0];
-      if (!mutant) throw Error('No suitable native mutant in this run');
-      await stage(mutant, mutant.section);
-      const victim = values.mutant
+      if (!mutant && !values.bandit) throw Error('No suitable native mutant in this run');
+      if (!values.bandit) await stage(mutant, mutant.section);
+      const victim = values.bandit ? bodies().find(n=>n.hp>0.9 && n.section.includes('bandit')) : values.mutant
         ? mutant
         : bodies()
             .sort((a, b) => Math.abs(a.x + 227.5) - Math.abs(b.x + 227.5))
             .find(
               (n) => n.hp > 0.95 && n.section.startsWith('sim_default_stalker_') && n.x < -170 && n.z < -100,
             );
-      if (!victim) throw Error('No ordinary native stalker in Rookie Village');
+      if (!victim) throw Error('No suitable native stalker of requested faction');
       if (!values.mutant) await stage(victim, victim.section);
       result.combat = { target: victim.id, section: victim.section, shots: [] };
       for (const c of clients) writeFileSync(join(c.dir, 'aim.txt'), victim.id);
@@ -716,26 +720,46 @@ try {
         const before = shooter.native.inventory.loaded,
           shots = shooter.scene.ack;
         await issue(shooter, 'aimnpc');
-        await sleep(400);
+        await sleep(values.bandit ? 100 : 400);
         await issue(shooter, 'testweapon');
         await check(
           'PM consumed a round ' + (i + 1),
           () => shooter.scene.ack > shots && shooter.native.inventory.loaded === (before || 8) - 1,
           5500,
         );
-        await sleep(850);
+        await sleep(values.reactions ? 1750 : 850);
+        let hitTarget=victim.id;
+        if (values.bandit && values.reactions && existsSync(join(worker.dir,'commands.txt'))) {
+          const [seq,verb,id] = readFileSync(join(worker.dir,'commands.txt'),'utf8').trim().split(' ');
+          if (verb==='hit' && at(a,id)?.section.includes('bandit') &&
+            readFileSync(join(worker.dir,'results.txt'),'utf8').trim()===seq+' hit') hitTarget=id;
+        }
+        const impacts = clients.map(c=>live(c,hitTarget)?.reaction);
+        if (impacts.some(Boolean)) console.log('impact',JSON.stringify(impacts));
+        if (!result.combat.reaction && impacts.every(r=>r && r.samples>=2 && r.peak>0.012) &&
+            impacts[0].serial===impacts[1].serial) {result.combat.reaction=impacts; result.combat.hitTarget=hitTarget;}
         result.combat.shots.push({
           shooter: shooter.label ?? shooter.id,
           hp: clients.map((c) => at(c, victim.id)?.hp),
         });
         console.log('shot', i + 1, at(a, victim.id)?.hp, at(b, victim.id)?.hp);
-        if (i === 0 && !values.mutant)
+        if (values.reactions && result.combat.reaction) break;
+        if (i === 0 && !values.mutant && !values.reactions)
           await check(
             'both clients receive the host wound',
             () => clients.every((c) => at(c, victim.id)?.hp < 1),
             3200,
           );
       }
+      if (values.reactions) {
+        await check('host-confirmed hit moves both skeletons and returns to a regular cycle',()=>{
+          const impacts=clients.map(c=>live(c,result.combat.hitTarget??victim.id)?.reaction);
+          if(!impacts.every(r=>r?.length>0 && r.samples>=2 && r.peak>0.012 && r.phase!=='hit') ||
+              impacts[0].serial!==impacts[1].serial) return false;
+          result.combat.reaction=impacts;
+          return true;
+        },3000);
+      } else {
       await check(
         'server corpse and two matching rendered corpses',
         () => clients.every((c) => at(c, victim.id)?.hp === 0 && live(c, victim.id)?.hp === 0),
@@ -765,6 +789,15 @@ try {
         },
         6000,
       );
+      const ledger=new DatabaseSync(join(root,'data/world.sqlite'),{readOnly:true});
+      try {
+        await check('only the looting character acknowledged the transfer',()=>{
+          const rows=ledger.prepare('SELECT character_id,section,acknowledged FROM loot_receipts').all();
+          return rows.length===1 && rows[0].character_id===a.welcome.characterId &&
+            rows[0].section===result.combat.loot.section && rows[0].acknowledged===1;
+        },4000);
+      } finally { ledger.close(); }
+      }
     }
     if (values.combat)
       await check('both clients follow a moving host creature over two metres', () => !!result.motion);
@@ -830,6 +863,9 @@ try {
         if (existsSync(file)) unlinkSync(file);
       }
       const { rmdirSync } = await import('node:fs');
+      for (const file of readdirSync(c.dir)) {
+        if (/^received-[a-f0-9-]{106}\.txt$/.test(file)) unlinkSync(join(c.dir,file));
+      }
       if (!readdirSync(c.dir).length) rmdirSync(c.dir);
     }
   }

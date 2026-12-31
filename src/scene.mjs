@@ -10,7 +10,7 @@ export function createScene(cordonGeometry, simulation) {
   const drops = new Map();
   const sessions = new Map();
 
-  function update(pose, m, now) {
+  function update(pose, m, now, recordLoot) {
     const geometry = pose.level === 'l01_escape' ? cordonGeometry : undefined;
     const { inventory, actions } = m;
     if (!inventory || !validId(inventory.weapon) || !finite(inventory.loaded, 4096) ||
@@ -53,7 +53,7 @@ export function createScene(cordonGeometry, simulation) {
         if (action.id === 'wpn_pm') player.shots++;
         simulation?.shoot(pose, action, now, geometry);
       } else if (action.type === 'loot') {
-        simulation?.loot(pose, action, now, geometry);
+        simulation?.loot(pose, action, now, geometry,recordLoot);
       } else if (action.type === 'drop') {
         if (count < 1 || count > 16 || count > player.spent || drops.size >= 128) continue;
         const pos = action.position;

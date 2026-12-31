@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import {
-  closeSync, constants, copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync,
-  openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync,
+  closeSync, constants, copyFileSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync,
+  openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -12,9 +13,12 @@ const marker = '.zonem-host';
 const lockName = marker + '.lock';
 const hostScript = 'zonem_host.script';
 const zoneFile = 'worker-level.txt';
-const mailboxes = ['population-out.txt', 'commands.txt', 'quit.txt', 'inventory.txt', 'results.txt', 'worker-error.txt', zoneFile];
+const savedFile = 'worker-saved.txt';
+const mailboxes = ['population-out.txt', 'commands.txt', 'quit.txt', 'inventory.txt', 'results.txt', 'worker-error.txt', zoneFile, savedFile];
 const executable = join('bin', 'AnomalyDX11.exe');
 const startLocations = new Map([['l01_escape', 'rookie_village'], ['l02_garbage', 'train_hangar']]);
+const maxSaveBytes = 512 * 1024 * 1024;
+const saveStem = /^zonem_(l01_escape|l02_garbage)_[0-9a-f]{32}$/;
 
 const entry = (path) => lstatSync(path, { throwIfNoEntry: false });
 
@@ -118,16 +122,85 @@ async function waitForExit(exited, timeout) {
   }
 }
 
-export async function startWorker(root, { level = 'l01_escape' } = {}) {
+function fingerprint(save, flush = false) {
+  const info = entry(save);
+  if (!info?.isFile() || info.size < 1 || info.size > maxSaveBytes)
+    throw Error(`Expected a nonempty native save of at most 512 MiB at ${save}`);
+  const fd = openSync(save, flush ? 'r+' : 'r');
+  const hash = createHash('sha256');
+  const buffer = Buffer.allocUnsafe(1024 * 1024);
+  let size = 0;
+  try {
+    for (let count; (count = readSync(fd, buffer)) > 0;) {
+      size += count;
+      if (size > info.size) throw Error(`Native save changed while reading: ${save}`);
+      hash.update(buffer.subarray(0, count));
+    }
+    if (size !== info.size) throw Error(`Native save changed while reading: ${save}`);
+    if (flush) fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  return { size, sha256: hash.digest('hex') };
+}
+
+function resumeSave(saves, manifest, level) {
+  const info = entry(manifest);
+  if (!info) return;
+  try {
+    if (!info.isFile() || info.size > 1024) throw Error('Invalid manifest file.');
+    const saved = JSON.parse(readFileSync(manifest, 'utf8'));
+    const match = typeof saved?.stem === 'string' && saveStem.exec(saved.stem);
+    if (saved?.version !== 1 || saved.level !== level || match?.[0] !== saved.stem || match?.[1] !== level)
+      throw Error('Invalid save name, version or level.');
+    const actual = fingerprint(join(saves, saved.stem + '.scop'));
+    if (actual.size !== saved.size || actual.sha256 !== saved.sha256) throw Error('Native save checksum mismatch.');
+    const companion = join(saves, saved.stem + '.scoc');
+    if (saved.companion !== null) {
+      const sidecar = fingerprint(companion);
+      if (sidecar.size !== saved.companion?.size || sidecar.sha256 !== saved.companion?.sha256)
+        throw Error('Script save checksum mismatch.');
+    } else if (entry(companion)) {
+      throw Error('Unexpected script save beside the verified native save.');
+    }
+    return saved.stem;
+  } catch (error) {
+    throw Error(`Cannot resume worker from ${manifest}: ${error.message}`, { cause: error });
+  }
+}
+
+function commitSave(saves, manifest, level, stem, dir) {
+  const receipt = join(dir, savedFile);
+  const info = entry(receipt);
+  const acknowledged = info?.isFile() && info.size <= 96 && readFileSync(receipt, 'utf8');
+  if (acknowledged !== `${stem} marshal\n` && acknowledged !== `${stem} native\n`)
+    throw Error(`The worker did not validate its ${level} save. The previous save was preserved.`);
+  const data = fingerprint(join(saves, stem + '.scop'), true);
+  const companionPath = join(saves, stem + '.scoc');
+  const companion = acknowledged === `${stem} marshal\n` || entry(companionPath)
+    ? fingerprint(companionPath, true)
+    : null;
+  const staging = mkdtempSync(join(saves, '.zonem-save-'));
+  try {
+    const next = join(staging, 'manifest.json');
+    writeFileSync(next, JSON.stringify({ version: 1, level, stem, ...data, companion }) + '\n', { flag: 'wx', flush: true });
+    renameSync(next, manifest);
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
+}
+
+export async function startWorker(root, { level = 'l01_escape', persist = false } = {}) {
   const location = startLocations.get(level);
   if (!location) throw Error('Worker level must be l01_escape or l02_garbage.');
+  if (typeof persist !== 'boolean') throw Error('Worker persist must be a boolean.');
   const game = realpathSync(resolve(root));
   requireFile(join(game, marker));
   gameLayout(game);
   if (!entry(join(game, 'bin'))?.isDirectory()) throw Error('Expected a real worker bin directory.');
   const lock = join(game, lockName);
   closeSync(openSync(lock, 'wx', 0o600));
-  let boot, child, dir;
+  let boot, child, dir, saves, manifest;
   const cleanup = () => {
     try {
       boot?.restore();
@@ -138,7 +211,9 @@ export async function startWorker(root, { level = 'l01_escape' } = {}) {
   try {
     const app = directory(join(game, 'appdata'));
     dir = directory(join(app, 'zonem'));
-    directory(join(app, 'zonem_saves'));
+    saves = directory(join(app, 'zonem_saves'));
+    manifest = join(saves, `zonem-${level}.json`);
+    const resume = persist && resumeSave(saves, manifest, level);
     directory(join(app, 'screenshots'));
     const gamedata = directory(join(game, 'gamedata'));
     const configs = directory(join(gamedata, 'configs'));
@@ -146,13 +221,20 @@ export async function startWorker(root, { level = 'l01_escape' } = {}) {
     for (const name of mailboxes) rmSync(join(dir, name), { force: true });
     rmSync(join(game, 'zonem-fs.ltx'), { force: true });
     boot = prepareGame(game);
-    if (level !== 'l01_escape') {
-      // Stock character creation consumes this section on the actor's first update.
+    if (resume || level !== 'l01_escape') {
       const settings = join(configs, 'axr_options.ltx');
       const original = readFileSync(settings, 'utf8');
-      const updated = original.replace(/^new_game_map[ \t]*=[ \t]*rookie_village(?=\r?$)/m, `new_game_map = ${location}`);
-      if (updated === original) throw Error('Could not configure the stock worker starting location.');
+      // Clear new-game options on load so stock callbacks cannot reapply the starting kit or spawn.
+      const updated = resume
+        ? original.replace(/^\[character_creation\][^\r\n]*(?:\r?\n(?!\[)[^\r\n]*)*/m, '')
+        : original.replace(/^new_game_map[ \t]*=[ \t]*rookie_village(?=\r?$)/m, `new_game_map = ${location}`);
+      if (updated === original) throw Error('Could not configure the stock worker startup settings.');
       writeFileSync(settings, updated);
+    }
+    if (resume) {
+      const launch = boot.args.indexOf('server(all/single/alife/new)');
+      if (launch === -1) throw Error('Could not configure the stock worker load argument.');
+      boot.args[launch] = `server(${resume}/single/alife/load)`;
     }
     writeFileSync(join(dir, zoneFile), level + '\n', { flag: 'wx' });
     child = spawn(join(game, executable), boot.args, { cwd: game, windowsHide: true, stdio: 'ignore' });
@@ -161,10 +243,19 @@ export async function startWorker(root, { level = 'l01_escape' } = {}) {
     throw error;
   }
 
-  let cleanupError;
+  let cleanupError, saveError, requestedSave, forced = false;
   const exited = new Promise((done) => {
     // close also fires when spawn fails, after the error event.
-    child.once('close', () => {
+    child.once('close', (code, signal) => {
+      try {
+        if (requestedSave) {
+          if (forced || code !== 0 || signal)
+            throw Error(`The ${level} worker did not exit cleanly. The previous save was preserved.`);
+          commitSave(saves, manifest, level, requestedSave, dir);
+        }
+      } catch (error) {
+        saveError ??= error;
+      }
       try {
         cleanup();
       } catch (error) {
@@ -190,16 +281,26 @@ export async function startWorker(root, { level = 'l01_escape' } = {}) {
     return (stopping ??= (async () => {
       if (child.exitCode === null && child.signalCode === null) {
         try {
-          writeFileSync(join(dir, 'quit.txt'), 'quit\n', { flag: 'wx' });
+          if (persist) requestedSave = `zonem_${level}_${randomUUID().replaceAll('-', '')}`;
+          writeFileSync(join(dir, 'quit.txt'), requestedSave ? `save ${requestedSave}\n` : 'quit\n', { flag: 'wx' });
         } catch (error) {
-          if (error.code !== 'EEXIST') child.kill();
+          if (persist || error.code !== 'EEXIST') {
+            forced = true;
+            saveError = error;
+            child.kill();
+          }
         }
-        if (!(await waitForExit(exited, 5000))) child.kill();
-        if (!(await waitForExit(exited, 5000))) throw Error('The worker did not exit after termination.');
+        if (!(await waitForExit(exited, persist ? 30000 : 5000))) {
+          forced = true;
+          child.kill();
+        }
+        if (!(await waitForExit(exited, 5000))) {
+          throw Error('The worker did not exit after termination.');
+        }
       } else {
         await exited;
       }
-      if (cleanupError) throw cleanupError;
+      if (saveError || cleanupError) throw saveError ?? cleanupError;
     })());
   }
   return { dir, stop, child };

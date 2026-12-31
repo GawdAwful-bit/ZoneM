@@ -231,7 +231,31 @@ local function population_model(path, kind)
     return path, asset
 end
 
+-- Play only local stock cycles. The worker serial advances on a native
+-- hit callback, never on a health sample or a player's fire request.
+local function head_height(body)
+    if not body.bone_id then return end
+    local id=body:bone_id('bip01_head')
+    if not id or id<0 or id>=65535 then return end
+    body:force_update_xform(false)
+    return body:bone_position(id).y-body:get_transform().c.y
+end
+
+local function flinch(object,t,p,now)
+    local clip=t.kind=='s' and 'norm_critical_hit_torso_0' or
+        (t.path:find('mutant_boar',1,true) and 'critical_hit_head_0' or 'critical_hit_torso_0')
+    local body=object:get_attachment('body')
+    local y=head_height(body)
+    local ok,duration=pcall(function() return body:play_motion(clip,false,1) end)
+    if not ok then return end
+    t.reaction={serial=p.impact,clip=clip,length=duration or 0,start=now,base=y,peak=0,samples=0}
+    t.recover=now+math.min(650, duration and duration>0 and duration or 380)
+    t.resume=t.gait or 'idle'
+    t.gait,t.motion_end=nil,nil
+end
+
 local function population_motion(object, t, gait, now)
+    if t.recover then t.resume=gait;return end
     if t.no_motion or (t.gait == gait and (not t.motion_end or now < t.motion_end)) then return end
     t.gait, t.motion_end = gait, nil
     local cycles = t.asset.cycles
@@ -275,7 +299,11 @@ local function update_population(object, t, p, now)
     local dead = p.hp <= 0
     local transition = dead ~= t.dead
     t.target, t.at, t.dead = p, now, dead
+    if not transition and not dead and dt>=0 and (p.impact or 0)>(previous.impact or 0) then
+        flinch(object,t,p,now)
+    end
     if transition or dt < 0 or horizontal + dy*dy > snap_distance_squared then
+        t.recover,t.resume=nil,nil
         t.start, t.moved_at, t.gait = nil, nil, nil
         place_population(object, t, p)
         population_motion(object, t, "idle", now)
@@ -324,9 +352,20 @@ end
 
 local function frame_population(now)
     for id, t in pairs(population) do
-        if not t.dead and (t.start or t.moved_at or t.motion_end) then
+        if not t.dead and (t.start or t.moved_at or t.motion_end or t.recover) then
             local object = level.get_attachment(population_key(id))
             if object then
+                if t.recover then
+                    local r=t.reaction
+                    if r.base then
+                        local y=head_height(object:get_attachment('body'))
+                        if y then r.peak=math.max(r.peak,math.abs(y-r.base));r.samples=r.samples+1 end
+                    end
+                    if now>=t.recover or now<r.start then
+                        t.recover=nil
+                        population_motion(object,t,t.resume,now)
+                    end
+                end
                 if t.moved_at and (now < t.moved_at or now-t.moved_at >= population_idle_ms) then
                     t.moved_at = nil
                     population_motion(object, t, "idle", now)
@@ -360,6 +399,8 @@ function inspect_population()
             body:force_update_xform(false)
             local p = body:get_transform().c
             rows[#rows+1] = string.format("%s %.6f %.6f %.6f %.6f %s", id, p.x, p.y, p.z, t.target.hp, t.kind)
+            local r=t.reaction
+            if r then rows[#rows]=rows[#rows]..string.format(" %d %s %d %.5f %d %s", r.serial,r.clip,r.length,r.peak,r.samples,t.recover and "hit" or t.gait or "idle") end
         end
     end
     table.sort(rows)

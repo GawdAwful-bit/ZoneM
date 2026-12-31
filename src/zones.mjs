@@ -52,8 +52,8 @@ export function createZones({ start }) {
     shoot(pose, action, now, geometry) {
       return at(pose?.level)?.shoot(pose, action, now, geometry);
     },
-    loot(pose, action, now, geometry) {
-      return at(pose?.level)?.loot(pose, action, now, geometry);
+    loot(pose, action, now, geometry,...receipt) {
+      return at(pose?.level)?.loot(pose, action, now, geometry,...receipt);
     },
     collect(id, level) {
       return at(level)?.collect(id) ?? [];
