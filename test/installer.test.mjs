@@ -190,6 +190,20 @@ async function existingFixture(t) {
   return { root, source, base, ignored, options, deps };
 }
 
+test('retry after abrupt termination ignores stale staging and never merges partial content', async (t) => {
+  const { root, options, deps } = await existingFixture(t);
+  const interrupted = path.join(root, '.zonem-install-ABC123', 'Game', 'bin');
+  await mkdir(interrupted, { recursive: true });
+  const partial = path.join(interrupted, 'AnomalyDX11.exe');
+  await writeFile(partial, 'partial');
+  await install(options, deps);
+  assert.equal(await readFile(partial, 'utf8'), 'partial');
+  const game = path.join(root, 'Game', 'bin', 'AnomalyDX11.exe');
+  assert.equal(await readFile(game, 'utf8'), 'verified executable');
+  await assert.rejects(install(options, deps), /already exists/);
+  assert.equal(await readFile(game, 'utf8'), 'verified executable');
+});
+
 for (const executable of ['AnomalyLauncher.exe', 'bin/AnomalyDX11.exe']) {
   test(`existing import from ${executable} creates an isolated game`, async (t) => {
     const { root, source, base, ignored, options, deps } = await existingFixture(t);

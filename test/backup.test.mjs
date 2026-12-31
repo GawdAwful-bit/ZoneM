@@ -9,6 +9,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { backupWorld, restoreWorld } from '../dedicated/backup.mjs';
+import { openStore } from '../src/store.mjs';
+import { cordonSpawn } from '../src/world.mjs';
 
 const script = fileURLToPath(new URL('../dedicated/backup.mjs', import.meta.url));
 
@@ -62,6 +64,62 @@ function read(path, sql) {
 function close(listener) {
   return new Promise((resolve) => listener.close(resolve));
 }
+
+test('recover committed ownership after a crash and restore both populated snapshots', async (t) => {
+  const { directory, database, listener, world: legacy } = await fixture(t, { legacy: true });
+  legacy.close();
+  const store = openStore(database, [], true);
+  const { world } = store;
+  const players = new Map(['alpha', 'bravo'].map((id, slot) => [
+    id, { characterId: world.character(id).id, pose: { ...cordonSpawn(slot), id } },
+  ]));
+  const alpha = players.get('alpha').pose;
+  let snapshot;
+  try {
+    world.checkpoint(players.values());
+    assert.equal(world.interact(alpha, { action: 'take', revision: 1 }, players), 'TAKEN');
+    snapshot = await backupWorld(directory);
+    assert.equal(world.interact(alpha, { action: 'give', target: 'bravo', revision: 2 }, players), 'GIVEN');
+  } finally {
+    store.close();
+  }
+
+  // Terminate a separate writer with a committed pose and an unfinished transaction.
+  const crash = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { DatabaseSync } from 'node:sqlite';
+    const db = new DatabaseSync(process.argv[1]);
+    db.exec("PRAGMA journal_mode=WAL; UPDATE characters SET x=x+1 WHERE player='alpha';");
+    db.exec("BEGIN IMMEDIATE; DELETE FROM characters; DELETE FROM world_items;");
+    process.exit(23);
+  `, database], { encoding: 'utf8', timeout: 10000 });
+  assert.equal(crash.status, 23, crash.stderr);
+  assert.ok(existsSync(database + '-wal'));
+
+  function verify(owner, revision, offset) {
+    assert.equal(read(database, 'SELECT count(*) FROM characters'), 2);
+    assert.equal(read(database, 'SELECT count(*) FROM world_items'), 1);
+    assert.equal(read(database, 'SELECT balance FROM balances'), 44);
+    const recovered = openStore(database, [], true);
+    try {
+      assert.equal(recovered.world.worldId, world.worldId);
+      assert.equal(recovered.world.supply().owner, owner);
+      assert.equal(recovered.world.supply().revision, revision);
+      for (const [id, player] of players) {
+        const { id: playerId, ...spawn } = player.pose;
+        if (playerId === 'alpha') spawn.x += offset;
+        assert.deepEqual(recovered.world.character(id), { id: player.characterId, spawn });
+      }
+    } finally {
+      recovered.close();
+    }
+  }
+  verify('bravo', 3, 1);
+  await close(listener);
+  const { safetyBackup } = await restoreWorld(directory, snapshot);
+  verify('alpha', 2, 0);
+  await restoreWorld(directory, safetyBackup);
+  verify('bravo', 3, 1);
+});
 
 test('online backup includes committed WAL data and publishes a standalone snapshot', async (t) => {
   const { directory, database, world } = await fixture(t);

@@ -22,7 +22,7 @@ Update this file in the same change as each milestone. Link the test or report t
 
 ## 1B. Installation and server browser · playtest
 
-The [two-player Cordon playtest](docs/playtest.md) is limited to movement, visibility and connectivity. Its Windows package passed all 29 local checks, including walk, run and idle transitions and recovery from a server restart. The next check requires an external player. Public discovery is covered in milestone 1C.
+The [two-player Cordon playtest](docs/playtest.md) covers movement, visibility, connectivity, character persistence, world time, weather and a shared case. The 0.4 Windows packages passed 50 private checks and 54 browser checks on one PC. The next connectivity check requires an external player. Public discovery is covered in milestone 1C.
 
 - [x] Build a [Windows dedicated server ZIP](docs/dedicated.md) with a bundled runtime, start script, validated `server.cfg`, account and TLS settings, module list, persistent database, logs and a generated private loopback invite. [Startup tests](test/dedicated.test.mjs)
 - [x] Build a [Windows launcher](docs/launcher.md) with drag and drop for a verified Anomaly 1.5.3 installation or the official full archive. Stage the game, Monolith MT and ZoneM inside its directory. [Installer tests](test/installer.test.mjs)
@@ -33,7 +33,7 @@ The [two-player Cordon playtest](docs/playtest.md) is limited to movement, visib
 - [x] Show compatibility and map, preflight credentials and automatically start fresh Cordon sessions from **Join server**. Check loopback TLS, two independent launcher installations and server restart recovery. [Playtest harness](harness/playtest.mjs)
 - [x] Return a server manifest for the pinned game, engine, optional geometry and module schemas. Verify the supported game files before launch. [Content tests](test/content.test.mjs)
 - [ ] Support additional server-specific client asset packs and dependency resolution.
-- [ ] Test interrupted game installation recovery and version mismatches. Keep game archives, credentials, settings and saves out of distribution.
+- [x] Exercise failed downloads, stale partial imports and retries with [installer fixtures](test/installer.test.mjs). Reject [incompatible builds](test/playtest.test.mjs) before launch. Keep game archives, credentials, settings and saves out of distribution.
 - [x] Run two independent archive imports with the packaged bridges and server core on one PC. Both fresh DX11 clients passed all 19 [paired checks](docs/pair-setup.md#verified-package-run).
 - [ ] Verify two clean PCs joining a separately installed server through the launcher without editing files or using developer tools.
 
@@ -75,15 +75,15 @@ The [two-player Cordon playtest](docs/playtest.md) is limited to movement, visib
 - [x] Add consistent SQLite backup and guarded restore, opt-in local metrics and audit logging, and live access revocation.
 - [x] Register versioned module contracts, explicit query and command metadata, dependency ordering and transactional migrations. [Neutral contract tests](test/module-contracts.test.mjs) run without enabling the server-specific prototypes.
 
-- [ ] Persist characters and world snapshots with schema migrations, crash recovery and backups. Restore a populated server and verify ownership and entity counts.
+- [x] Migrate legacy worlds, recover committed state after a writer crash and restore populated backups. The [recovery test](test/backup.test.mjs) checks both characters, their positions, the world ID, the shared case owner and revision, entity counts and the legacy balance.
 - [ ] Provide administration, permissions, bans, audit logs, health metrics and graceful restarts. Test abusive traffic and resource limits.
 - [ ] Version lifecycle events and configuration. Check upgrades with external modules before resuming server-specific gameplay development.
 
-## 6. Scale and release · planned
+## 6. Scale and release · active
 
 - [ ] Measure CPU, memory, bandwidth, tick latency and client frame time across spread-out and crowded populations with real world simulation enabled. Establish an initial supported population from measured budgets.
 - [x] Add a [bounded soak harness](docs/soak.md) for simulated movement, churn, stalled readers, mixed replication and telemetry.
 - [ ] Run multi-hour soaks with mixed real and synthetic clients, map churn, network degradation and recovery from server failure. Record builds, configuration and results for repeatability.
-- [ ] Publish repeatable client and dedicated-server builds, compatibility matrix, installation, upgrade, rollback and operator guides. Validate a clean install and a persistent upgrade with no optional modules.
+- [x] Publish [0.4 Windows packages](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.4.0-playtest.1), [build instructions, compatibility and rollback](docs/releases.md). Verify fresh private provisioning, a staged legacy world upgrade, a signed 0.3 launcher update and two-client recovery with optional gameplay modules off.
 
 Only after these gates pass should server-specific gameplay development resume. Keep those extensions independently selectable and releasable.
