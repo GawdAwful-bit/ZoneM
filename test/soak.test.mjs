@@ -167,6 +167,7 @@ test('an existing output is refused before the worker starts', async (t) => {
 });
 
 test('collects CPU and memory for the synthetic test process on Windows', { skip: process.platform !== 'win32' }, async () => {
-  const row = await sampleWorkerProcess(process.pid);
+  // Hosted Windows runners can spend several seconds on a cold shell.
+  const row = await sampleWorkerProcess(process.pid,undefined,15000);
   assert.ok(row.workingSetBytes > 0 && row.privateBytes > 0 && row.cpuMs >= 0);
 });

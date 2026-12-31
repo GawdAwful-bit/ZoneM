@@ -404,13 +404,13 @@ async function checkFeed(population, dir) {
 
 const runCommand = promisify(execFile);
 
-export async function sampleWorkerProcess(pid, signal) {
+export async function sampleWorkerProcess(pid, signal, timeout=3000) {
   if (process.platform !== 'win32' || !Number.isSafeInteger(pid) || pid < 1) return null;
   const command = `$p = Get-Process -Id ${pid} -ErrorAction Stop; ` +
     '[pscustomobject]@{cpuMs=$p.TotalProcessorTime.TotalMilliseconds; workingSetBytes=$p.WorkingSet64; ' +
     'privateBytes=$p.PrivateMemorySize64; peakWorkingSetBytes=$p.PeakWorkingSet64} | ConvertTo-Json -Compress';
   const { stdout } = await runCommand('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command],
-    { encoding: 'utf8', windowsHide: true, timeout: 3000, maxBuffer: 4096, signal });
+    { encoding: 'utf8', windowsHide: true, timeout, maxBuffer: 4096, signal });
   const sample = JSON.parse(stdout);
   if (![sample.cpuMs, sample.workingSetBytes, sample.privateBytes, sample.peakWorkingSetBytes]
     .every((n) => Number.isFinite(n) && n >= 0)) throw Error('Invalid worker process metrics');

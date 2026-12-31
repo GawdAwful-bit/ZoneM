@@ -65,4 +65,4 @@ Read both pinned snapshots with `git show` and `git grep HEAD` before changing o
 node --test --test-name-pattern='delegated|ACL plan|owner evidence|CLI refuses preparation|moderation audit' test/delegated-os.test.mjs test/admin.test.mjs
 ```
 
-On Windows, seven targeted tests passed and the existing POSIX-only directory test was skipped. This verifies the UID guard, ACL layout plan, evidence checker, and existing channel policy. The Linux cross-UID step has not been run.
+On Windows, seven targeted tests passed and the existing POSIX-only directory test was skipped. This verifies the UID guard, ACL layout plan, evidence checker, and existing channel policy. The [Linux job](https://github.com/GawdAwful-bit/ZoneM/actions/runs/52941980881) subsequently passed the cross-UID step with separate owner, moderator and observer identities. Windows ACL enforcement remains outside the scope of that run.

@@ -76,3 +76,7 @@ On 2026-12-30 a stock Cordon DX11 worker ran on Windows with 64 synthetic connec
 | Distributed | 887,368 | 1,434 | 19.85 Hz | 19 | 366 ms | 20 ms |
 
 Both phases finished with 64 connected clients. Neither recorded a stream failure, skipped snapshot or stale source event. The crowded case had stationary peers. The distributed case recorded 2,597 moves. The results cover local protocol replication with native population updates. They do not establish a supported population, frame time on players' PCs, concurrent combat capacity or internet reliability.
+
+### Windows runner timing
+
+Two cold PowerShell processes timed out during the same hosted Windows job. The CI-only checks now allow 15 seconds for startup and CI limits Windows test-file concurrency to two. The firewall check still reads the generated port with `-CheckConfig`. The synthetic process check still requires valid CPU and memory values. Normal worker sampling retains its three-second deadline. Both checks passed locally. A source search for GetProcessTimes and GetProcessMemoryInfo in CoP, xrRazom and Monolith engine and core code found no equivalent Windows CI process sampler. CoP's allocator timing is internal to the process.

@@ -220,7 +220,7 @@ test('rolls back a failed worker copy before changing server.cfg or invites', (t
 
 test(
   'Windows package runs setup.bat from a folder with spaces',
-  { skip: process.platform !== 'win32', timeout: 15000 },
+  { skip: process.platform !== 'win32', timeout: 45000 },
   (t) => {
     const directory = makeDir(t);
     const license = join(directory, 'fixture-license');
@@ -243,7 +243,8 @@ test(
     assert.equal(setup.status, 0, 'setup.bat did not complete');
     const check = spawnSync('powershell.exe',
       ['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File','allow-port.ps1','-CheckConfig'],
-      {cwd:output,encoding:'utf8',timeout:6000});
+      {cwd:output,encoding:'utf8',timeout:15000,windowsHide:true});
+    if(check.error)throw check.error;
     assert.equal(check.status,0,'firewall helper rejected generated settings');
     assert.equal(check.stdout.trim(),'25371');
     assert.ok(setup.stdout.includes('Player invites:'));
