@@ -41,6 +41,10 @@ test('status evidence requires the full matching cohort, unique live engines and
   const first = `${key(0)} 38 true 1.25e-1 nil\n`;
   const second = `${key(1)} nil nil nil nil\n`;
   const third = `${key(2)} 41 false nil offline_or_dead\n`;
+  const light = row=>row.trimEnd()+' light\n';
+  assert.equal(parseTargetStatus(light(first)).get(key(0)).light,true);
+  for(const invalid of [light(second),light(third),light(light(first)),light(first).replace(' light',' lit')])
+    assert.equal(parseTargetStatus(invalid),undefined);
   const status = parseTargetStatus(first + second + third);
   assert.deepEqual(alignTargetSample(published, status, plan).worker, [ready('probe-0', 38),
     { id: 'probe-1', state: 'unselected', engine: null, delta: null, error: null },

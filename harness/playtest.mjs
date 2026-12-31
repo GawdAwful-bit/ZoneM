@@ -124,6 +124,7 @@ const clients = ['alpha', 'bravo'].map((id) => ({
   id,
   path: realpathSync(values[id]),
   welcomes: 0,
+  retries: 0,
   gaits: new Set(),
 }));
 if (clients[0].path === clients[1].path) throw Error('Use separate test installations');
@@ -476,6 +477,7 @@ try {
           writeFileSync(join(dir, 'test.flag'), '', { flag: 'wx' });
         },
         onEvent(m) {
+          if (m.type === 'retry') c.retries++;
           if (m.type === 'welcome') {
             c.welcomes++;
             if (!c.firstWelcome) c.firstWelcome = m;

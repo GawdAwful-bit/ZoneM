@@ -671,15 +671,23 @@ local population, validated_models = {}, {}
 -- The server can change position less often than it sends scene replies.
 -- Estimate spacing from distinct poses, never from a repeated mailbox read.
 local function motion_window(t, dt)
-    if dt <= 0 then return t.window or 200 end
+    if dt <= 0 then return t.window or 200, t.tail_start, t.window_end end
     local spacing = math.max(100, math.min(420, dt))
     local period = t.period
     if period and dt < 800 then
-        -- A single late packet must not double the next segment's latency.
-        spacing = period + 0.30 * (math.min(spacing,period*1.5)-period)
+        -- A brief gap or catch-up burst should not reset the cadence estimate.
+        spacing = period + 0.30 * (math.max(period*0.8,math.min(spacing,period*1.5))-period)
     end
     t.period = spacing
-    return math.max(200, math.min(450, spacing * 1.2))
+    local sustained = period and dt >= 40 and dt <= 650
+    local window = math.max(200, math.min(450, spacing * (sustained and 1.08 or 1.2)))
+    if sustained then
+        -- Spend a little confirmed movement on late deliveries while keeping
+        -- the main blend short. The whole segment still ends within 540 ms.
+        return window, window*0.88, math.max(window+90,435)
+    end
+    if window > 200 then return window, window*0.9, window+100 end
+    return window
 end
 local mutant_cycles = {idle="stand_idle_0", walk="stand_walk_fwd_0", run="stand_run_0"}
 -- The stock dog, flesh and pseudodog OMFs share these cycles; the
@@ -867,8 +875,11 @@ end
 local function motion_fraction(t, now)
     if not t.start or now < t.start then return 1 end
     local elapsed, window = now-t.start, t.window
-    if window <= 200 or elapsed <= window*0.9 then return math.min(1,elapsed/window) end
-    return math.min(1, 0.9 + 0.1*(elapsed-window*0.9)/(window*0.1+100))
+    local tail = t.tail_start
+    if not tail or elapsed <= tail then return math.min(1,elapsed/window) end
+    if elapsed >= t.window_end then return 1 end
+    local start = tail/window
+    return math.min(1, start + (1-start)*(elapsed-tail)/(t.window_end-tail))
 end
 
 local function place_population(object, t, p)
@@ -916,6 +927,7 @@ local function update_population(object, t, p, now)
         t.recover,t.resume,t.dying,t.fall=nil,nil,nil,nil
         t.start, t.moved_at, t.gait, t.clip = nil, nil, nil, nil
         t.motion_sample,t.period,t.window,t.turn = now,nil,nil,nil
+        t.tail_start,t.window_end = nil,nil
         if transition and dead and dt>=0 and horizontal+dy*dy<=snap_distance_squared then
             local clip=t.kind=='s' and 'norm_death_0' or 'death_init'
             local ok,duration=pcall(function() return body:play_motion(clip,false,1) end)
@@ -952,7 +964,7 @@ local function update_population(object, t, p, now)
     if horizontal > 0 or dy ~= 0 then
         local elapsed = now - t.motion_sample
         t.from, t.start, t.motion_sample = t.current, now, now
-        t.window = motion_window(t,elapsed)
+        t.window,t.tail_start,t.window_end = motion_window(t,elapsed)
         -- A long stationary spell should not suppress the first walking cycle.
         if elapsed >= 800 then elapsed = math.max(200,dt) end
         if horizontal > 0.0004 and elapsed > 0 then

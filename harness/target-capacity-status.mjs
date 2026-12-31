@@ -28,7 +28,8 @@ export function parseTargetStatus(raw) {
   if (lines.length > 32) return;
   for (const line of lines) {
     const [handle, engineField, ready, distance, error, ...rest] = line.split(' ');
-    if (rest.length || !handlePattern.test(handle) || rows.has(handle) || !['true', 'false', 'nil'].includes(ready) ||
+    const light = rest.length === 1 && rest[0] === 'light' && ready === 'true';
+    if ((rest.length && !light) || !handlePattern.test(handle) || rows.has(handle) || !['true', 'false', 'nil'].includes(ready) ||
         !/^(?:nil|[a-z_]{1,40})$/.test(error)) return;
     const engine = engineField === 'nil' ? null : Number(engineField);
     const delta = distance === 'nil' ? null : Number(distance);
@@ -41,7 +42,7 @@ export function parseTargetStatus(raw) {
     }
     const state = ready === 'true' && delta !== null && delta <= 0.650001 ? 'ready' :
       ready === 'nil' ? 'unselected' : error !== 'nil' ? 'failed' : 'pending';
-    rows.set(handle, { state, engine, delta, error: error === 'nil' ? null : error });
+    rows.set(handle, { state, engine, delta, ...(light && {light}), error: error === 'nil' ? null : error });
   }
   return rows;
 }

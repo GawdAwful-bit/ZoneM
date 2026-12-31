@@ -115,9 +115,8 @@ local function target_step(now)
     if scheduled_peers and type(level.zonem_update_peer_light)=='function' then
         for _,p in ipairs(peers) do
             local s=targets.status(p.id)
-            if s and s.ready and s.engineId and targets.owns(s.engineId) then
-                level.zonem_update_peer_light(s.engineId)
-            end
+            p.light_sample = s and s.ready and s.engineId and targets.owns(s.engineId)
+                and level.zonem_update_peer_light(s.engineId) or false
         end
     end
     local debug=io.open(path('target-status.txt'),'wb')
@@ -126,7 +125,8 @@ local function target_step(now)
             local s=targets.status(p.id) or {}
             local npc=s.engineId and level.object_by_id(s.engineId)
             local delta=npc and npc:position():distance_to(vector():set(p.x,p.y,p.z))
-            debug:write(string.format('%s %s %s %s %s\n',p.id,tostring(s.engineId),tostring(s.ready),tostring(delta),tostring(s.error)))
+            local sampled = scheduled_peers and p.light_sample and s.ready and ' light' or ''
+            debug:write(string.format('%s %s %s %s %s%s\n',p.id,tostring(s.engineId),tostring(s.ready),tostring(delta),tostring(s.error),sampled))
         end
         debug:close()
     end

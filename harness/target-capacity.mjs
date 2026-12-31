@@ -14,7 +14,7 @@ const level = 'l01_escape';
 const sampleMs = 90;
 const softIo = new Set(['ENOENT', 'EBUSY', 'EACCES', 'EPERM']);
 const usage = 'node harness/target-capacity.mjs --live --source DISPOSABLE_GAME --root NEW_RUN_DIR ' +
-  '--geometry CORDON_GEOMETRY --spawn PINNED_ALL_SPAWN [--counts 8,16,32] [--limit 8] [--spacing 20] [--steady-ms 12000]';
+  '--geometry CORDON_GEOMETRY --spawn PINNED_ALL_SPAWN [--counts 8,16,32] [--limit 8] [--peer-light] [--spacing 20] [--steady-ms 12000]';
 
 function readMailbox(dir, name) {
   const path = join(dir, name);
@@ -118,7 +118,7 @@ async function runSize(options, plan, signal) {
   try {
     signal.throwIfAborted();
     const worker = provisionWorker(options.source, join(options.root, folder));
-    host = await startWorker(worker, { level, persist: true, spawnPath: options.spawn });
+    host = await startWorker(worker, { level, persist: true, spawnPath: options.spawn, peerVision: !!options['peer-light'] });
     link = connectSimulation(host.dir, level, { npcCombat: true, targetLimit:options.limit });
     await exercise(host, link, plan, options.steadyMs, signal, result);
   } catch (error) {
@@ -140,12 +140,18 @@ async function runSize(options, plan, signal) {
   result.lifecyclePassed = !!(result.cleanSave && lifecycle?.leave.passed && lifecycle.stale.passed && lifecycle.expiry.passed);
   result.stockCapObserved = !!(options.limit===stockTargetLimit && result.expectedStockExclusions && coverage?.maxPublished === stockTargetLimit &&
     coverage.neverPublished.length === result.expectedStockExclusions);
-  result.passed = !result.error && result.lifecyclePassed && coverage?.fullCoverage === true;
+  if (options['peer-light'] && result.samples?.steady) {
+    const illuminated = result.samples.steady.map(sample=>({...sample,
+      worker:sample.worker?.filter(row=>row.light) ?? null}));
+    result.light = summarizeCoverage(plan, illuminated);
+  }
+  result.passed = !result.error && result.lifecyclePassed && coverage?.fullCoverage === true &&
+    (!options['peer-light'] || result.light?.fullCoverage === true);
   return result;
 }
 
 function configuration() {
-  const { values } = parseArgs({ options: { live: { type: 'boolean' }, help: { type: 'boolean' },
+  const { values } = parseArgs({ options: { 'peer-light': {type:'boolean'}, live: { type: 'boolean' }, help: { type: 'boolean' },
     source: { type: 'string' }, root: { type: 'string' }, geometry: { type: 'string' }, spawn: { type: 'string' },
     limit: { type: 'string', default: '8' }, counts: { type: 'string', default: '8,16,32' }, spacing: { type: 'string', default: '20' },
     'steady-ms': { type: 'string', default: '12000' } } });

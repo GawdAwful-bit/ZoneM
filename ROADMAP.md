@@ -89,6 +89,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Measure [scene bandwidth](docs/scene-load.md) with 64 synthetic clients and 160 NPCs. Test negotiated NPC rows on the development branch.
 - [x] Verify [compact scene recovery](docs/network-timing.md) after delayed and irregular transport with two real bridges and generated actor reports.
 - [x] Validate [compact NPC updates on both real clients](docs/network-timing.md#two-native-clients-on-065) across ten TLS sessions with forced transport loss, server restart, movement, a shared death, both search prompts and a single loot winner.
+- [x] [Replay measured NPC motion](docs/pacing-replay.md) and exercise the updated position blending on two native clients in a crowd.
 - [ ] Verify movement and combat timing over the internet, including visible frame pacing.
 
 - [x] Pin Monolith MT 2026.12.26 and independently load the Cordon graph and static collision files on the server. Keep game data outside source and release archives.
@@ -115,6 +116,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Run the [per-player scheduler](docs/targeting.md#peer-scheduling-and-firearm-contacts) in two real games. Test stock firearm type and impulse on a separate isolated native worker. Repeated paired validation after the damage change and checked the [peer bone pass](docs/peer-bones.md#isolated-worker-results). One of two paired runs and neither skeleton trial recorded hits on both players.
 - [x] [Trace hostility, sight, lighting and enemy selection](docs/targeting.md#perception-during-separated-firefights) in two distant firefights. Both targets sampled the visibility light floor. Test the original engine lighting calculation separately.
 - [x] Compare [native lighting on and off](docs/targeting.md#matched-daylight-trials) in six worker trials, then verify simultaneous firefights in three consecutive runs with two real clients, including [background testing](docs/playtest.md#background-paired-tests).
+- [x] [Measure light updates for all 32 scheduled targets](docs/target-capacity.md#per-target-light-updates) together and verify cleanup.
 - [ ] Resolve inconsistent return fire across distant engagements and verify it repeatedly with real clients.
 - [x] [Measure 32 distinct native player targets](docs/target-capacity.md) in one Cordon worker with synthetic positions, explicit removal, timeout, frozen input and a clean save. The server default remains eight per level.
 - [ ] Expand individual player targeting to the full host population. Verify independent targeting, return fire, mutant attacks and damage received by the correct player. Use Anomaly's shared mutant loot panel for both humans and mutants. Preserve tool requirements and item metadata.
@@ -232,6 +234,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [ ] Measure CPU, memory, bandwidth, tick latency and client frame time across spread-out and crowded populations with real world simulation enabled. Establish an initial supported population from measured budgets.
 - [x] Add a [bounded soak harness](docs/soak.md) for simulated movement, churn, stalled readers, mixed replication and telemetry.
 - [x] Complete a [two-hour local host run](docs/soak.md#two-hour-local-host-run) with 64 synthetic connections and one real simulation. Both hours finished with zero stream failures. Investigate 52 tick overruns.
+- [x] [Recover 32 connections](docs/mixed-soak.md#short-32-connection-test) from a shared outage and dedicated restart with two real clients in a 90-second run.
 - [ ] Run [multi-hour soaks](docs/soak.md) with mixed real and synthetic clients, map churn, network degradation and recovery from server failure. Record builds, configuration and results for repeatability.
 - [x] Publish [0.4 Windows packages](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.4.0-playtest.1), [build instructions, compatibility and rollback](docs/releases.md). Verify fresh private provisioning, a staged legacy world upgrade, a signed 0.3 launcher update and two-client recovery with optional gameplay modules off.
 
