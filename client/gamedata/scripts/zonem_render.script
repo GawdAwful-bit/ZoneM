@@ -22,6 +22,9 @@ local held_models = {
 }
 local aim_variant = {idle=0, crouch=0, walk=2, lowwalk=2, run=3}
 local ready_variant = {idle="idle_0", walk="walk_0", run="run_0"}
+-- Slots 9 and 10 use the stock stalker reload substates.
+local staged_reload_slots = {[9]=true, [10]=true}
+local reload_suffix = {open="_reload_0", insert="_reload_1", close="_reload_2"}
 
 -- Additional stock variants use only the local game database. The network
 -- supplies a section identifier, never a model, attachment offset or path.
@@ -30,7 +33,7 @@ local function read_weapon(section)
     local function field(name) return ini_sys:r_string_ex(section,name) end
     if tonumber(field('hand_dependence'))~=1 then return end
     local slot=tonumber(field('animation_slot'))
-    if slot~=1 and slot~=2 and slot~=3 then return end
+    if slot~=1 and slot~=2 and slot~=3 and not staged_reload_slots[slot] then return end
     local path=field('visual')
     if not path then return end
     path=path:lower():gsub('/','\\'):gsub('%.ogf$','')
@@ -206,21 +209,23 @@ local function finger_position(body, held)
     if ok then return pos end
 end
 
-local function play_shot(body, t, serial, now, crouched, reload)
+local function play_weapon_motion(body, t, serial, now, crouched, kind, stage)
     if t.recover or not t.held or t.held.disabled then return false end
-    local clip = (crouched and "cr_torso_" or "norm_torso_") .. t.held.slot .. (reload and "_reload_0" or "_attack_0")
-    if t.held.shot_failed == clip then return false end
-    -- A whole-body one-shot. A no-op callback prevents the engine from
-    -- inserting its default idle before the renderer resumes the right gait.
+    local suffix = kind == "shot" and "_attack_0" or reload_suffix[stage] or "_reload_0"
+    local clip = (crouched and "cr_torso_" or "norm_torso_") .. t.held.slot .. suffix
+    if t.held.motion_failed == clip then return false end
+    -- The no-op callback keeps the engine from inserting a default idle at the end of a one-shot.
     local ok, duration = pcall(body.play_motion, body, clip, false, 1, finish_in_frame)
-    if not ok or type(duration) ~= "number" or duration <= 0 or duration > (reload and 6000 or 2000) or duration ~= duration then
-        t.held.shot_failed = clip
+    local valid_duration = type(duration) == "number" and
+        (stage == "insert" and duration == 0 or duration > 0 and duration <= (kind == "reload" and 6000 or 2000))
+    if not ok or not valid_duration then
+        t.held.motion_failed = clip
         t.clip = nil
         return false
     end
-    t.reaction = {kind=reload and "reload" or "shot", serial=serial, clip=clip, length=duration, start=now,
+    t.reaction = {kind=kind, stage=stage, serial=serial, clip=clip, length=duration, start=now,
         finger=finger_position(body, t.held), peak=0, samples=0}
-    t.recover, t.clip = now + duration, clip
+    t.recover, t.clip = duration == 0 and math.huge or now + duration, clip
     return true
 end
 
@@ -368,13 +373,29 @@ end
 -- The scene arrives before its pose frame on the client update path.
 local function player_combat(body, t, section, attack, aim, now, flags)
     cancel_changed_weapon(t, section)
-    if t.recover and now and now >= t.recover then clear_reaction(t) end
+    if t.recover and not t.reaction.stage and now and now >= t.recover then clear_reaction(t) end
     t.aim = aim
     local serial = new_attack(t, attack)
     if t.wound_phase then return end
     sync_held(t, body, section)
-    if serial and section and not t.idle_only and now then
-        play_shot(body, t, serial, now, (flags or 0)%2 == 1)
+    if serial and section and t.reload ~= section and not t.idle_only and now then
+        play_weapon_motion(body, t, serial, now, (flags or 0)%2 == 1, "shot")
+    end
+end
+
+local function player_reload(body, t, previous, now)
+    if not now or t.wound_phase or t.idle_only or not t.held or previous == t.reload then return end
+    local crouched = (t.target.flags or 0)%2 == 1
+    if t.reload then
+        if t.recover then clear_reaction(t) end
+        local stage = staged_reload_slots[t.held.slot] and "open" or nil
+        play_weapon_motion(body, t, t.attack or 0, now, crouched, "reload", stage)
+    elseif t.recover and t.reaction.kind == "reload" then
+        local reaction = t.reaction
+        clear_reaction(t)
+        if previous == t.weapon and reaction.stage then
+            play_weapon_motion(body, t, reaction.serial, now, crouched, "reload", "close")
+        end
     end
 end
 
@@ -384,23 +405,17 @@ function equip(id, section, attack, aim, now, reload)
     attack = attack_serial(attack)
     if type(aim) ~= "boolean" then aim = nil end
     local scene = scene_equipment[id] or {}
-    scene.held, scene.attack, scene.aim = section, attack, aim
+    scene.held, scene.attack, scene.aim, scene.reload = section, attack, aim, reload == true
     scene_equipment[id] = scene
     local track = tracks[id]
     if not track then return end
     local object = level.get_attachment(key(id))
     local body = object and object:get_attachment("body")
     if body then
-        local entering=reload==true and track.reload~=section
-        if track.recover and (entering or (track.reaction.kind=="reload" and not reload)) then
-            clear_reaction(track)
-        end
-        track.reload=reload and section or nil
+        local previous = track.reload
+        track.reload = scene.reload and section or nil
         player_combat(body, track, section, attack, aim, now, track.target.flags)
-        if entering and now and not track.idle_only and not track.wound_phase then
-            if track.recover then clear_reaction(track) end
-            play_shot(body,track,attack or 0,now,(track.target.flags or 0)%2==1,true)
-        end
+        player_reload(body, track, previous, now)
         set_gait(object, track, track.gait)
     end
 end
@@ -469,8 +484,12 @@ function accept(peers, now)
             object, body = create(p)
             t = {current=p, target=p, sample_at=now, gait="idle", clip=motions.idle}
             tracks[p.id] = t
-            if scene_equipment[p.id] and scene_equipment[p.id].down then begin_wound(body, t, now, false) end
-            player_combat(body, t, pose_combat(p))
+            local scene = scene_equipment[p.id]
+            local weapon, attack, aim = pose_combat(p)
+            if scene and scene.down then begin_wound(body, t, now, false) end
+            t.reload = scene and scene.reload and scene.held == weapon and weapon or nil
+            player_combat(body, t, weapon, attack, aim)
+            player_reload(body, t, nil, now)
             set_gait(object, t, "idle")
         -- Pose rows may be reused while their scene metadata advances.
         elseif t.target ~= p or now < t.sample_at or
@@ -746,7 +765,7 @@ local function update_population(object, t, p, now)
         if not t.recover or t.reaction.kind ~= "hit" then flinch(object,t,p,now) end
     elseif serial and not t.recover then
         if t.kind == "m" then flinch(object,t,p,now,true)
-        elseif play_shot(body, t, serial, now, false) then t.motion_end = nil end
+        elseif play_weapon_motion(body, t, serial, now, false, "shot") then t.motion_end = nil end
     end
     if horizontal > 0 or dy ~= 0 or p.yaw ~= previous.yaw then
         t.from, t.start = t.current, now
@@ -901,10 +920,16 @@ function frame(now)
                 if t.held.disabled then set_gait(object, t, t.gait) end
             end
             if object and t.recover then
-                sample_shot(object:get_attachment("body"), t)
-                if now >= t.recover or now < t.reaction.start then
+                local body = object:get_attachment("body")
+                local reaction = t.reaction
+                sample_shot(body, t)
+                if now >= t.recover or now < reaction.start then
+                    local insert = now >= t.recover and reaction.stage == "open" and t.reload == t.weapon
                     clear_reaction(t)
-                    set_gait(object, t, t.gait)
+                    if not (body and insert and play_weapon_motion(body, t, reaction.serial, now,
+                        (t.target.flags or 0)%2 == 1, "reload", "insert")) then
+                        set_gait(object, t, t.gait)
+                    end
                 end
             end
             if object and t.wound_until and (now >= t.wound_until or now < t.wound_at) then

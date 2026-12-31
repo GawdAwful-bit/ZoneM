@@ -696,7 +696,7 @@ local function drops_clear()
     drop_sender = nil
     drop_pending, drop_world, drop_claims, drop_delivered = {}, {}, {}, {}
     for _, record in pairs(drop_objects) do
-        if not record.source then drop_retire(record) end
+        if not record.source or record.world_id then drop_retire(record) end
     end
     drop_objects = {}
     UnregisterScriptCallback("actor_on_item_drop", drop_on_native_drop)
@@ -1211,6 +1211,261 @@ local function hostile_hit(t)
     db.actor:hit(impact)
 end
 
+-- Restore the server's stock PM once per new Monolith process.
+local pm=(function()
+local pm_section, pm_fmj = 'wpn_pm', 'ammo_9x18_fmj'
+local pm_mag_size, pm_box_size, pm_max_reserve = 8, 16, 100000
+local pm_spawn_batch, pm_spawn_timeout = 8 * pm_box_size, 5000
+local pm_restore_job
+
+local function pm_integer(value, max)
+    return type(value) == 'number' and value >= 0 and value <= max and value % 1 == 0
+end
+
+local function pm_condition(value)
+    return type(value) == 'number' and value >= 0 and value <= 1
+end
+
+local function pm_scan(include_boxes)
+    local actor = db and db.actor
+    if not actor or not actor:alive() or not alife() then return nil, 'actor-unavailable' end
+    local actor_id = actor:id()
+    local stock = { actor = actor, actor_id = actor_id, boxes = {}, by_id = {}, reserve = 0 }
+    local problem
+    actor:iterate_inventory(function(_, item)
+        local section = item:section()
+        if section ~= pm_section and (not include_boxes or section ~= pm_fmj) then return end
+        local id = item:id()
+        local entity = alife_object(id)
+        if not pm_integer(id, 65534) or not entity or entity.parent_id ~= actor_id or entity:section_name() ~= section then
+            problem = 'native-owner-mismatch'
+            return
+        end
+        if section == pm_section then
+            if stock.pm then problem = 'multiple-pms'; return end
+            stock.pm, stock.id, stock.name = item, id, entity:name()
+        else
+            if not item:is_ammo() or item:ammo_box_size() ~= pm_box_size or stock.by_id[id] then
+                problem = 'invalid-fmj-box'
+                return
+            end
+            local count = item:ammo_get_count()
+            if not pm_integer(count, pm_box_size) then problem = 'invalid-fmj-count'; return end
+            local box = { item = item, id = id, name = entity:name(), count = count }
+            stock.boxes[#stock.boxes + 1], stock.by_id[id] = box, box
+            stock.reserve = stock.reserve + count
+        end
+    end, actor)
+    if problem then return nil, problem end
+    if not stock.pm then return nil, 'pm-missing' end
+    stock.loaded, stock.condition = stock.pm:get_ammo_in_magazine(), stock.pm:condition()
+    if not pm_integer(stock.loaded, pm_mag_size) or not pm_condition(stock.condition) then
+        return nil, 'invalid-pm-state'
+    end
+    table.sort(stock.boxes, function(a, b) return a.id < b.id end)
+    return stock
+end
+
+local function pm_read(include_boxes)
+    local ok, result, reason = pcall(pm_scan, include_boxes)
+    if not ok then return nil, 'inventory-read-failed' end
+    return result, reason
+end
+
+local function pm_inventory()
+    local stock, reason = pm_read(false)
+    if not stock then return nil, reason end
+    return stock.loaded, stock.condition
+end
+
+local function pm_fail(job, reason)
+    job.error = reason
+    return nil, reason
+end
+
+local function pm_ready(stock)
+    local state = stock.pm:get_state()
+    return (state == 0 or state == 3) and stock.pm:is_pending() == false
+        and not stock.actor:get_current_holder() and device():is_paused() == false
+end
+
+local function pm_layout()
+    local ini = system_ini()
+    local first_ammo = ini:r_string(pm_section, 'ammo_class'):match('^%s*([^,%s]+)')
+    return ini:r_u32(pm_section, 'ammo_mag_size') == pm_mag_size
+        and ini:r_u32(pm_fmj, 'box_size') == pm_box_size and IsItem('ammo', pm_fmj) == pm_box_size
+        and first_ammo == pm_fmj
+end
+
+local function pm_same(stock, job)
+    return stock.actor_id == job.actor_id and stock.id == job.id and stock.name == job.name
+        and stock.pm:get_ammo_type() == 0
+end
+
+local function pm_matching(stock, job)
+    if not pm_same(stock, job) or stock.loaded ~= job.loaded
+        or math.abs(stock.condition - job.condition) > 0.0001 then return false end
+    for _, box in ipairs(stock.boxes) do
+        local expected = job.expected[box.id]
+        if not expected or box.name ~= expected.name or box.count ~= expected.count then return false end
+    end
+    for id, expected in pairs(job.expected) do
+        if not expected.pending and not stock.by_id[id] then return false end
+    end
+    return true
+end
+
+local function pm_edit(stock, job)
+    local delta = job.reserve - stock.reserve
+    local edits = {}
+    if stock.loaded ~= job.loaded then
+        edits[1] = { stock.pm, 'set_ammo_elapsed', 'get_ammo_in_magazine', stock.loaded, job.loaded }
+    end
+    for _, box in ipairs(stock.boxes) do
+        local count = math.max(0, math.min(pm_box_size, box.count + delta))
+        delta = delta - (count - box.count)
+        job.expected[box.id] = { name = box.name, count = count }
+        if count ~= box.count then
+            edits[#edits + 1] = { box.item, 'ammo_set_count', 'ammo_get_count', box.count, count }
+        end
+    end
+    if math.abs(stock.condition - job.condition) > 0.0001 then
+        edits[#edits + 1] = { stock.pm, 'set_condition', 'condition', stock.condition, job.condition }
+    end
+    for _, edit in ipairs(edits) do
+        if type(edit[1][edit[2]]) ~= 'function' then return nil, 'native-setter-unavailable' end
+    end
+    if delta > 0 and type(alife_create_item) ~= 'function' then return nil, 'native-creation-unavailable' end
+
+    local attempted = {}
+    local ok = pcall(function()
+        for _, decrease in ipairs({true, false}) do
+            for _, edit in ipairs(edits) do
+                local item, set, get, before, after = unpack(edit)
+                if (after < before) == decrease then
+                    attempted[#attempted + 1] = edit
+                    item[set](item, after)
+                    assert(math.abs(item[get](item) - after) <= 0.0001)
+                end
+            end
+        end
+    end)
+    if ok then return true end
+
+    local rolled_back = true
+    for i = #attempted, 1, -1 do
+        local item, set, get, before = unpack(attempted[i])
+        local restored = pcall(function()
+            item[set](item, before)
+            assert(math.abs(item[get](item) - before) <= 0.0001)
+        end)
+        if not restored then rolled_back = false end
+    end
+    return nil, rolled_back and 'native-write-failed-rolled-back' or 'native-write-failed-uncertain'
+end
+
+local function pm_create(stock, job, now)
+    -- Only create the rounds that could not fit into confirmed owned boxes.
+    local deficit = math.min(pm_spawn_batch, job.reserve - stock.reserve)
+    local box_count = math.ceil(deficit / pm_box_size)
+    local spawned = alife_create_item(pm_fmj, stock.actor, { ammo = deficit })
+    if type(spawned) ~= 'table' or #spawned ~= box_count then
+        return pm_fail(job, 'native-spawn-uncertain')
+    end
+    for i = 1, box_count do
+        local entity = spawned[i]
+        if not entity then return pm_fail(job, 'native-spawn-uncertain') end
+        local id = entity.id
+        if not pm_integer(id, 65534) or job.expected[id] or entity.parent_id ~= stock.actor_id
+            or entity:section_name() ~= pm_fmj then return pm_fail(job, 'native-spawn-uncertain') end
+        local count = math.min(pm_box_size, deficit)
+        job.expected[id] = { name = entity:name(), count = count, pending = true }
+        deficit = deficit - count
+    end
+    job.spawned_at = now
+    return nil, 'pending'
+end
+
+local function pm_advance(stock, job, now)
+    if not pm_matching(stock, job) then return pm_fail(job, 'native-readback-mismatch') end
+    if job.spawned_at then
+        for id, expected in pairs(job.expected) do
+            if expected.pending and not stock.by_id[id] then return nil, 'pending' end
+        end
+        for _, expected in pairs(job.expected) do expected.pending = nil end
+        job.spawned_at = nil
+    end
+    if stock.reserve == job.reserve then
+        job.done = true
+        return true
+    end
+    if stock.reserve > job.reserve then return pm_fail(job, 'native-readback-mismatch') end
+    return pm_create(stock, job, now)
+end
+
+local function restore_pm(loaded, reserve, condition)
+    if not pm_integer(loaded, pm_mag_size) or not pm_integer(reserve, pm_max_reserve) or not pm_condition(condition) then
+        return nil, 'invalid-authoritative-stock'
+    end
+    local job = pm_restore_job
+    if job then
+        if loaded ~= job.loaded or reserve ~= job.reserve or condition ~= job.condition then
+            return nil, 'fresh-restore-already-claimed'
+        end
+        if job.error then return nil, job.error end
+        if job.done then return true, 'already-applied' end
+    end
+
+    local now = time_global()
+    if job and job.spawned_at and (now < job.spawned_at or now - job.spawned_at >= pm_spawn_timeout) then
+        return pm_fail(job, 'native-spawn-timeout')
+    end
+    local stock, reason = pm_read(true)
+    if not stock then return nil, job and 'pending' or reason end
+    local checked, ready = pcall(pm_ready, stock)
+    if not checked then return nil, 'native-guard-unavailable' end
+    if not ready then return nil, 'pm-busy' end
+
+    if not job then
+        local known, supported = pcall(pm_layout)
+        if not known or not supported or stock.pm:get_ammo_type() ~= 0 then return nil, 'unexpected-stock-layout' end
+        job = { loaded = loaded, reserve = reserve, condition = condition,
+            actor_id = stock.actor_id, id = stock.id, name = stock.name, expected = {} }
+        pm_restore_job = job
+        local ok, edited, edit_error = pcall(pm_edit, stock, job)
+        if not ok or not edited then return pm_fail(job, ok and edit_error or 'native-write-uncertain') end
+        stock = pm_read(true)
+        if not stock then return pm_fail(job, 'native-readback-mismatch') end
+    end
+    local ok, restored, status = pcall(pm_advance, stock, job, now)
+    if not ok then return pm_fail(job, 'native-restore-uncertain') end
+    return restored, status
+end
+
+return { pm_inventory = pm_inventory, restore_pm = restore_pm }
+
+end)()
+local pm_ready=false
+local function load_starting_stock(data)
+    if pm_ready then return true end
+    local loaded,reserve,condition=data:match('\npm (%d+) (%d+) ([%d%.eE%+%-]+)\n')
+    if not loaded then return true end
+    loaded,reserve,condition=number(loaded),number(reserve),number(condition)
+    local rounds,wear=pm.pm_inventory()
+    local ok,reason
+    if rounds and loaded==rounds and condition==1 and (native_inventory().items.ammo_9x18_fmj or 0)==reserve then
+        -- The generated starter PM already matches. Preserve its original wear.
+        ok=true
+    else
+        ok,reason=pm.restore_pm(loaded,reserve,condition)
+    end
+    if read_file('test.flag',1024) then
+        mark_receipt('pm-restore.txt',ok and 'ready' or tostring(reason))
+    end
+    if ok then pm_ready=true end
+    return ok
+end
+
 local function native_step(lvl,now)
     if not supported_level(lvl) or not refreshed or read_file('link.txt',32)~='online' then
         if scene_key then native_clear() end
@@ -1228,6 +1483,7 @@ local function native_step(lvl,now)
         strike_ack=0
         drops_start(scene_action)
     end
+    if not load_starting_stock(data) then return end
     if not restored_vitals then
         local hp,down=data:match('\nv ([%d%.eE%+%-]+) (%d)\n')
         hp=tonumber(hp)
@@ -1334,6 +1590,8 @@ local function native_step(lvl,now)
     end
     lines[1]=lines[1]..string.format(' %.6f %d %d %d',condition,aiming and 1 or 0,compatible,reloading and 1 or 0)..aid.counts()
     for _,a in ipairs(scene_actions) do lines[#lines+1]=string.format('a %d %s %s %d',a.seq,a.action,a.id,a.count)..a.coords end
+    local loaded_pm,condition_pm=pm.pm_inventory()
+    if loaded_pm then lines[#lines+1]=string.format('pm %d %.6f %d',loaded_pm,condition_pm,pm_ready and 1 or 0) end
     for section in data:gmatch('\nq ([%w%._%-]+)') do
         lines[#lines+1]='q '..section..' '..(inv.items[section] or 0)
     end

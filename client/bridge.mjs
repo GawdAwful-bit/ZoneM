@@ -13,10 +13,12 @@ function readScene(data, connection) {
   const [header, ...lines] = data.trimEnd().split('\n');
   const [key, seq, hp, weapon, loaded, reserve, condition, aim, compatible, reload, kit, army, scientific] = header.split(' ');
   if (key !== connection || !Number.isSafeInteger(+seq) || !sceneID(weapon)) return;
-  let strikeAck;
+  let strikeAck,pm;
   const actions = [], received=[], stock=Object.create(null);
   for (const line of lines.slice(0, -1)) {
     const [type, id, x, y, z, yaw, health, last] = line.split(' ');
+    if(type==='pm' && Number.isSafeInteger(+id) && +id>=0 && +id<=8 &&
+        Number.isFinite(+x) && +x>=0 && +x<=1)pm={loaded:+id,condition:+x,ready:y==='1'};
     if (type==='q' && /^[a-zA-Z0-9_.-]{1,96}$/.test(id) && Number.isSafeInteger(+x) && +x>=0 && +x<=100000) stock[id]=+x;
     if (type==='h' && Number.isSafeInteger(+id) && +id>0) strikeAck=+id;
     if (type==='l' && /^[0-9a-f-]{36}$/.test(id) && received.length<8) received.push(id);
@@ -34,17 +36,18 @@ function readScene(data, connection) {
   const message = {
     type: 'scene',
     seq: +seq,
-    inventory: { ...(Object.keys(stock).length && {stock}), ...(kit!==undefined && {kits:{medkit:+kit,medkit_army:+army,medkit_scientic:+scientific}}), hp: +hp, weapon, loaded: +loaded, reserve: +reserve, ...(compatible!==undefined && {compatible:+compatible}), ...(condition!==undefined && {condition:+condition}), ...(aim==='1' && {aim:true}), ...(reload==='1' && {reload:true}) },
+    inventory: { ...(pm && {pm}), ...(Object.keys(stock).length && {stock}), ...(kit!==undefined && {kits:{medkit:+kit,medkit_army:+army,medkit_scientic:+scientific}}), hp: +hp, weapon, loaded: +loaded, reserve: +reserve, ...(compatible!==undefined && {compatible:+compatible}), ...(condition!==undefined && {condition:+condition}), ...(aim==='1' && {aim:true}), ...(reload==='1' && {reload:true}) },
     actions,
     ...(lines.includes("v") && {restored:true}), ...(received.length && {received}), ...(strikeAck && {strikeAck}),
   };
   if (JSON.stringify(message).length <= 3900) return message;
 }
 
-function writeScene(frame, connection, pending, loot, vitals) {
+function writeScene(frame, connection, pending, loot, vitals, pm) {
   const lines = [
     [connection, frame?.ack ?? 0, frame?.down ? 1 : 0, frame?.revives ?? 0, frame?.recover ?? 0].join(' '),
   ];
+  if(pm) lines.push(['pm',pm.loaded,pm.reserve,pm.condition].join(' '));
   if (vitals) lines.push('v '+vitals.hp+' '+(vitals.down?1:0));
   if (frame?.aid) {
     const a=frame.aid;
@@ -166,7 +169,7 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
   // This cache only deduplicates delivery to this live Anomaly process.
   // A new game always receives the server's current holdings.
   const applied = new Set();
-  let vitals;
+  let vitals,pm;
   let session,
     actor,
     state,
@@ -207,7 +210,7 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
   function nativePoll() {
     if (!controlled || !ready || !connection) return;
     const pending=new Map([...loot].filter(([id,r])=>!r.id || !applied.has(receiptScope+id)));
-    const text = writeScene(scene, connection, grants, pending, vitals);
+    const text = writeScene(scene, connection, grants, pending, vitals, pm);
     if (text !== lastScene) {
       const path = join(directory, 'scene.txt');
       writeFileSync(path + '.tmp', text);
@@ -225,6 +228,8 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     if (!message || message.seq === nativeSeq) return;
     nativeSeq = message.seq;
     if(message.restored) vitals=undefined;
+    if(message.inventory.pm?.ready && pm && message.inventory.pm.loaded===pm.loaded && message.inventory.reserve===pm.reserve)
+      pm=undefined;
     if(receiptScope) {
       for(const id of message.received??[]) applied.add(receiptScope+id);
       for(const [id,r] of loot) if(r.id && applied.has(receiptScope+id)){
@@ -361,6 +366,10 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
       scene = msg;
     }
     if (msg.type === 'welcome') {
+      pm=msg.pm;
+      if(pm && (!Number.isSafeInteger(pm.loaded)||pm.loaded<0||pm.loaded>8||!Number.isSafeInteger(pm.reserve)||
+        pm.reserve<0||pm.reserve>100000||!Number.isFinite(pm.condition)||pm.condition<0||pm.condition>1))
+        throw Error('Invalid server PM loadout');
       vitals=msg.vitals;
       if (vitals && (!Number.isFinite(vitals.hp) || vitals.hp<0 || vitals.hp>1 ||
           typeof vitals.down!=='boolean')) throw Error('Invalid character health');

@@ -1,14 +1,22 @@
 # Experimental host combat
 
-Enable `npcCombat=true` only on disposable simulation workers. The setting defaults to false. Experimental persistent workers wait for native target cleanup before committing a save. The private host gives up to eight active players per zone an invisible-to-clients native stalker target. It suppresses movement, autonomous combat, inventory collection and normal interaction, strips starting items, and omits those targets from the published population. This lets ordinary Anomaly enemies evaluate relations, visibility and attacks against the accepted player positions. These targets use the worker actor's community. They can still influence AI and scripted state. Never use them in a world you intend to keep.
+Enable `npcCombat=true` on disposable simulation workers for combat testing. The setting defaults to false. The private host gives up to eight active players per zone a temporary native stalker target omitted from the published population. It suppresses autonomous movement and combat, strips tracked equipment, and disables ordinary interaction. These targets use the worker actor's community. Native Anomaly enemies still choose their own targets, evaluate visibility and relations, and decide when to attack. The stand-ins can influence AI and scripted state.
 
 The server gives each active connection a random target handle, scoped to its current worker. The host accepts only recent position snapshots, retires departed targets, attributes incoming hits to the struck handle, and reports the raw native power and direction. The server routes matching pending hits only to that session. The receiving game submits each event once using its own actor as the local source placeholder and a torso bone, leaving local armor, wounds and health callbacks in effect. A native attacker ID is meaningful only on the host. It cannot identify the same object on a client. Client armor and resulting health are still client-resolved. The Lua hit path cannot preserve bullet penetration or reconstruct precise bone hits, and the placeholder changes killer attribution.
+
+## Target handoff and suppression
+
+A target is ready when its registered server entity and matching live game object are online and within placement tolerance. A pose that loses its navigation vertex retires the old proxy. The same handle can acquire a replacement after the old entity and binder settle. A failed refresh retires that proxy while the other targets continue. A different native object at a reused engine ID keeps its own callbacks and position.
+
+The target manager vetoes native damage to its own proxies. It queues eligible hits for the struck handle in callback order, including multiple independent stalker or mutant hits in one update. The pinned native stalker and mutant class checks supplement the stock Lua CLSID table. The worker actor, its proxies, and malformed hits are excluded as attack sources. Ordinary NPC damage still uses stock handling.
 
 ## Verification
 
 Add `--incoming` to the native [two-client harness](../harness/playtest.mjs). One player approaches a native bandit while the other stays in Rookie Village. The test records the host hit sequence, source, direction, recipient acknowledgement and measured health loss. A Windows DX11 run on 2026-12-30 recorded a close-range strike by the wounded bandit. Exposed health moved from 1 to 0.92560. The distant teammate received no hit.
 
 Use `--ballistic` for the stricter ranged test and `--incoming --mutant` for the creature test. A wandering or passive group can leave the test area. A timeout is a failed run. The [routing test](../test/host-combat.test.mjs) checks stale sessions, wrong levels, duplicate delivery and malformed events.
+
+The [mocked target scenarios](../test/targets.test.mjs) cover separated player positions, interleaved near and distant shooter events, separate mutant sources, handle replacement, off-graph recovery, the eight-target capacity, and two-proxy snapshot cleanup. These scenarios inject native callback payloads. Actual AI acquisition, shot clearance, melee reach and damage require the DX11 tests below.
 
 ## Keeping an encounter active
 
@@ -27,3 +35,13 @@ In a two-client dog-pack run the host registered two melee strikes from differen
 Run `node harness/native-save.mjs <source-game> <new-worker> --combat` on an isolated copy. The test publishes a synthetic connection near a native stalker, waits for an online stand-in, kills a stock stalker and requests shutdown with the target still active. The worker freezes target creation, removes tracked targets and their items, waits for the engine objects to disappear and releases the callbacks before issuing a save. If cleanup cannot finish, the stop timeout leaves the previous generation in place.
 
 In a local DX11 run the expected dead stalker returned with its original ID after process replacement. The temporary target was absent from the restored population. This is an orderly shutdown check. An engine crash during a fight, residual story changes and conflicts with other mods still need validation.
+
+Live snapshots use the same cleanup gate. They wait for temporary targets, items, and binders to disappear before saving. The worker creates fresh targets from current handles after the save and retains its advancing attack sequence. [Live worker snapshots](worker-saves.md)
+
+## Remaining live scenarios
+
+- Put two clients at separate same-map encounters, with one close shooter and one distant shooter. Capture the native engine source, struck handle, and client acknowledgement for both in an overlapping interval. Confirm each hit affects its intended actor and that a replacement handle receives no retired proxy hits after reconnect or travel.
+- Repeat with two independent mutant groups and record a native hit from each group to the correct player. The earlier single-pack run verified one exposed player and a distant control.
+- Take a live snapshot with both targets active. Confirm temporary targets and gear are absent on cold restore, while the original running worker reacquires both players and resumes sending increasing hit sequences after the save.
+
+The worker has one private actor viewpoint per map. Native activation distance, patrols, occlusion, and enemy memory can prevent overlapping distant engagements from progressing at the same rate. The proxy spawn still supplies the worker actor's same-map game vertex to the existing unregistered creation path. Cross-cell placement and targeting in additional supported maps remain live checks.

@@ -1,3 +1,5 @@
+import {openLoadouts} from './loadout.mjs';
+import {openGround} from './ground.mjs';
 import {surfaceLevels} from './maps.mjs';
 import { openInventory } from './inventory.mjs';
 import { openLoot } from './loot.mjs';
@@ -83,6 +85,8 @@ export function openWorld(db) {
     putVitals.run(id,hp,recoverAt);
   }
 
+  const ground=openGround(db);
+  const loadouts=openLoadouts(db);
   const loot=openLoot(db);
   // The trusted host adapter has already matched an actual native item to the
   // authenticated looter. No client inventory observation can credit a lot.
@@ -101,7 +105,47 @@ export function openWorld(db) {
       CASE WHEN substr(i.section,1,5)='ammo_' THEN i.count*i.ammo ELSE i.count END - ifnull(c.units,0)
     ) AS available FROM inventory_items i LEFT JOIN inventory_consumption c ON c.item_id=i.id
     WHERE i.owner=? GROUP BY i.section HAVING available>0`);
-  function liveInventory(characterId,run) {
+  const fmj='ammo_9x18_fmj';
+  const legacyAmmo=db.prepare(`SELECT i.id, i.count*i.ammo-ifnull(c.units,0) AS rounds
+    FROM inventory_items i LEFT JOIN inventory_consumption c ON c.item_id=i.id
+    WHERE i.owner=? AND i.section=? AND NOT EXISTS(SELECT 1 FROM pm_loadout_credits p WHERE p.source='loot' AND p.id=i.id)`);
+  const ackRestored=db.prepare('UPDATE loot_receipts SET acknowledged=1 WHERE character_id=? AND section=? AND acknowledged=0');
+  function ammunition(characterId){
+    for(const {id,rounds} of legacyAmmo.all(characterId,fmj))
+      if(rounds>0)loadouts.credit(characterId,id,rounds);
+    let last=loadouts.get(characterId),syncing=true,creditedUntil=0;
+    return {
+      initial:last,
+      observe(stock,now) {
+        const pm=stock.pm;
+        if(pm?.ready!==true || !Number.isInteger(pm.loaded) || !Number.isFinite(pm.condition) ||
+            (stock.weapon==='wpn_pm' && stock.loaded!==pm.loaded))return;
+        if(syncing && (pm.loaded!==last.loaded || stock.reserve!==last.reserve))return;
+        // Do not spend a pickup that the client has not materialized yet.
+        if(now<creditedUntil && last.reserve>stock.reserve)return;
+        const next=loadouts.observe(characterId,{loaded:pm.loaded,reserve:stock.reserve,condition:pm.condition});
+        if(!next)return;
+        if(syncing){
+          syncing=false;
+          ackRestored.run(characterId,fmj);
+        }
+        if(stock.reserve>=last.reserve)creditedUntil=0;
+        const spent=last.loaded+last.reserve-next.loaded-next.reserve;
+        last=next;
+        return spent;
+      },
+      ready(){return !syncing},
+      take(row,now) {
+        last=loadouts.take(characterId,row.id,row.count);
+        creditedUntil=now+5000;
+      },
+      credited(now){
+        last=loadouts.get(characterId);
+        creditedUntil=now+5000;
+      }
+    };
+  }
+  function liveInventory(characterId,run,pm) {
     let cursor='', restoring=true, holdings, offset=0;
     const pending=new Map(), seen=new Map();
     function acknowledge(ids) {
@@ -121,13 +165,17 @@ export function openWorld(db) {
         const page=inventory.page(characterId,cursor);
         for(const lot of page) {
           cursor=lot.id;
+          if(pm && lot.section===fmj) continue;
           if(run && projected.get(lot.id,characterId,run))continue;
           for(const row of inventory.depletion.remaining(lot))pending.set(row.id,{row,parent:lot.id});
         }
         if(page.length<8)restoring=false;
       }
       if(!pending.size && !restoring) {
-        for(const row of loot.pending(characterId))pending.set(row.id,{row,parent:row.id});
+        for(const row of loot.pending(characterId)) {
+          if(pm && row.section===fmj && !pm.ready())continue;
+          pending.set(row.id,{row,parent:row.id});
+        }
       }
       return [...pending.values()].slice(0,8).map(entry=>entry.row);
     }
@@ -150,6 +198,7 @@ export function openWorld(db) {
     function track() {
       if(restoring || pending.size)return [];
       holdings??=new Map(balances.all(characterId).map(row=>[row.section,row.available]));
+      if(pm)holdings.delete(fmj);
       const names=[...holdings.keys()];
       if(names.length<=8)return names;
       const slice=names.slice(offset,offset+8);
@@ -165,6 +214,7 @@ export function openWorld(db) {
       confirming=grant.section;
       const {id,...item}=grant;
       inventory.grant(characterId,id,item);
+      if(item.section===fmj && item.ammo>0)loadouts.credit(characterId,id,item.ammo*item.count);
       db.exec('RELEASE native_item');
       return status;
     } catch(error) {
@@ -172,5 +222,5 @@ export function openWorld(db) {
       throw error;
     } finally { confirming=undefined; }
   }
-  return { worldId, character, checkpoint, clock, loot, confirmLoot, inventory, liveInventory, vitals, saveVitals };
+  return { worldId, character, checkpoint, clock, ground, ammunition, loadouts, loot, confirmLoot, inventory, liveInventory, vitals, saveVitals };
 }

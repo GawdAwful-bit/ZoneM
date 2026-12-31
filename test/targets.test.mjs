@@ -13,15 +13,21 @@ const fixture = `
     local function position() return { x = 0, y = 0, z = 0 } end
     local function noop() end
     local function native(record, is_target)
+        local pos = record.position or position()
         return {
             id = function() return record.id end,
             name = function() return record:name() end,
             section = function() return record:section_name() end,
-            position = position, alive = function() return true end,
-            set_movement_hold = noop, enable_vision = noop, set_enemy_callback = noop,
-            take_items_enabled = noop, set_enable_movement_collision = noop,
-            set_nonscript_usable = noop, death_sound_enabled = noop,
-            set_character_community = noop, set_npc_position = noop,
+            position = function() return pos end, alive = function() return true end,
+            set_movement_hold = function(self, v) self.hold = v end,
+            enable_vision = function(self, v) self.vision = v end,
+            set_enemy_callback = function(self, fn) self.enemy_callback = fn end,
+            take_items_enabled = function(self, v) self.take_items = v end,
+            set_enable_movement_collision = function(self, v) self.movement_collision = v end,
+            set_nonscript_usable = function(self, v) self.usable = v end,
+            death_sound_enabled = function(self, v) self.death_sound = v end,
+            set_character_community = noop,
+            set_npc_position = function(_, v) pos = v end,
             is_target = is_target,
         }
     end
@@ -76,9 +82,11 @@ const fixture = `
         end,
     }
     function alife() return sim end
-    function alife_create(section)
+    function alife_create(section, pos)
         engine = engine + 1
-        return entity(engine, 'spawned_' .. engine, section)
+        local record = entity(engine, 'spawned_' .. engine, section)
+        record.position = pos
+        return record
     end
     function alife_record(_, add) counts = counts + (add and 1 or -1) end
     function alife_release(record)
@@ -93,10 +101,24 @@ const fixture = `
         assert(callbacks[name] == callback)
         callbacks[name] = nil
     end
-    function IsStalker(object) return not object.is_target end
-    function IsMonster() return false end
+    function IsStalker(object) return object.stock_class == 'stalker' end
+    function IsMonster(object) return object.stock_class == 'mutant' end
+    function attacker(id, kind, x)
+        local record = entity(id, kind .. '_' .. id, kind)
+        record.position = {x = x, y = 0, z = 0}
+        local npc = bind(record, false)
+        npc.stock_class = kind
+        return npc
+    end
     hit = { fire_wound = 1, wound = 2, strike = 3 }
-    stock = function() return 'stock' end
+    function impact(source, kind, power)
+        return {draftsman = source, type = kind, power = power, direction = {x = 1, y = 0, z = 0}}
+    end
+    stock = function(npc, event, bone)
+        local flags = {ret_value = 'stock'}
+        if callbacks.npc_on_before_hit then callbacks.npc_on_before_hit(npc, event, bone, flags) end
+        return flags.ret_value
+    end
     CAI_Stalker__BeforeHitCallback = stock
     rows = {{ id = 'guest', x = 0, y = 0, z = 0 }}
     assert(loadstring(source))()
@@ -110,6 +132,215 @@ async function scenario(t, script) {
   await lua.doString(fixture);
   await lua.doString(script);
 }
+
+test('two separated proxies route simultaneous near and distant stalker hits and independent mutant attacks', async (t) => {
+  await scenario(t, `
+    local peers = {{id='near', x=4, y=0, z=0}, {id='far', x=720, y=0, z=10}}
+    controller.update(peers, 0)
+    local near, far = controller.object('near'), controller.object('far')
+    assert(near and far and near:id() ~= far:id())
+    assert(near:position().x == 4 and far:position().x == 720)
+    for _, proxy in ipairs({near, far}) do
+        assert(proxy.hold and proxy.vision == false and proxy.enemy_callback() == false)
+        assert(proxy.take_items == false and proxy.movement_collision == false)
+        assert(proxy.usable == false and proxy.death_sound == false)
+    end
+
+    local near_shooter, far_shooter = attacker(201, 'stalker', 14), attacker(202, 'stalker', 780)
+    local dog, other_mutant = attacker(203, 'mutant', 5), attacker(204, 'custom_native_class', 722)
+    other_mutant.is_monster = function() return true end
+    assert(not IsMonster(other_mutant)) -- A native class can be absent from the stock Lua CLSID table.
+    assert(CAI_Stalker__BeforeHitCallback(near, impact(near_shooter, hit.fire_wound, 0.3), 9) == false)
+    assert(CAI_Stalker__BeforeHitCallback(far, impact(far_shooter, hit.fire_wound, 0.5), 11) == false)
+    assert(CAI_Stalker__BeforeHitCallback(near, impact(dog, hit.wound, 0.2), 4) == false)
+    assert(stock(far, impact(other_mutant, hit.strike, 0.4), 3) == false)
+    assert(CAI_Stalker__BeforeHitCallback(near_shooter, impact(far_shooter, hit.fire_wound, 0.3), 7) == 'stock')
+
+    local events, overflow = controller.update({peers[2], peers[1]}, 100)
+    assert(#events == 4 and overflow == 0)
+    local targets, sources, types = {'near','far','near','far'}, {201,202,203,204}, {1,1,2,3}
+    for i, event in ipairs(events) do
+        assert(event.seq == i and event.target == targets[i] and event.source == sources[i] and event.hitType == types[i])
+        assert(event.direction[1] == 1 and event.direction[2] == 0 and event.direction[3] == 0)
+    end
+    assert(events[1].bone == 9 and events[2].bone == 11)
+    assert(events[1].power == 0.3 and events[4].power == 0.4)
+    assert(#controller.update(peers, 110) == 0)
+
+    -- Crossing the distance order must move the same objects with their own keys.
+    peers[1].x, peers[2].x = 730, 15
+    far.enemy_callback = function() return true end
+    controller.update(peers, 200)
+    assert(controller.object('near') == near and near:position().x == 730)
+    assert(controller.object('far') == far and far:position().x == 15 and far.enemy_callback() == false)
+    assert(CAI_Stalker__BeforeHitCallback(near, impact(far_shooter, hit.fire_wound, 0.5), 9) == false)
+    events = controller.update(peers, 300)
+    assert(#events == 1 and events[1].target == 'near' and events[1].source == 202 and events[1].seq == 5)
+  `);
+});
+
+test('a retiring target suppresses late hits without transferring them to another connection', async (t) => {
+  await scenario(t, `
+    local a, b, c = {id='old_handle', x=10, y=0, z=0}, {id='other', x=100, y=0, z=0}, {id='new_handle', x=10, y=0, z=0}
+    controller.update({a,b}, 0)
+    local old, other = controller.object(a.id), controller.object(b.id)
+    local shooter = attacker(201, 'stalker', 15)
+    local defender = servers[old:id()]
+    controller.update({b,c}, 100)
+    assert(not controller.object(a.id) and not controller.object(c.id) and controller.object(b.id) == other)
+    assert(CAI_Stalker__BeforeHitCallback(old, impact(shooter, hit.fire_wound, 0.5), 3) == false)
+    assert(CAI_Stalker__BeforeHitCallback(other, impact(shooter, hit.fire_wound, 0.2), 3) == false)
+    local events = controller.update({b,c}, 200)
+    assert(#events == 1 and events[1].target == b.id)
+
+    callbacks.npc_on_net_destroy(old)
+    clients[old:id()], db.storage[old:id()] = nil, nil
+    controller.update({b,c}, 300)
+    assert(not controller.object(c.id))
+    callbacks.server_entity_on_unregister(defender)
+    servers[old:id()] = nil
+    controller.update({b,c}, 400)
+    assert(not controller.object(c.id))
+    controller.update({b,c}, 500)
+    local newcomer = assert(controller.object(c.id))
+    assert(newcomer:id() ~= old:id() and controller.object(b.id) == other)
+    assert(CAI_Stalker__BeforeHitCallback(newcomer, impact(shooter, hit.fire_wound, 0.5), 3) == false)
+    events = controller.update({b,c}, 600)
+    assert(#events == 1 and events[1].target == c.id and events[1].seq == 2)
+  `);
+});
+
+test('an off-graph target recovers after retirement and a failed refresh leaves the other target active', async (t) => {
+  await scenario(t, `
+    local a, b = {id='recovering', x=10, y=0, z=0}, {id='steady', x=100, y=0, z=0}
+    level.vertex_id = function(pos) return pos.x == 20 and 4294967295 or 42 end
+    controller.update({a,b}, 0)
+    local original, steady = assert(controller.object(a.id)), assert(controller.object(b.id))
+    local id = original:id()
+    a.x = 20
+    controller.update({a,b}, 100)
+    assert(controller.status(a.id).error == 'invalid_vertex' and not controller.object(a.id))
+    a.x = 30
+    controller.update({a,b}, 200)
+    assert(not controller.object(a.id) and controller.object(b.id) == steady)
+    clients[id], db.storage[id] = nil, nil
+    controller.update({a,b}, 300)
+    callbacks.server_entity_on_unregister(servers[id])
+    servers[id] = nil
+    controller.update({a,b}, 400)
+    controller.update({a,b}, 500)
+    local replacement = assert(controller.object(a.id))
+    assert(replacement:id() ~= id and replacement:position().x == 30)
+
+    replacement.set_enemy_callback = function() error('native game object lost during refresh') end
+    b.x = 120
+    controller.update({a,b}, 600)
+    assert(controller.status(a.id).error == 'suppression_api' and not controller.object(a.id))
+    assert(controller.object(b.id) == steady and steady:position().x == 120)
+  `);
+});
+
+test('stale wrappers and malformed, actor, or proxy sources cannot bypass proxy suppression', async (t) => {
+  await scenario(t, `
+    local peers = {{id='first', x=0, y=0, z=0}, {id='second', x=1, y=0, z=0}}
+    controller.update(peers, 0)
+    local first, second = controller.object('first'), controller.object('second')
+    db.actor.stock_class = 'stalker'
+    second.is_stalker = function() return true end
+    local shooter = attacker(201, 'stalker', 8)
+    local malformed = impact(shooter, hit.fire_wound, 0.3)
+    malformed.direction = {x = 0/0, y = 0, z = 0}
+    local stale_source = {id = function() error('destroyed game object') end}
+    for _, event in ipairs({malformed, impact(stale_source, hit.wound, 0.3), impact(db.actor, hit.strike, 0.3),
+        impact(second, hit.wound, 0.3), impact(shooter, 255, 0.3)}) do
+        assert(CAI_Stalker__BeforeHitCallback(first, event, 0) == false)
+    end
+    assert(#controller.update(peers, 100) == 0)
+    assert(CAI_Stalker__BeforeHitCallback(first, impact(shooter, hit.fire_wound, 0.3), 0) == false)
+    assert(#controller.update(peers, 200) == 1)
+  `);
+});
+
+test('a different client object on a temporarily reused engine ID remains native', async (t) => {
+  await scenario(t, `
+    local peers = {{id='first', x=1, y=0, z=0}, {id='second', x=4, y=0, z=0}}
+    controller.update(peers, 0)
+    local id = controller.object('first'):id()
+    local replacement = attacker(id, 'stalker', 25)
+    controller.update(peers, 100)
+    assert(not controller.object('first') and not controller.owns(id) and replacement:position().x == 25)
+    assert(replacement.enemy_callback == nil and replacement.hold == nil)
+    local second = assert(controller.object('second'))
+    local event = impact(replacement, hit.fire_wound, 0.3)
+    assert(CAI_Stalker__BeforeHitCallback(second, event, 0) == false)
+    assert(CAI_Stalker__BeforeHitCallback(replacement, event, 0) == 'stock')
+    local events = controller.update(peers, 200)
+    assert(#events == 1 and events[1].source == id and events[1].target == 'second')
+  `);
+});
+
+test('eight available targets stay separately addressable at the existing capacity', async (t) => {
+  await scenario(t, `
+    local peers = {}
+    for i = 9, 1, -1 do peers[#peers + 1] = {id='player' .. i, x=i*150, y=0, z=0} end
+    controller.update(peers, 0)
+    local seen = {}
+    for i=1,8 do
+        local proxy = assert(controller.object('player' .. i))
+        assert(proxy:position().x == i*150 and not seen[proxy:id()])
+        seen[proxy:id()] = true
+        local shooter = attacker(200+i, 'stalker', i*150+10)
+        assert(CAI_Stalker__BeforeHitCallback(proxy, impact(shooter, hit.fire_wound, 0.2), 0) == false)
+    end
+    assert(not controller.object('player9'))
+    local events = controller.update(peers, 100)
+    assert(#events == 8)
+    for i, event in ipairs(events) do assert(event.seq == i and event.target == 'player' .. i and event.source == 200+i) end
+  `);
+});
+
+test('live-save cleanup drains both targets and nested equipment before a fresh controller can route hits', async (t) => {
+  await scenario(t, `
+    local peers = {{id='near', x=0, y=0, z=0}, {id='far', x=700, y=0, z=0}}
+    controller.update(peers, 0)
+    local near, far = controller.object('near'), controller.object('far')
+    local a, b = near:id(), far:id()
+    local weapon = entity(301, 'far_weapon', 'wpn_pm', b)
+    local addon = entity(302, 'far_addon', 'wpn_addon_silencer', 301)
+    servers[301], servers[302] = weapon, addon
+    bind(weapon)
+    bind(addon)
+    local shooter = attacker(201, 'stalker', 6)
+    assert(CAI_Stalker__BeforeHitCallback(near, impact(shooter, hit.fire_wound, 0.2), 0) == false)
+    assert(not controller.clear(100))
+    assert(not controller.object('near') and not controller.object('far'))
+    assert(not controller.safe_to_save() and #offline_calls == 2 and #item_releases == 1)
+    assert(item_releases[1] == 301)
+    assert(not start(function() return true end))
+    assert(CAI_Stalker__BeforeHitCallback(far, impact(shooter, hit.fire_wound, 0.2), 0) == false)
+    assert(#controller.update(peers, 150) == 0 and engine == b)
+
+    clients[a], db.storage[a], clients[b], db.storage[b] = nil, nil, nil, nil
+    servers[301], servers[302], clients[301], db.storage[301] = nil, nil, nil, nil
+    assert(not controller.clear(200) and #release_calls == 2)
+    servers[a], servers[b] = nil, nil
+    assert(not controller.clear(300))
+    assert(not controller.clear(500) and not controller.safe_to_save())
+    clients[302], db.storage[302] = nil, nil
+    assert(not controller.clear(600))
+    assert(not controller.clear(700))
+    assert(controller.clear(800) and controller.safe_to_save())
+    assert(CAI_Stalker__BeforeHitCallback == stock and next(callbacks) == nil)
+
+    local next_controller = assert(start(function() return true end))
+    assert(#next_controller.update(peers, 900) == 0)
+    local next_far = assert(next_controller.object('far'))
+    assert(next_far:id() ~= b and next_far:position().x == 700)
+    assert(CAI_Stalker__BeforeHitCallback(next_far, impact(shooter, hit.fire_wound, 0.2), 0) == false)
+    local events = next_controller.update(peers, 1000)
+    assert(#events == 1 and events[1].target == 'far')
+  `);
+});
 
 test('save waits for offline transition, binder destruction, and confirmed ALife release', async (t) => {
   await scenario(t, `

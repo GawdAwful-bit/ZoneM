@@ -39,7 +39,7 @@ function start(host_active)
     end
 
     local function matches_client(npc, record)
-        return npc:name() == record.name and npc:section() == record.section
+        return npc:id() == record.engine and npc:name() == record.name and npc:section() == record.section
     end
 
     local function client_present(record)
@@ -56,6 +56,14 @@ function start(host_active)
     local function record_for(npc)
         local record = npc and by_engine[npc:id()]
         if record and matches_client(npc, record) then return record end
+    end
+
+    local function active_client(record)
+        if record.retiring then return end
+        local server = server_for(record)
+        if not server or server.online ~= true then return end
+        local npc = level.object_by_id(record.engine)
+        if npc and matches_client(npc, record) and npc:alive() then return npc end
     end
 
     local function due(last, now)
@@ -140,6 +148,11 @@ function start(host_active)
                 alife_record(nil, false)
             end
             if by_engine[record.engine] == record then by_engine[record.engine] = nil end
+            -- A later valid pose can replace a retired off-graph target. Keep
+            -- other failures latched for this connection.
+            if record.failed == "invalid_vertex" and by_player[record.player] == record then
+                by_player[record.player] = nil
+            end
             return
         end
         record.empty_since = nil
@@ -204,14 +217,15 @@ function start(host_active)
 
     local function on_spawn(npc, server)
         local record = by_engine[server.id]
-        if record and server:name() == record.name and server:section_name() == target_section then
+        if record and not record.unregistered and server:name() == record.name and
+            server:section_name() == record.section and matches_client(npc, record) then
             record.configured, record.ready = false, false
             configure(npc, record)
         end
     end
 
     local function on_destroy(npc)
-        local record = by_engine[npc:id()]
+        local record = record_for(npc)
         if record then record.configured, record.ready = false, false end
     end
 
@@ -238,16 +252,31 @@ function start(host_active)
     end
 
     local types={[hit.fire_wound]=1,[hit.wound]=2,[hit.strike]=3}
+    local function native_attacker(attacker)
+        -- The engine class tests cover native mutants whose CLSID is missing
+        -- from the stock Lua table.
+        return (attacker.is_stalker and attacker:is_stalker()) or (attacker.is_monster and attacker:is_monster()) or
+            IsStalker(attacker) or IsMonster(attacker)
+    end
+
     local function capture(record, hit, bone)
         local power, attacker = hit and hit.power, hit and hit.draftsman
         if not record.ready or not hit or not types[hit.type] or not target_number(power, 10000) or power <= 0 or not attacker then return end
+        if not active_client(record) then return end
         local source = attacker:id()
-        if source == actor_id or by_engine[source] or not (IsStalker(attacker) or IsMonster(attacker)) then return end
+        if not target_number(source, 65534) or source < 0 or source % 1 ~= 0 or
+            source == actor_id or record_for(attacker) or not native_attacker(attacker) then return end
+        local direction = hit.direction
+        if not direction then return end
+        local x, y, z = direction.x, direction.y, direction.z
+        if not target_number(x, 1.05) or not target_number(y, 1.05) or not target_number(z, 1.05) then return end
+        local length_squared = x*x + y*y + z*z
+        if length_squared < 0.95^2 or length_squared > 1.05^2 then return end
         if #hits >= 128 then overflow = overflow + 1; return end
         hit_seq = hit_seq + 1
         hits[#hits + 1] = {
             seq = hit_seq, target = record.player, source = source,
-            power = power, bone = bone, hitType = types[hit.type], direction = {hit.direction.x,hit.direction.y,hit.direction.z},
+            power = power, bone = bone, hitType = types[hit.type], direction = {x,y,z},
         }
     end
 
@@ -255,7 +284,7 @@ function start(host_active)
         local record = record_for(npc)
         if not record then return end
         flags.ret_value = false
-        capture(record, hit, bone)
+        pcall(capture, record, hit, bone)
     end
 
     -- The pinned engine calls this global entry before ordinary stalker damage processing.
@@ -266,7 +295,9 @@ function start(host_active)
         if not closed then
             local record = record_for(npc)
             if record then
-                capture(record, hit, bone)
+                -- A stale attacker wrapper can throw while the struck proxy
+                -- remains a valid native object. Keep suppression in effect.
+                pcall(capture, record, hit, bone)
                 return false
             end
         end
@@ -325,6 +356,13 @@ function start(host_active)
         return true
     end
 
+    local function refresh_pose(npc, pos)
+        -- Stock combat-ignore scheme resets can replace the enemy filter.
+        npc:set_enemy_callback(target_no_enemy)
+        if target_distance(npc:position(), pos) > 0.0004 then npc:set_npc_position(pos) end
+        return target_distance(npc:position(), pos) <= 0.65^2
+    end
+
     local function update(rows, now)
         if closing then clear(now); return {}, 0 end
         if host_active() ~= true or db.actor ~= actor or not actor:alive() or level.name() ~= world then
@@ -379,14 +417,13 @@ function start(host_active)
                     spawn(record, pos, vertex, actor:game_vertex_id(), now)
                     if record.engine then occupied = occupied + 1 end
                 end
-                local npc = server_for(record) and level.object_by_id(record.engine)
-                if npc and npc:alive() then
+                local npc = active_client(record)
+                if npc then
                     if not record.configured then configure(npc, record) end
                     if record.configured then
-                        -- Generic scheme resets can replace the stalker's enemy filter.
-                        npc:set_enemy_callback(target_no_enemy)
-                        if target_distance(npc:position(), pos) > 0.0004 then npc:set_npc_position(pos) end
-                        record.ready = target_distance(npc:position(), pos) <= 0.65^2
+                        local ok, ready = pcall(refresh_pose, npc, pos)
+                        if ok then record.ready = ready
+                        else record.failed = "suppression_api" end
                     end
                 elseif record.deadline and now >= record.deadline then
                     record.failed = "offline_or_dead"
@@ -403,10 +440,7 @@ function start(host_active)
 
     local function object_for(id)
         local record = by_player[id]
-        if record and record.ready and server_for(record) then
-            local npc = level.object_by_id(record.engine)
-            if npc and npc:alive() then return npc end
-        end
+        if record and record.ready then return active_client(record) end
     end
 
     local function status(id)
@@ -423,6 +457,11 @@ function start(host_active)
     RegisterScriptCallback("server_entity_on_unregister", on_unregister)
     CAI_Stalker__BeforeHitCallback = before_hit
     target_running = true
-    return { owns = function(id) return by_engine[id] ~= nil end, update = update, object = object_for,
+    return { owns = function(id)
+        local record = by_engine[id]
+        if not record then return false end
+        local npc = level.object_by_id(id)
+        return not npc or matches_client(npc, record)
+    end, update = update, object = object_for,
         status = status, clear = clear, safe_to_save = function() return closed and not target_running end }
 end

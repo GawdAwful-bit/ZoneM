@@ -23,6 +23,9 @@ async function withRenderer(checks) {
       local dog = [[monsters\dog\dog_brown]]
       local zero_motion
       local one_shots = {norm_torso_1_reload_0=2733,norm_torso_1_attack_0=367,cr_torso_1_attack_0=533,norm_torso_2_attack_0=533,cr_torso_2_attack_0=367,
+        norm_torso_2_reload_0=3067,cr_torso_2_reload_0=3067,norm_torso_3_reload_0=5000,norm_torso_9_attack_0=533,
+        norm_torso_9_reload_0=533,norm_torso_9_reload_1=0,norm_torso_9_reload_2=300,
+        cr_torso_10_reload_0=700,cr_torso_10_reload_1=0,cr_torso_10_reload_2=367,
         norm_torso_3_attack_0=533,norm_critical_hit_torso_0=2033,norm_death_0=1367,
         stand_attack_0=417,critical_hit_torso_0=667,death_init=333,
         idle_to_wounded_0=1017,wounded_idle_0=6033,wounded_to_idle_0=2033}
@@ -150,10 +153,12 @@ async function withRenderer(checks) {
                 end,
                 play_motion=function(body, motion, blend, rate, callback)
                   assert(objects[name]==self and self.body==body)
-                  local ready = motion:match('^norm_torso_[123]_idle_0$') or motion:match('^norm_torso_[123]_walk_0$') or
-                    motion:match('^norm_torso_[123]_run_0$')
+                  local slot, action = motion:match('^norm_torso_(%d+)_(%a+)_0$')
+                  local armed = {['1']=true,['2']=true,['3']=true,['9']=true,['10']=true}
+                  local ready = armed[slot] and (action=='idle' or action=='walk' or action=='run')
+                  local aim_slot = motion:match('^[%a]+_torso_(%d+)_aim_[023]$')
                   assert((unarmed[motion] or mutant_cycles[motion] or one_shots[motion] or ready or
-                    motion:match('^[%a]+_torso_[123]_aim_[023]$')) and rate==1, motion)
+                    armed[aim_slot]) and rate==1, motion)
                   assert(blend or motion==idle or one_shots[motion])
                   body.calls[#body.calls+1] = {motion, blend, callback}
                   if motion==reject_motion then error('motion rejected') end
@@ -198,6 +203,28 @@ async function withRenderer(checks) {
         local rows=pose(x,0,0,0,nil,flags or 0)
         rows[1].held,rows[1].aim,rows[1].attack=held or 'wpn_pm',aim,attack
         return rows
+      end
+      local function stock_weapon_configs()
+        local configs = {
+          wpn_fal={slot='2',position='-0.026, -0.097, 0',orientation='0, 0, 0'},
+          wpn_toz34={slot='3',position='-0.023, -0.14, 0.00',orientation='0, 30, 0'},
+          wpn_mp153={slot='9',position='-0.024, -0.097, 0',orientation='0, -4, 0'},
+          wpn_protecta={slot='10',position='-0.024, -0.097, 0.0',orientation='0, -4, 0'},
+        }
+        for section, settings in pairs(configs) do
+          settings.visual = 'dynamics\\weapons\\'..section..'\\'..section
+          gun_models[settings.visual] = true
+        end
+        ini_sys={
+          section_exist=function(_,section) return configs[section]~=nil end,
+          r_string_ex=function(_,section,field)
+            local settings=configs[section]
+            if field=='animation_slot' then return settings.slot end
+            if field=='hand_dependence' then return '1' end
+            if field=='visual' then return settings.visual..(section=='wpn_protecta' and '' or '.ogf') end
+            return settings[field]
+          end,
+        }
       end
       local function npc_row(kind, x, aim, attack, impact, hp)
         return {{id='npc', kind=kind, x=x, y=0, z=0, yaw=0, hp=hp or 1,
@@ -626,4 +653,67 @@ test('missing wounded transitions fall through and a new down interrupts recover
   wounded('peer',false,1400)
   local calls=objects[key].body.calls
   assert(calls[#calls][1]==idle and not aid_point('peer'))
+`));
+
+test('stock battle rifle and break-action shotgun use their own models and reload slots', () => withRenderer(String.raw`
+  stock_weapon_configs()
+  accept(peer_row(0,false,1,0,'wpn_fal'),0)
+  local body=objects[key].body
+  assert(body.gun.model==[[dynamics\weapons\wpn_fal\wpn_fal]])
+  equip('peer','wpn_fal',1,true,100,false)
+  assert(combat_row('peer','peer')[6]=='norm_torso_2_aim_0')
+  equip('peer','wpn_fal',1,false,200,true)
+  assert(combat_row('peer','peer')[6]=='norm_torso_2_reload_0')
+  equip('peer','wpn_fal',2,false,400,true)
+  check_motions(idle,'norm_torso_2_idle_0','norm_torso_2_aim_0','norm_torso_2_reload_0')
+  equip('peer','wpn_fal',2,true,3267,false)
+  assert(combat_row('peer','peer')[6]=='norm_torso_2_aim_0')
+  equip('peer','wpn_toz34',2,true,3400,false)
+  assert(body.gun.model==[[dynamics\weapons\wpn_toz34\wpn_toz34]])
+  assert(combat_row('peer','peer')[6]=='norm_torso_3_aim_0')
+  equip('peer','wpn_toz34',2,false,3500,true)
+  assert(combat_row('peer','peer')[6]=='norm_torso_3_reload_0')
+  equip('peer','wpn_toz34',2,true,8500,false)
+  assert(combat_row('peer','peer')[6]=='norm_torso_3_aim_0')
+`));
+
+test('MP-153 uses stock loading loop until the reload flag clears', () => withRenderer(String.raw`
+  stock_weapon_configs()
+  equip('peer','wpn_mp153',9,false,0,true)
+  accept(pose(0),10)
+  local body=objects[key].body
+  assert(body.gun.model==[[dynamics\weapons\wpn_mp153\wpn_mp153]])
+  check_motions(idle,'norm_torso_9_reload_0')
+  frame(543)
+  check_motions(idle,'norm_torso_9_reload_0','norm_torso_9_reload_1')
+  equip('peer','wpn_mp153',10,false,900,true)
+  frame(1800)
+  check_motions(idle,'norm_torso_9_reload_0','norm_torso_9_reload_1')
+  equip('peer','wpn_mp153',10,true,2000,false)
+  assert(combat_row('peer','peer')[6]=='norm_torso_9_reload_2')
+  equip('peer','wpn_mp153',10,true,2100,false)
+  frame(2300)
+  check_motions(idle,'norm_torso_9_reload_0','norm_torso_9_reload_1','norm_torso_9_reload_2','norm_torso_9_aim_0')
+  equip('peer','wpn_mp153',11,true,2400,false)
+  assert(combat_row('peer','peer')[6]=='norm_torso_9_attack_0')
+`));
+
+test('crouched Protecta reload closes early and yields to a weapon change or wounds', () => withRenderer(String.raw`
+  stock_weapon_configs()
+  accept(peer_row(0,true,1,1,'wpn_protecta'),0)
+  local body=objects[key].body
+  assert(body.gun.model==[[dynamics\weapons\wpn_protecta\wpn_protecta]])
+  equip('peer','wpn_protecta',1,false,100,true)
+  equip('peer','wpn_protecta',1,true,200,false)
+  check_motions(idle,'cr_torso_10_aim_0','cr_torso_10_reload_0','cr_torso_10_reload_2')
+  equip('peer','wpn_fal',1,true,300,false)
+  frame(600)
+  assert(combat_row('peer','peer')[6]=='cr_torso_2_aim_0')
+  equip('peer','wpn_protecta',2,false,700,true)
+  frame(1400)
+  assert(combat_row('peer','peer')[6]=='cr_torso_10_reload_1')
+  wounded('peer',true,1500)
+  equip('peer','wpn_protecta',2,false,1550,false)
+  frame(2517)
+  assert(combat_row('peer','peer')[6]=='wounded_idle_0' and not body.gun)
 `));

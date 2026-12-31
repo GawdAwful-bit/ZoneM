@@ -23,6 +23,7 @@ Update this file in the same change as each milestone. Link the test or report t
 - [x] Attach a stock PM to the remote hand and read its position and orientation from the second game. Test gun removal and allowlisted PM, AK-74 and BM-16 models in the [renderer suite](test/renderer.test.mjs).
 - [x] Drive remote PM firing from confirmed shots, sample hand displacement and restore the preceding gait. [Live checks](docs/simulation.md#remote-firing)
 - [x] Observe a native PM reload and verify remote hand motion, magazine increase, reserve consumption and return to idle. [Equipment](docs/simulation.md#native-reload)
+- [x] Exercise remote [per-shell reload animations](docs/player-visuals.md) for stock slots 9 and 10 using renderer tests. Live coverage remains limited to selected weapons.
 - [ ] Match additional outfits, aiming, other reload styles and held weapons. Confirm remote representations cannot independently fight, talk, loot, alter saves or block simulation. Test large crowds and define visual budgets.
 
 ## 1B. Installation and server browser · playtest
@@ -85,6 +86,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Keep player sessions connected across Cordon and Garbage. Reuse a shared process on arrival, isolate players on different maps, reunite them and return to the original Cordon session. [Two-map harness](docs/simulation.md#cordon-and-garbage)
 - [x] Verify [four stock routes and two live workers](docs/map-verification.md) with map-specific geometry, clean shutdown and continued simulation without players.
 - [x] Add optional Agroprom and Darkscape host directories. Start each map separately and verify a native population frame. [Zone lifecycle tests](test/zones.test.mjs)
+- [x] Check stock graph and collision data for [24 surface maps and 71 directed routes](docs/geometry-catalogue.md) offline. Live transitions still need separate verification.
 - [ ] Unify the underlying ALife worlds before relying on cross-map NPC identity, squad migration, story state or durable corpses. Extend portal coverage and geometry checks to the remaining maps.
 - [x] Trace the pinned engine startup and [check native build prerequisites and graphics imports](docs/engine.md).
 - [x] Compile a [pinned Monolith DX11 baseline and measure live graphics dependencies](docs/native-engine.md).
@@ -108,6 +110,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Verify two real worker slots serving three different maps with occupied-map protection and restored native generations. [Capacity test](docs/zone-capacity.md)
 - [x] Verify Anomaly’s wounded pose, named Use prompt and a one-dose transfer from an actual two-use medkit in two games. Confirm missing-kit feedback, observed full health and a single selected recipient. [Player interaction](docs/playtest.md#playing-together) and [targeting tests](test/live-client.test.mjs).
 - [x] Record decreasing native stock against tracked server grants and verify partial ammunition, full depletion, duplicate requests and ownership conflicts in [depletion tests](test/depletion.test.mjs). Count observations still depend on the client.
+- [x] Restore the [starter PM](docs/loadout.md) on a fresh game after firing, reloading and transferring rounds. Verify one pickup after owner disconnect and server restart in SQLite tests.
 - [ ] Reconcile use, loss and consumption of all native gear against server ownership. Keep personal game saves out of the multiplayer lifecycle.
 - [x] Inspect real corpse contents and contest one selected stock item in two games with a single acknowledged receipt. [Loot checks](docs/loot.md)
 - [x] Exercise transactional storage and withdrawal of owned items against an [isolated container ledger](docs/containers.md). Native stash interactions remain unwired.

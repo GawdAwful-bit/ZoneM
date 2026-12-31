@@ -7,8 +7,8 @@ const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 
 // Native observations belong to one running game. A restarted Anomaly game
 // generates its own ALife IDs, so these must never be written as character gear.
-export function createScene(cordonGeometry, simulation, saveVitals) {
-  const drops = new Map();
+export function createScene(cordonGeometry, simulation, saveVitals, ground) {
+  const drops = new Map((ground?.list()??[]).map(row=>[row.id,{...row,source:'-'}]));
   const sessions = new Map();
 
   const aidKits = new Set(['medkit','medkit_army','medkit_scientic']);
@@ -25,7 +25,7 @@ export function createScene(cordonGeometry, simulation, saveVitals) {
     ally.hp=ally.healed=hp;
     ally.revives=(ally.revives??0)+1;
   }
-  function update(pose, m, now, recordLoot) {
+  function update(pose, m, now, recordLoot, ammunition) {
     const geometry = typeof cordonGeometry==='function'?cordonGeometry(pose.level):pose.level === 'l01_escape' ? cordonGeometry : undefined;
     const { inventory, actions } = m;
     if (!inventory || !validId(inventory.weapon) || !finite(inventory.loaded, 4096) ||
@@ -36,8 +36,13 @@ export function createScene(cordonGeometry, simulation, saveVitals) {
     if (m.rows !== undefined && (!Array.isArray(m.rows) || m.rows.length)) return;
     const id = pose.id;
     const player = sessions.get(id) ?? { ack: 0, spent: 0, shots: 0 };
+    if (m.seq !== undefined) {
+      if (!Number.isSafeInteger(m.seq) || m.seq < 0 || m.seq <= (player.frame ?? -1)) return;
+      player.frame=m.seq;
+    }
+    const delta=ammunition?.observe(inventory,now);
     if (inventory.reserve < player.reserve) {
-      player.spent += player.reserve - inventory.reserve;
+      player.spent += ground ? Math.min(player.reserve-inventory.reserve,delta??0) : player.reserve - inventory.reserve;
       player.spentAt = now;
     } else if (inventory.reserve > player.reserve) player.spent = 0;
     if (now - player.spentAt > 5000) player.spent = 0;
@@ -96,15 +101,20 @@ export function createScene(cordonGeometry, simulation, saveVitals) {
         if (Array.from(drops.values()).filter((d) => d.owner === id).length >= 16) continue;
         player.spent -= count;
         const key = randomUUID().replaceAll('-', '');
-        drops.set(key, { id: key, owner: id, level: pose.level, source: action.id, x: pos.x, y: pos.y, z: pos.z, count });
+        const row={id:key,owner:id,level:pose.level,source:action.id,x:pos.x,y:pos.y,z:pos.z,count};
+        ground?.place(row);
+        drops.set(key,row);
       } else {
         const drop = drops.get(action.id);
         if (!drop || drop.level !== pose.level || distance(pose, drop) > 3 || (geometry && !geometry.allows(pose, drop))) continue;
+        if(ground && (!ammunition || !ground.take(drop.id,row=>ammunition.take(row,now)))) continue;
         drops.delete(drop.id);
         grants.push({ id: drop.id, count: drop.count });
       }
     }
-    if(player.confirm){
+    if(player.confirm && ammunition && inventory.weapon==='wpn_pm' && delta===undefined) {
+      player.confirm.reset();
+    } else if(player.confirm){
       const reserve=inventory.compatible??(inventory.weapon==='wpn_pm'?inventory.reserve:undefined);
       const frame={seq:m.seq,inventory:{...inventory,reserve},actions:intents};
       for(const shot of player.confirm.update(pose,frame,now,!player.down)){
@@ -143,7 +153,10 @@ export function createScene(cordonGeometry, simulation, saveVitals) {
     const aid=sessions.get(id)?.aid;
     if(aid && sessions.get(aid.target)?.reservation===aid)sessions.get(aid.target).reservation=undefined;
     sessions.delete(id);
-    for (const [key, drop] of drops) if (drop.owner === id) drops.delete(key);
+    for(const [key,drop] of drops)if(drop.owner===id){
+      if(!ground)drops.delete(key);
+      else drop.source='-';
+    }
   }
   function downUntil(id) {
     const player = sessions.get(id);
@@ -152,5 +165,5 @@ export function createScene(cordonGeometry, simulation, saveVitals) {
   function resumeDown(id, recoverAt) {
     sessions.set(id, { ack: 0, spent: 0, shots: 0, down: true, recoverAt });
   }
-  return { update, leave, transfer: (id) => {simulation?.leave?.(id);sessions.delete(id);}, downUntil, resumeDown, down: (id) => downUntil(id) !== undefined };
+  return { update, leave, transfer: leave, downUntil, resumeDown, down: (id) => downUntil(id) !== undefined };
 }

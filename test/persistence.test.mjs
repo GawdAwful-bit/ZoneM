@@ -1,3 +1,4 @@
+import {createScene} from '../src/scene.mjs';
 import {randomUUID} from 'node:crypto';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -156,4 +157,91 @@ test('consumed loot cannot be restored in full, transferred or recreated by nati
     assert.deepEqual(w.liveInventory(id,randomUUID()).next(),[]);
     assert.deepEqual(w.loot.pending(id),[]);
   } finally {db.close()}
+});
+
+test('ground FMJ survives owner disconnect and restart, then transfers once with the PM reserve',t=>{
+  const path=temp(t);
+  let db=new DatabaseSync(path),world=openWorld(db);
+  const who=['alice','bob'].map((name,i)=>({...session(name,i),characterId:world.character(name).id}));
+  world.checkpoint(who);
+  const [a,b]=who;
+  let scene=createScene(null,null,null,world.ground);
+  let ammo=world.ammunition(a.characterId);
+  const sync=(p,reserve,actions=[],loaded=8,now=100)=>scene.update(p.pose,{
+    inventory:{weapon:'-',loaded:0,hp:1,reserve,pm:{ready:true,loaded,condition:0.83}},actions,
+  },now,null,ammo);
+  sync(a,32);
+  sync(a,32,[],7,200);
+  const item=seq=>({seq,id:'native',count:1,type:'drop',position:a.pose});
+  assert.deepEqual(sync(a,31,[item(1)],8,300).drops,[],'reload must not finance a drop');
+  const drop=sync(a,15,[{...item(2),count:16}],8,400).drops[0];
+  assert.equal(drop.count,16);
+  scene.leave(a.pose.id);
+  db.close();
+  db=new DatabaseSync(path);
+  try {
+    world=openWorld(db);
+    scene=createScene(null,null,null,world.ground);
+    assert.deepEqual(world.loadouts.get(a.characterId),{loaded:8,reserve:15,condition:0.83});
+    ammo=world.ammunition(b.characterId);
+    assert.equal(sync(b,32).drops[0].source,'-');
+    const claim=seq=>({seq,id:drop.id,count:0,type:'take'});
+    assert.deepEqual(sync(b,32,[claim(1)]).grants,[{id:drop.id,count:16}]);
+    assert.deepEqual(sync(b,32,[claim(2)]).grants,[]);
+    assert.deepEqual(world.ground.list(),[]);
+    assert.equal(world.loadouts.get(b.characterId).reserve,48);
+    sync(b,48);
+    assert.equal(world.ammunition(b.characterId).initial.reserve,48);
+  }finally{db.close()}
+});
+
+test('approved FMJ loot restores once via the PM reserve even if its delivery was interrupted',t=>{
+  const path=temp(t);
+  const db=new DatabaseSync(path);
+  try{
+    const w=openWorld(db),p={...session('alice'),characterId:w.character('alice').id};
+    w.checkpoint([p]);
+    const item={id:randomUUID(),section:'ammo_9x18_fmj',count:1,ammo:4,condition:1};
+    w.confirmLoot(p.characterId,item);
+    w.confirmLoot(p.characterId,item);
+    const a=w.ammunition(p.characterId);
+    assert.equal(a.initial.reserve,36);
+    const gear=w.liveInventory(p.characterId,randomUUID(),a);
+    assert.deepEqual(gear.next(),[]);
+    assert.equal(w.loot.pending(p.characterId).length,1);
+    a.observe({pm:{loaded:8,condition:0.8,ready:true},reserve:36},100);
+    assert.deepEqual(w.loot.pending(p.characterId),[]);
+    assert.deepEqual(gear.next(),[]);
+    assert.deepEqual(gear.track(),[]);
+    a.observe({pm:{loaded:0,condition:0.75,ready:true},reserve:0},200);
+    assert.equal(w.ammunition(p.characterId).initial.reserve,0);
+    a.observe({pm:{loaded:8,condition:1,ready:true},reserve:32},300);
+    assert.equal(w.ammunition(p.characterId).initial.reserve,0);
+  }finally{db.close()}
+});
+
+test('only the approved active magazine and a fresh frame can drive PM damage',t=>{
+  const db=new DatabaseSync(temp(t));
+  try{
+    const w=openWorld(db),p={...session('alice'),characterId:w.character('alice').id};
+    w.checkpoint([p]);
+    const ammo=w.ammunition(p.characterId);
+    const hits=[];
+    const scene=createScene(null,{shoot:(_,action)=>hits.push(action.seq),view:()=>[],collect:()=>[]},null,w.ground);
+    const frame=(seq,loaded,reported=loaded,reserve=32,shot=false)=>scene.update(p.pose,{
+      seq,inventory:{weapon:'wpn_pm',loaded,hp:1,reserve,pm:{ready:true,loaded:reported,condition:0.84}},
+      actions:shot?[{type:'shot',id:'wpn_pm',seq,count:loaded,ray:[0,0,0,0,0,1]}]:[],
+    },seq*100,null,ammo);
+    frame(1,8);
+    frame(2,7,8,32,true);
+    frame(3,8);
+    frame(4,7,7,34,true);
+    frame(5,8);
+    assert.equal(frame(4,6,6,32,true),undefined);
+    assert.equal(w.loadouts.get(p.characterId).loaded,8);
+    assert.deepEqual(hits,[]);
+    frame(6,7,7,32,true);
+    assert.deepEqual(hits,[6]);
+    assert.equal(w.loadouts.get(p.characterId).loaded,7);
+  }finally{db.close()}
 });

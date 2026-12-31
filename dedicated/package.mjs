@@ -55,6 +55,8 @@ for (const file of [
   'loot.mjs',
   'inventory.mjs',
   'depletion.mjs',
+  'ground.mjs',
+  'loadout.mjs',
   'containers.mjs',
   'zones.mjs',
   'travel.mjs',

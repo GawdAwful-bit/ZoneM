@@ -30,6 +30,7 @@ const { values } = parseArgs({
     internet: { type: 'boolean', default: false },
     mutant: { type: 'boolean', default: false },
     bandit: {type:'boolean',default:false},
+    gear: {type:'boolean',default:false},
     rejoin: {type:'boolean',default:false},
     lag: {type:'boolean',default:false},
     held: {type:'boolean',default:false},
@@ -64,6 +65,8 @@ if(values.family){
   if(!/^(dog|cat|boar|flesh|tushkano|bloodsucker|snork|pseudodog|chimera|burer|controller|gigant|zombie)$/.test(values.family))throw Error('Invalid mutant family');
   values.mutant=true;
 }
+if(values.gear && (!values.native || !values.worker || values.garbage || values.internet))
+  throw Error('Use --gear with --native and --worker in private Cordon');
 if(values.death)values.combat=true;
 if(values.retaliate)values.ballistic=true;
 if(values.contest&&(values.rejoin||values.reactions||values.incoming||values.mutant))throw Error('Use contest with a human victim and two looters');
@@ -156,7 +159,7 @@ const { signal } = control;
 const cancel = () => control.abort(Error('Test interrupted'));
 process.on('SIGINT', cancel);
 process.on('SIGTERM', cancel);
-const deadline = setTimeout(() => control.abort(Error('Playtest timed out')), values.rejoin || values.simultaneous ? 450000 : 300000);
+const deadline = setTimeout(() => control.abort(Error('Playtest timed out')), values.gear ? 610000 : values.rejoin || values.simultaneous ? 450000 : 300000);
 const checks = [];
 const sample = () =>
   clients.map(({ id, pid, actor, render, welcomes, gaits, native, scene, replica }) => ({
@@ -762,6 +765,18 @@ try {
         9500,
       );
       const amount = original - a.native.inventory.reserve;
+      result.transferred={amount,original,other};
+      if(values.gear){
+        const key=a.scene.drops[0].id, before=clients.map(c=>c.welcomes);
+        await stop();
+        await check('both games lose their peer while the box remains unclaimed',()=>
+          clients.every(c=>!c.actor.peers && c.render?.objects.length===0));
+        await sleep(1100);
+        host=await run(root,{simulation});
+        await check('both games see the same unclaimed box after server restart',()=>
+          both() && clients.every((c,i)=>c.welcomes>before[i] && c.scene?.drops?.length===1 &&
+            c.scene.drops[0].id===key && c.scene.drops[0].count===amount));
+      }
       await sleep(1500);
       await issue(b, 'takeammo');
       await check(
@@ -1071,8 +1086,34 @@ try {
     if (values.combat)
       await check('both clients follow a moving host creature over two metres', () => !!result.motion);
   }
+  if(values.gear){
+    result.coldGear={};
+    for(const [client,survivor] of [[b,a],[a,b]]){
+      const expected={...client.native.inventory.pm,reserve:client.native.inventory.reserve};
+      const before=client.welcomes;
+      client.quitting=true;
+      await issue(client,'quit');
+      await check(client.id+' exits to test a new native inventory',()=>client.exited);
+      await client.task;
+      await check('other player removes departed peer',()=>!survivor.actor.peers && !survivor.render.objects.length);
+      for(const name of ['test.flag','replicas.txt','pm-restore.txt'])rmSync(join(client.dir,name),{force:true});
+      client.actor=client.render=client.scene=client.native=undefined;
+      client.quitting=client.exited=false;
+      client.task=client.launch();
+      await check(client.id+' rejoins with the same magazine, reserve and wear and no extra box',()=>{
+        const stock=client.native?.inventory, pm=stock?.pm;
+        result.coldGear[client.id]={expected,actual:{...pm,reserve:stock?.reserve}};
+        return client.welcomes>before && client.welcome.characterId===client.firstWelcome.characterId &&
+          client.scene?.drops?.length===0 && client.actor && both() && pm?.ready &&
+          pm.loaded===expected.loaded && stock.reserve===expected.reserve &&
+          Math.abs(pm.condition-expected.condition)<0.0001;
+      },130000);
+    }
+  }
   if(values.rejoin){
     const {section,after}=result.combat.loot;
+    const lastPm={...a.native.inventory.pm,reserve:a.native.inventory.reserve};
+    result.beforeRejoin=lastPm;
     const before=a.welcomes;
     a.quitting=true;
     await issue(a,'quit');
@@ -1092,6 +1133,12 @@ try {
         a.scene && !a.scene.rewards?.length && a.actor && both() && existsSync(file) &&
         readFileSync(file,'utf8')===section+' '+after;
     },130000);
+    await check('server restores the worn pistol, spent rounds and reduced reserve on a clean client',()=>{
+      result.afterRejoin={...a.native?.inventory?.pm,reserve:a.native?.inventory?.reserve};
+      const now=result.afterRejoin;
+      return now.ready && now.loaded===lastPm.loaded && now.reserve===lastPm.reserve &&
+        Math.abs(now.condition-lastPm.condition)<0.0001 && now.loaded<8 && now.reserve<32;
+    },6500);
     await check('late client sees the same corpse without replaying its death',()=>{
       const id=result.combat.target;
       const joined=replicas(a)?.rows.find(row=>row.id===id);
@@ -1153,7 +1200,7 @@ try {
         'replicas.txt',
         'replica.txt',
         'travel.txt',
-        'aid-target.txt','aid-test.txt','aid-hint.txt','loot-test.txt','loot-status.txt','loot-wait.txt','animations.txt',
+        'pm-restore.txt','aid-target.txt','aid-test.txt','aid-hint.txt','loot-test.txt','loot-status.txt','loot-wait.txt','animations.txt',
         'aim.txt',
         'weapon-test.txt',
         'sky-target.txt',

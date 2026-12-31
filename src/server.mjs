@@ -82,7 +82,7 @@ export async function startServer({
     world.saveVitals(p.characterId,hp,recoverAt);
     p.vitals={hp,recoverAt};
   }
-  const scene = playtest ? createScene(geometryFor, zones?.simulation ?? simulation,persistVitals) : undefined;
+  const scene = playtest ? createScene(geometryFor, zones?.simulation ?? simulation,persistVitals,persistCharacters?world?.ground:undefined) : undefined;
   const players = new Map(),
     connections = new Set();
   const resumes = new Map();
@@ -262,7 +262,8 @@ export async function startServer({
           if(player.vitals?.recoverAt!=null)
             downUntil=now+Math.max(0,player.vitals.recoverAt-Date.now());
           if(m.liveWorld===true) {
-            player.gear=world.liveInventory(player.characterId,player.run);
+            if(m.pm===true)player.ammunition=world.ammunition(player.characterId);
+            player.gear=world.liveInventory(player.characterId,player.run,player.ammunition);
             player.awaitVitals=!!player.vitals;
           }
         }
@@ -284,6 +285,7 @@ export async function startServer({
           spawn,
           characterId: player.characterId,
           worldId: world?.worldId,
+          ...(player.ammunition && {pm:player.ammunition.initial}),
           ...(player.awaitVitals && {vitals:{hp:player.vitals.hp,down:downUntil!==undefined}}),
           restored: !!character?.spawn,
         });
@@ -370,7 +372,11 @@ export async function startServer({
           }
         }
         const frame = scene.update(player.pose, m, now, recipient ?
-          grant => world.confirmLoot(player.characterId,grant) : undefined);
+          grant => {
+            const result=world.confirmLoot(player.characterId,grant);
+            if(grant.section==='ammo_9x18_fmj')player.ammunition?.credited(performance.now());
+            return result;
+          } : undefined,player.ammunition);
         if (frame) {
           if(player.gear){
             player.gear.observe(m.inventory.stock);
