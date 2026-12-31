@@ -1061,7 +1061,7 @@ local pending_snapshot, snapshot_sent, finished_snapshot
 -- mode file. A day boundary must never turn a small lead into a day skip.
 local worker_clock
 do
-    local mode,epoch,read_at,revision,last_fresh,slowed
+    local mode,epoch,read_at,revision,last_fresh,slowed,startup_until
     local weather={w_clear1=true,w_clear2=true,w_partly1=true,w_cloudy1=true}
     local function release()
         if slowed and math.abs(level.get_time_factor()-5.4)<0.01 then level.set_time_factor(6) end
@@ -1074,6 +1074,10 @@ do
         if mode==nil then
             local settings=read_file('clock-mode.txt',64) or ''
             mode,epoch=settings:match('^(%a+) (%d+)\n$')
+            if not mode then
+                epoch=settings:match('^align (%d+) fresh\n$')
+                if epoch then mode='align';startup_until=now+120000 end
+            end
             if (mode~='observe' and mode~='align') or #epoch~=29 or
                 read_file('worker-epoch.txt',64)~=epoch..'\n' then mode=false end
         end
@@ -1090,6 +1094,9 @@ do
         revision,last_fresh=seq,now
         local before=minute()
         local gap=(target-before+720)%1440-720
+        -- Fresh stock Cordon starts near 09:00 while a new server starts at
+        -- 10:00. Permit gradual forward catch-up once, never on a resumed save.
+        if startup_until and (now>=startup_until or gap<=30 or gap>90) then startup_until=nil end
         local factor=level.get_time_factor()
         local state='observed'
         if mode=='align' then
@@ -1099,7 +1106,7 @@ do
             elseif math.abs(factor-6)>0.01 and not (slowed and math.abs(factor-5.4)<0.01) then
                 slowed=nil
                 state='script'
-            elseif math.abs(gap)>30 then
+            elseif math.abs(gap)>30 and not startup_until then
                 release()
                 state='outside'
             else

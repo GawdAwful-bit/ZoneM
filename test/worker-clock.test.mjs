@@ -7,7 +7,18 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Lua } from 'wasmoon-lua5.1';
 import { connectSimulation } from '../src/simulation.mjs';
 import { createZones } from '../src/zones.mjs';
+import { clockSample } from '../harness/worker-clock.mjs';
 import { startServer } from '../src/server.mjs';
+
+test('live clock evidence requires a complete sample from the correct worker, request and day wrap',()=>{
+  const id='1'.repeat(29);
+  const frame=id+' 14 3 1439 1 4 advance 6 w_clear1\nEND\n';
+  assert.equal(clockSample(frame,id,14).gap,4);
+  assert.equal(clockSample(frame,id,15),undefined);
+  assert.equal(clockSample(frame,'0'.repeat(29),14),undefined);
+  assert.equal(clockSample(frame.slice(0,-2),id,14),undefined);
+  assert.throws(()=>clockSample(frame.replace('4 advance','5 advance'),id,14),/Invalid/);
+});
 
 test('two independent map workers keep receiving the same persistent clock with no clients',async t=>{
   const root=mkdtempSync(join(tmpdir(),'zonem-map-clocks-'));
@@ -118,6 +129,17 @@ local saved=jumps
 game=0;sky='w_cloudy1'
 worker_clock(now,false)
 assert(jumps==saved and game==0 and rate==6 and sky=='w_cloudy1' and sample:match('observed'))
+files['clock-mode.txt']='align '..namespace..' fresh\n'
+${clock}
+game=540*60
+for n=1,30 do
+    files['clock-target.txt']=namespace..' '..n..' 600 w_clear1\n'
+    worker_clock(now+n*2000,false)
+end
+assert(game==599*60)
+files['clock-target.txt']=namespace..' 31 660 w_clear1\n'
+worker_clock(now+62000,false)
+assert(game==599*60 and sample:match('outside'))
 `);
   } finally { lua.global.close(); }
 });

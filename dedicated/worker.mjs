@@ -456,7 +456,7 @@ export async function startWorker(root, { level = 'l01_escape', persist = false,
     // Independent level processes can start in the same second with matching engine IDs.
     epoch = BigInt('0x' + randomBytes(12).toString('hex')).toString().padStart(29, '0');
     writeFileSync(join(dir, epochFile), epoch + '\n', {flag:'wx'});
-    if (workerClock!=='off') writeFileSync(join(dir,'clock-mode.txt'),workerClock+' '+epoch+'\n',{flag:'wx'});
+    if (workerClock!=='off') writeFileSync(join(dir,'clock-mode.txt'),workerClock+' '+epoch+(workerClock==='align' && !resume?' fresh':'')+'\n',{flag:'wx'});
     if (squadTracking) writeFileSync(join(dir, 'squad-epoch.txt'), epoch + '\n', {flag:'wx'});
     // An opt-in controller can bind a checkpoint or a one-shot native action
     // to this exact process namespace while the worker lock is held.
