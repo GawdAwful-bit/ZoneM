@@ -78,6 +78,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Check installed Monolith, binaries and stock content in the launcher, support revocation, and save character IDs and accepted poses across server restarts. [Persistence tests](test/persistence.test.mjs)
 - [x] Load local Cordon geometry for optional server-side checks against static walls. [Geometry](docs/geometry.md) covers the limits of a waist-height line test.
 - [x] Exercise standing and crouched [capsule collision](docs/clearance.md), including in-place posture changes and optional server audit and enforcement. Verify static obstruction samples on 24 surface maps.
+- [x] [Replay movement corrections and wall contact](docs/movement-clearance.md). Check 198 foliage crossing directions in Rookie Village and eight portal departures. Keep enforcement optional while native settling is under review.
 - [x] Match stock [bush collision](docs/geometry.md#bush-collision) in the movement and capsule checks and verify both directions against Rookie Village geometry.
 - [ ] Expand server authority beyond Cordon spawn and speed checks to collision, level portals and movement prediction. Handle predictions, teleports, death, respawn and reconnect without duplicate actors.
 - [x] [Replay identical traces](docs/replay.md) under latency, jitter, disconnects and slow receivers. Bound simulated queues and measure recovery and correction error. Extend these measurements to external players.
@@ -131,6 +132,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Suppress conflicting [native and scripted story aliases](docs/world-reference.md) and stale references in the same worker frame. Verify recovery on a clean frame.
 - [x] Invalidate stale hits and corpse inspections on a story character returning after withdrawal. [Authenticated handoff tests](test/migration-live.test.mjs) use simulated workers.
 - [x] Compare [stock portal coverage](docs/portal-coverage.md) with production routing and the initial 24 surface meshes. The stock game has 124 cross-map changers. Keep unverified routes gated.
+- [x] [Audit all 34 stock maps](docs/portal-batch.md). Static endpoint checks passed for all 82 scripted routes and 124 native changers. This does not enable additional routes.
 - [ ] Unify the underlying ALife worlds before relying on cross-map NPC identity, squad migration, story state or durable corpses. Extend portal coverage and geometry checks to the remaining maps.
 - [x] Trace the pinned engine startup and [check native build prerequisites and graphics imports](docs/engine.md).
 - [x] Compile a [pinned Monolith DX11 baseline and measure live graphics dependencies](docs/native-engine.md).
