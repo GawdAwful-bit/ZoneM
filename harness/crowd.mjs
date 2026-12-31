@@ -182,7 +182,10 @@ function disposableGame(root, _dir, npcWalk, powers, ownerMenu, busyPm) {
     if (busyPm) instrument(join(dirname(renderer), 'zonem.script'), './busy-pm.script');
     if (ownerMenu) instrument(join(dirname(renderer), 'zonem_menu.script'), './owner-menu.script');
     if (npcWalk) instrument(renderer, './npc-walk.script');
-    if (powers) instrument(join(dirname(renderer), 'zonem_admin.script'), './owner-flight.script');
+    if (powers) {
+      instrument(join(dirname(renderer), 'zonem_admin.script'), './owner-flight.script');
+      instrument(join(dirname(renderer), 'zonem.script'), './breathing-probe.script');
+    }
     boot = prepareGame(root);
     const child = spawn(exe, boot.args, { cwd: root, stdio: 'ignore', windowsHide: true });
     let closed = false;
@@ -203,7 +206,8 @@ function disposableGame(root, _dir, npcWalk, powers, ownerMenu, busyPm) {
   }
 }
 
-function openPeer(port, id, token, index, center, fail) {
+function openPeer(port, id, token, index, center, fail, rifle) {
+  let sceneSequence = 0;
   const angle = index * Math.PI * (3 - Math.sqrt(5));
   const radius = (index < cap ? 4 : 15) + index % 4 * 1.7;
   const peer = { id, ready: false, placed: false, next: 0, at: performance.now(), ack: 0, moved: 0 };
@@ -235,6 +239,7 @@ function openPeer(port, id, token, index, center, fail) {
     const dz = center.z + radius * Math.sin(phase) - z;
     const length = Math.hypot(dx, dz);
     peer.next = now + 100;
+    if (rifle) session.send({type:'scene',seq:++sceneSequence,inventory:{weapon:'wpn_ak74',loaded:30,reserve:0,hp:0.33},actions:[]});
     if (length <= 0.03) {
       peer.placed = true;
       return;
@@ -501,14 +506,15 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
         if (!existsSync(file)) return;
         const line = readFileSync(file, 'utf8');
         if (!line.endsWith('\n')) return;
-        const [guns, ammo, elapsed, beforeHit, hp] = line.trim().split(' ').map(Number);
-        return {guns, ammo, elapsed, beforeHit, hp};
+        const [guns, ammo, elapsed, beforeHit, hp, torch, flashlight] = line.trim().split(' ').map(Number);
+        return {guns, ammo, elapsed, beforeHit, hp, torch, flashlight};
       };
       await waitFor('native owner probe', nativeResult);
       const initial = nativeResult();
       const groundY = viewer.y;
       report.powers = { before: observedKits, steps: [] };
-      for (const [action, value, count] of [['god','on'],['noclip','on'],['noclip','off'],['give','medkit',2],['give','wpn_ak74',1],['give','ammo_5.45x39_fmj',1],['god','off']]) {
+      for (const [action, value, count] of [['god','on'],['noclip','on'],['noclip','off'],['give','medkit',2],['give','wpn_ak74',1],['give','ammo_5.45x39_fmj',1],
+        ['give','device_flashlight',1],['give','device_torch_dummy',1],['god','off']]) {
         if (!server.onPlaytest({id:viewerId,action,value,count})) throw Error('Rejected ' + action);
         await waitFor(action, () => owner().result !== 'Waiting for game');
         const result = owner();
@@ -520,9 +526,10 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
           if (hp < beforeHit-0.001) throw Error('God mode allowed direct hit damage');
         }
         if (action === 'give' && value !== 'medkit') {
-          const field = value === 'wpn_ak74' ? 'guns' : 'ammo';
+          const field = {wpn_ak74:'guns', 'ammo_5.45x39_fmj':'ammo', device_torch_dummy:'torch', device_flashlight:'flashlight'}[value];
           await waitFor('inventory grant of ' + value, () => nativeResult()?.[field] > initial[field]);
           report.powers[field] = nativeResult()[field] - initial[field];
+          if (field !== 'ammo' && report.powers[field] !== count) throw Error('Unexpected grant count for '+value);
         } else if (action === 'give') {
           await waitFor('medkit inventory increase', () => observedKits >= report.powers.before + count);
           report.powers.after = observedKits;
@@ -538,12 +545,20 @@ export async function runCrowd(options, { launchGame = disposableGame, samplePro
       }
     }
     phase = 'joining';
-    for (let i = 0; i < cohort.length; i++) bots.push(openPeer(server.port, cohort[i], accounts[cohort[i]], i, viewer, fail));
+    for (let i = 0; i < cohort.length; i++) bots.push(openPeer(server.port, cohort[i], accounts[cohort[i]], i, viewer, fail, options.powers && i === 0));
     const target = Math.min(cap, cohort.length);
     await settle('full crowd and attachment placement', target, () => bots.every((bot) => bot.placed));
     const initialMoves = bots.map((bot) => bot.moved);
     movingSince = performance.now();
     await measure('crowd', options.seconds, target);
+    if (options.powers) {
+      const breath = join(dir,'healthy-breath.txt');
+      report.powers.healthyBreath = existsSync(breath) ? readFileSync(breath,'utf8').trim() : 'missing';
+      if (report.powers.healthyBreath !== 'quiet') throw Error('Healthy actor breathing check: '+report.powers.healthyBreath);
+      const path = join(dir,'rifle-observed.txt');
+      report.powers.rifle = existsSync(path) ? readFileSync(path,'utf8').trim() : 'missing';
+      if (report.powers.rifle !== '0 0 3 0 0') throw Error('Unexpected local upgrades or visible attachments: '+report.powers.rifle);
+    }
     report.movingPeers = bots.filter((bot, i) => bot.moved > initialMoves[i]).length;
     if (report.movingPeers !== cohort.length) throw Error('Some synthetic peers never moved during the measured crowd');
     phase = 'departure';

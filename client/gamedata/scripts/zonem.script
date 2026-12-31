@@ -279,6 +279,24 @@ local function replica_mode()
     return read_file('replica.txt',16)=='client'
 end
 
+-- Anomaly also plays actor\run sounds from accumulated displacement.
+-- Server placement and corrections aren't exertion. Keep the native
+-- injury, bleeding, mask and depleted-stamina paths.
+local function guard_breathing()
+    if not replica_mode() or not actor_effects or type(actor_effects.play_sound_breath)~='function' then return end
+    local settings=ini_file('plugins\\actor_effects.ltx')
+    local hurt=settings:r_float_ex('settings_health','level2')
+    local tired=settings:r_float_ex('settings_speed','stamina')
+    if type(hurt)~='number' or type(tired)~='number' then return end
+    local original=actor_effects.play_sound_breath
+    actor_effects.play_sound_breath=function(actor,...)
+        if db and actor and actor==db.actor and actor.health>hurt and actor.power>=tired and actor.bleeding<=0 then
+            return
+        end
+        return original(actor,...)
+    end
+end
+
 -- The native level changer still needs its internal transition file.
 -- Suppress player-facing saves and stock scripted snapshots only for ZoneM.
 local function restrict_saves()
@@ -1832,7 +1850,7 @@ local function native_step(lvl,now)
             ally_hp[t[2]]=number(t[3])
             if zonem_render and zonem_render.outfit then zonem_render.outfit(t[2],t[8]) end
             if zonem_render and zonem_render.equip then
-                zonem_render.equip(t[2],t[5]~='-' and t[5] or nil,number(t[4]),t[6]=='1',now,t[7]=='1')
+                zonem_render.equip(t[2],t[5]~='-' and t[5] or nil,number(t[4]),t[6]=='1',now,t[7]=='1',number(t[9]))
             end
             zonem_render.wounded(t[2],number(t[3])==0,now)
             pcall(native_sound,sound_poses[t[2]],t[5],number(t[4]))
@@ -1882,6 +1900,11 @@ local function native_step(lvl,now)
     end
     local aiming,reloading=false,false
     if active and inv.weapon~='-' then
+        local ok,addons=pcall(function()
+            return (active:weapon_is_scope() and 1 or 0) + (active:weapon_is_silencer() and 2 or 0)
+                + (active:weapon_is_grenadelauncher() and 4 or 0)
+        end)
+        if ok and addons>0 then lines[#lines+1]='addons '..addons end
         local state=active:get_state()
         reloading=state==(weapon_state and weapon_state.reload or 7)
         if not reloading and state~=1 and state~=2 and state~=3 then
@@ -1897,6 +1920,10 @@ local function native_step(lvl,now)
     if loaded_pm then lines[#lines+1]=string.format('pm %d %.6f %d',loaded_pm,condition_pm,pm_ready and 1 or 0) end
     for section in data:gmatch('\nq ([%w%._%-]+)') do
         lines[#lines+1]='q '..section..' '..(inv.items[section] or 0)
+    end
+    -- Local diagnostic only. The wire encoder excludes these two values.
+    if number(db.actor.power) and number(db.actor.bleeding) then
+        lines[#lines+1]=string.format('condition %.4f %.5f',db.actor.power,db.actor.bleeding)
     end
     if restored_vitals then lines[#lines+1]='v' end
     if strike_ack>0 then lines[#lines+1]='h '..strike_ack end
@@ -1977,17 +2004,14 @@ local function show_nearest(pos, now)
         ui:AddCustomStatic('cs_debug', true)
         local static = ui:GetCustomStatic('cs_debug')
         if static then
-            local text = nearest and string.format('ZoneM: %s (%.0f m)', nearest.label or nearest.id, distance) or ('ZoneM: '..message)
+            local text = nearest and string.format('Nearby player  %s (%.0f m)', nearest.label or nearest.id, distance) or ('ZoneM: '..message)
             local notice = status=='online' and stock_notice()
             if notice then
                 text='ZoneM: '..notice
                 nearest=nil
             end
             if nearest and nearest.flags>=4 then text=text..' [armed]' end
-            if nearest and ally_hp[nearest.id] then
-                local hp=ally_hp[nearest.id]
-                text=text..(hp==0 and '  Down' or string.format('  HP %d',math.ceil(hp*100)))
-            end
+            if nearest and ally_hp[nearest.id]==0 then text=text..'  Down' end
             if not focused and nearest_body and not downed then text=text..'  |  Use to loot' end
             if downed then text=text..(recover>0 and ('  |  Down  '..recover..'s') or '  |  Z recover') end
             static:wnd():TextControl():SetText(text)
@@ -2207,6 +2231,7 @@ function on_game_start()
                 scene_actions[#scene_actions].coords=string.format(' %.4f %.4f %.4f %.6f %.6f %.6f',p.x,p.y,p.z,d.x,d.y,d.z)
             end)
             restrict_saves()
+            pcall(guard_breathing)
             suppress_local_population()
             RegisterScriptCallback('actor_on_before_death',before_death)
             RegisterScriptCallback('on_key_release',function(key)

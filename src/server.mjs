@@ -447,7 +447,8 @@ export async function startServer({
             throw error;
           }
         }
-        if (player.god && m.inventory && typeof m.inventory === 'object') m.inventory.hp = 1;
+        // Protection suppresses strikes below. Preserve the actor's measured
+        // health for teammates and the character checkpoint.
         const frame = scene.update(player.pose, m, now, recipient ?
           grant => {
             const result=world.confirmLoot(player.characterId,grant);

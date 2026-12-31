@@ -1,12 +1,18 @@
 # Admin give-item catalogue
 
-`dedicated/admin-items.json` maps exact Anomaly 1.5.3 item section IDs to short English display names. It contains 160 entries, including 37 weapons, 28 ammo boxes, 15 outfits, 11 headgear items and 69 medical items, foods, drinks and utility consumables. Labels come from the stock English inventory names. The JSON is a flat object, for example `"medkit": "First-aid kit"`.
+`dedicated/admin-items.json` maps exact Anomaly 1.5.3 item section IDs to short English display names. It contains 162 entries, including 37 weapons, 28 ammo boxes, 15 outfits, 11 headgear items, two lights and 69 medical items, foods, drinks and utility consumables. Labels come from the stock English inventory names. The JSON is a flat object, for example `"medkit": "First-aid kit"`.
 
 Use the key as the stable menu value and match it by exact own-property membership on the trusted server. The label is presentation only. The catalogue defines eligible item sections. The grant handler still owns operator authorization, recipient identity, quantity limits, native creation and completion acknowledgement. Use stock defaults unless the command defines explicit, validated units. One ammo box and one round have different native meanings. Check the server entity's parent and online inventory ownership before reporting delivery.
 
-The catalogue excludes stock quest and story items, template sections, internal scripted or dummy objects, runtime bolts, explosives, deployables, and unusual items with dedicated state or progression hooks. Ordinary repair products use the stock generic item binder.
+The catalogue excludes stock quest and story items, template sections, non-equipment placeholders, runtime bolts, explosives, deployables, and unusual items with dedicated state or progression hooks. Ordinary repair products use the stock generic item binder.
 
 Keys match `/^[a-z0-9_]{1,64}$/` or `/^ammo_[0-9]{1,2}\.[0-9]{1,3}[a-z0-9_]{1,48}$/`. The latter permits one period in the numeric ammo prefix, including a leading zero if stock uses it. Anomaly 1.5.3 actually names the .45 ACP sections `ammo_11.43x23_fmj` and `ammo_11.43x23_hydro`. The catalogue uses those exact IDs alongside 5.45x39, 5.56x45, 7.62x39, 7.62x51 and 7.62x54 ammunition. Every listed firearm has a matching ammo box according to its inherited stock `ammo_class`. The knife's internal ammo proxy and damaged ammo variants stay outside the catalogue.
+
+## Lights in 0.6.5
+
+Use **Headlamp** (`device_torch_dummy`) in the headlamp slot with the torch key, L by default. Use **Flashlight** (`device_flashlight`) in the detector slot with the detector key, O by default. The handheld device needs a free hand. The similarly named `headlamp` and `flashlight_broken` are junk. Neither is in the catalog. Both players should update before using the new items. The server reads its allowlist at startup.
+
+Anomaly 1.5.3 defines the two working devices in `items_devices.ltx` with the dedicated item device binder. `item_device.can_toggle_torch` checks the equipped headlamp. ZoneM accepts the two exact section and class pairs in the same authenticated grant flow. The disposable DX11 powers probe counted one additional item of each type in actor inventory. Light beams on remote characters are not replicated.
 
 ## Native reference decisions
 

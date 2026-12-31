@@ -150,7 +150,15 @@ async function withRenderer(checks) {
                   assert(name==gun_key and gun_models[model] and not body.gun)
                   body.gun_creates=body.gun_creates+1
                   body.gun={
-                    model=model, rotations=0, visible=true,
+                    model=model, rotations=0, visible=true, addons={true,true,true},
+                    bone_id=function(_,name)
+                      return ({wpn_scope=1,wpn_silencer=2,wpn_launcher=3})[name] or 65535
+                    end,
+                    bone_visible=function(gun,bone) return gun.addons[bone] end,
+                    set_bone_visible=function(gun,bone,on,recursive)
+                      assert(recursive and bone>=1 and bone<=3)
+                      gun.addons[bone]=on
+                    end,
                     set_visible=set_visible, get_visible=attachment_visible,
                     force_update_xform=function(_,recursive) assert(recursive==false) end,
                     set_collidable=collision_off, set_obstacle=collision_off, set_cam_collide=collision_off,
@@ -434,6 +442,21 @@ test('renderer falls back to idle after a Lua animation error and keeps interpol
   accept(pose(0), 500)
   accept(pose(0.5), 600)
   check_motions(idle, run)
+`));
+
+test('basic rifle hides all optional parts and changes them on the same mounted gun', () => withRenderer(`
+  equip('peer','wpn_ak74',0,false,0,false,0)
+  accept(pose(0,0,0,0),0)
+  frame(10)
+  local body=objects[key].body
+  local gun=body.gun
+  for _,mask in ipairs({0,1,2,4,7,0,8}) do
+    equip('peer','wpn_ak74',0,false,100,false,mask)
+    assert(body.gun==gun)
+    for i=1,3 do
+      assert(gun.addons[i]==(math.floor(mask/(2^(i-1)))%2==1))
+    end
+  end
 `));
 
 test('renderer equips scene and pose weapons and reads the real mounted transform', () => withRenderer(`

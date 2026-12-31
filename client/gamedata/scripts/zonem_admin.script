@@ -14,7 +14,7 @@ local item_classes = {}
 for class in ([[
     ARTEFACT SCRPTART II_FOOD S_FOOD II_BOTTL II_BANDG II_MEDKI II_ANTIR
     DET_SIMP DET_ADVA DET_ELIT DET_SCIE II_DOC EQ_PATCH II_ATTCH II_BTTCH
-    D_FLALIT S_PDA D_PDA E_HLMET EQU_HLMET EQ_BAKPK E_STLK EQU_STLK
+    S_PDA D_PDA E_HLMET EQU_HLMET EQ_BAKPK E_STLK EQU_STLK
     AMMO AMMO_S S_OG7B S_VOG25 S_M209 WP_KNIFE WP_HPSA WP_PM WP_USP45
     WP_ASHTG WP_BM16 WP_AK74 WP_GROZA WP_LR300 WP_VAL WP_SVD WP_SVU
     WP_RG6 WP_RPG7 G_F1_S G_RGD5_S G_F1 G_RGD5
@@ -146,7 +146,16 @@ local function item_allowed(section)
     local ini = system_ini()
     if not ini:section_exist(section) or not ini:line_exist(section, 'class') or
         not ini:line_exist(section, 'inv_name') or not ini:line_exist(section, 'inv_weight') then return false end
-    return item_classes[ini:r_string(section, 'class')] == true
+    local class = ini:r_string(section, 'class')
+    -- Only the two verified stock lights. The base torch and broken lights
+    -- are not player equipment, even when their class is shared.
+    if section == 'device_torch_dummy' or class == 'TORCH_S' then
+        return section == 'device_torch_dummy' and class == 'TORCH_S'
+    end
+    if section == 'device_flashlight' or class == 'D_FLALIT' then
+        return section == 'device_flashlight' and class == 'D_FLALIT'
+    end
+    return item_classes[class] == true
 end
 
 local function owns_item(item, id, section, owner)

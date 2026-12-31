@@ -147,9 +147,32 @@ local function prepare_visual(model)
     return pcall(game.prefetch_model, model)
 end
 
+-- The attachment loads an OGF directly, so CWeapon::UpdateAddonsVisibility
+-- never runs on it. Match the native scope, suppressor and launcher bits.
+local function sync_addons(gun, state, track)
+    local spec = track.addons
+    local mask = spec and spec.held == state.section and spec.mask or 0
+    if state.mask == mask then return end
+    for i,name in ipairs({'wpn_scope','wpn_silencer','wpn_launcher'}) do
+        local bone=gun:bone_id(name)
+        if valid_grip_bone(bone) then
+            local equipped = math.floor(mask / (2^(i-1))) % 2 == 1
+            if gun:bone_visible(bone) ~= equipped then gun:set_bone_visible(bone,equipped,true) end
+        end
+    end
+    state.mask=mask
+end
+
 local function sync_held(track, body, section)
     local state = track.held
-    if state and state.section == section and (state.disabled or body:get_attachment(gun_child)) then return end
+    if state and state.section == section then
+        if state.disabled then return end
+        local gun = body:get_attachment(gun_child)
+        if gun then
+            if not track.kind then pcall(sync_addons,gun,state,track) end
+            return
+        end
+    end
     if state then remove_held(body) end
     track.held = nil
     local weapons = track.kind == "s" and npc_weapons or player_weapons
@@ -171,6 +194,7 @@ local function sync_held(track, body, section)
         gun:set_obstacle(false)
         gun:set_cam_collide(false)
         gun:set_parent_bone(anchor)
+        if not track.kind then pcall(sync_addons,gun,state,track) end
         state.anchor, state.tip = anchor, tip
         state.visible = false
         state.offset, state.grip, state.local_xform = matrix(), matrix(), matrix()
@@ -503,19 +527,21 @@ local function player_reload(body, t, previous, now)
     end
 end
 
-function equip(id, section, attack, aim, now, reload)
+function equip(id, section, attack, aim, now, reload, addons)
     if not valid_peer_id(id) then return end
     section = player_held_section(section)
     attack = attack_serial(attack)
     if type(aim) ~= "boolean" then aim = nil end
     local scene = scene_equipment[id] or {}
     scene.held, scene.attack, scene.aim, scene.reload = section, attack, aim, reload == true
+    scene.mask = type(addons)=='number' and addons>=0 and addons<=7 and addons%1==0 and addons or 0
     scene_equipment[id] = scene
     local track = tracks[id]
     if not track then return end
     local object = level.get_attachment(key(id))
     local body = object and object:get_attachment("body")
     if body then
+        track.addons=scene
         local previous = track.reload
         track.reload = scene.reload and section or nil
         player_combat(body, track, section, attack, aim, now, track.target.flags)
@@ -608,6 +634,7 @@ function accept(peers, now)
                 t = {current=p, target=p, sample_at=now, gait="idle", clip=motions.idle, model=asset}
                 tracks[p.id] = t
                 local scene = scene_equipment[p.id]
+                t.addons=scene
                 local weapon, attack, aim = pose_combat(p)
                 if scene and scene.down then begin_wound(body, t, now, false) end
                 t.reload = scene and scene.reload and scene.held == weapon and weapon or nil

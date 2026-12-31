@@ -28,14 +28,40 @@ function frame(now, active)
         shot:bone('bip01_spine1')
         actor:hit(shot)
     end
-    local guns, ammo = 0, 0
+    local rifle
+    local guns, ammo, torch, flashlight = 0, 0, 0, 0
     actor:iterate_inventory(function(_, item)
-        if item:section() == 'wpn_ak74' then guns = guns + 1 end
+        if item:section() == 'device_torch_dummy' then torch = torch + 1 end
+        if item:section() == 'device_flashlight' then flashlight = flashlight + 1 end
+        if item:section() == 'wpn_ak74' then guns = guns + 1; rifle = item end
         if item:section() == 'ammo_5.45x39_fmj' then ammo = ammo + item:ammo_get_count() end
     end, actor)
+    local peer=level.get_attachment('zonem_player_crowd-0001')
+    local body=peer and peer:get_attachment('body')
+    local gun=body and body:get_attachment('zonem_held_gun')
+    if rifle and gun then
+        local ok,result=pcall(function()
+            local upgrades=#utils_item.get_upgrades_installed(rifle)
+            local addons=(rifle:weapon_is_scope() and 1 or 0)+(rifle:weapon_is_silencer() and 2 or 0)
+                +(rifle:weapon_is_grenadelauncher() and 4 or 0)
+            local found,visible,local_visible=0,0,0
+            for _,bone in ipairs({'wpn_scope','wpn_silencer','wpn_launcher'}) do
+                local own=rifle:get_bone_id(bone)
+                if own and own>=0 and own<65535 and rifle:bone_visible(own) then local_visible=local_visible+1 end
+                local id=gun:bone_id(bone)
+                if id and id>=0 and id<65535 then
+                    found=found+1
+                    if gun:bone_visible(id) then visible=visible+1 end
+                end
+            end
+            return table.concat({upgrades,addons,found,visible,local_visible},' ')
+        end)
+        local output=io.open(path('rifle-observed.txt'),'wb')
+        if output then output:write(tostring(result));output:close() end
+    end
     local f = io.open(path('powers-observed.txt'), 'wb')
     if f then
-        f:write(string.format('%d %d %d %.6f %.6f\n', guns, ammo, fired_at and now-fired_at or -1, hp or 0, actor.health))
+        f:write(string.format('%d %d %d %.6f %.6f %d %d\n', guns, ammo, fired_at and now-fired_at or -1, hp or 0, actor.health, torch, flashlight))
         f:close()
     end
 end

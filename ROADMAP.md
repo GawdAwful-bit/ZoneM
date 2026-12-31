@@ -180,7 +180,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 
 - [x] Build [native UI helpers](docs/native-ui.md) and a searchable [in-game owner dialog](docs/owner-ui.md). Test native rendering, player and item filtering, changing a mode, receiving a weapon and closing the dialog. Keep administrative authority local.
 
-- [x] Package a configurable F8 [host dashboard](docs/admin-overlay.md) for the local Windows server owner. Use its online roster for [God mode, noclip and searchable stock items](docs/playtest-powers.md). Real game automation verified hit protection, flight and inventory readback. The [returning-player regression](docs/owner-ui.md#returning-players-and-readiness) now exercises F8 after a saved loadout and after a forced equipment stall.
+- [x] Package a configurable F8 [host dashboard](docs/admin-overlay.md) for the local Windows server owner. Use its online roster for [God mode, noclip and searchable stock items](docs/playtest-powers.md). Real game automation verified hit protection, flight and inventory readback. The [player feedback checks](docs/player-feedback.md) cover breathing, protection, the teammate HUD and basic rifle attachments. Both [stock lights](docs/admin-items.md#lights-in-065) passed native inventory readback. The [returning-player regression](docs/owner-ui.md#returning-players-and-readiness) now exercises F8 after a saved loadout and after a forced equipment stall.
 - [ ] Check overlay focus during internet play and exercise wall crossings with different collision shapes.
 
 - [x] Add consistent SQLite backup and guarded restore, opt-in local metrics and audit logging, and live access revocation.

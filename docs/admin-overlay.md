@@ -35,7 +35,7 @@ With `operatorReports=true`, fresh `health.json` data can show the aggregate pla
 
 ## Playtest controls
 
-Use the current server and launcher on both PCs. Choose **God mode** for damage protection. **Noclip** uses movement bindings, Jump to rise and Crouch to descend. Turn it off close to clear ground. Modes reset between sessions. Choose among [160 stock items](admin-items.md). Quantity counts objects, including whole ammo boxes. Treat grants as temporary playtest gear.
+Use the current server and launcher on both PCs. Choose **God mode** for damage protection. **Noclip** uses movement bindings, Jump to rise and Crouch to descend. Turn it off close to clear ground. Modes reset between sessions. Choose among [162 stock items](admin-items.md). Quantity counts objects, including whole ammo boxes. Treat grants as temporary playtest gear.
 
 Type part of a name or ID in **Find an online player** and select a matching player to see their God mode and Noclip state and latest result. Search ignores case and shows the match count. Selecting a roster entry also fills the moderation ID field. You can still type an offline ID for **Ban** or **Unban**. While the panel is open, it reads `.admin/players.json` every second. Missing, malformed or stale rosters disable the playtest controls, as do players marked unsupported. The dashboard rechecks the player immediately before dispatch. A selection stays on its exact ID while it still matches. If it drops out of the list, choose another player explicitly.
 

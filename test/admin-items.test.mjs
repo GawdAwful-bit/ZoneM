@@ -29,8 +29,8 @@ test('admin catalogue is a sorted flat map of concrete section IDs to display na
   for (const id of ['wpn_pm', 'wpn_mp153', 'wpn_vintorez', 'ammo_9x18_fmj', 'ammo_12x70_buck', 'ammo_11.43x23_fmj',
     'ammo_5.45x39_fmj', 'ammo_5.56x45_fmj', 'ammo_7.62x39_fmj', 'ammo_7.62x51_fmj', 'ammo_7.62x54_7h1',
     'medkit', 'medkit_army', 'medkit_scientic', 'bandage', 'bread', 'mineral_water', 'stalker_outfit',
-    'helm_ach7', 'gun_oil', 'sewing_kit_b']) assert.ok(Object.hasOwn(catalogue, id), id);
-  for (const id of ['ammo_base', 'ammo_knife', 'ammo_12x76_zhekan_heli', 'ammo_5.45x39_fmj_bad', 'device_torch_dummy',
+    'device_torch_dummy', 'device_flashlight', 'helm_ach7', 'gun_oil', 'sewing_kit_b']) assert.ok(Object.hasOwn(catalogue, id), id);
+  for (const id of ['ammo_base', 'ammo_knife', 'ammo_12x76_zhekan_heli', 'ammo_5.45x39_fmj_bad', 'device_torch', 'headlamp', 'flashlight_broken',
     'medkit_script', 'outfit_base', 'main_story_1_quest_case', 'device_pda_1', 'bolt', 'grenade_f1', '__proto__'])
     assert.equal(Object.hasOwn(catalogue, id), false, id);
 });
@@ -122,6 +122,13 @@ test('every grant resolves to a stock Anomaly 1.5.3 inventory item and English n
       assert.ok(fields.class === 'AMMO_S' || fields.class === 'AMMO', id);
       assert.match(fields.box_size, /^[1-9][0-9]*$/, id);
       assert.doesNotMatch(id, /_(?:bad|verybad)$/, id);
+    } else if (id === 'device_torch_dummy' || id === 'device_flashlight') {
+      const headlamp = id === 'device_torch_dummy';
+      assert.equal(file,'items/items/items_devices.ltx');
+      assert.equal(fields.class,headlamp ? 'TORCH_S' : 'D_FLALIT');
+      assert.equal(fields.slot,headlamp ? '9' : '8');
+      assert.equal(fields.light_section,headlamp ? 'torch_definition' : 'flashlight_definition');
+      assert.equal(fields.script_binding,'item_device.bind');
     } else if (id.startsWith('helm_') || /(?:^|_)outfit(?:_|$)/.test(id)) {
       assert.match(file, /^items\/outfits\/o_[a-z0-9_]+\.ltx$/, id);
       assert.equal(fields.class, id.startsWith('helm_') ? 'E_HLMET' : 'EQU_STLK', id);
@@ -132,7 +139,8 @@ test('every grant resolves to a stock Anomaly 1.5.3 inventory item and English n
     assert.ok(!fields.quest_item || fields.quest_item === 'false', `${id}: quest item`);
     assert.ok(!fields.story_id && !fields.spawn_story_id && !fields.spawn_id, `${id}: story/spawn ID`);
     assert.ok(!fields.can_trade || fields.can_trade === 'true', `${id}: trade restriction`);
-    assert.ok(!fields.script_binding || fields.script_binding === 'bind_item.bind', `${id}: special binder`);
+    if (!['device_torch_dummy','device_flashlight'].includes(id))
+      assert.ok(!fields.script_binding || fields.script_binding === 'bind_item.bind', `${id}: special binder`);
     assert.match(fields.inv_grid_width, /^[1-9][0-9]*$/, id);
     assert.match(fields.inv_grid_height, /^[1-9][0-9]*$/, id);
     assert.ok(Number(fields.cost) > 0 && fields.visual, `${id}: missing cost or model`);

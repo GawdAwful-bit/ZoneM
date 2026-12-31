@@ -159,7 +159,9 @@ test('a missing expanded direction fails before creating workers', async (t) => 
 
 test('expanded host mode keeps four independent mocked worker feeds resident and stops them', async (t) => {
   const f = await fixtures(t);
-  const report = await f.verifyMaps({ ...f, expanded: true, idleMs: 450, timeoutMs: 3000 });
+  // The sampler runs every 100 ms and needs three distinct observations.
+  // Allow cold CI workers to deschedule the sampler without weakening the count.
+  const report = await f.verifyMaps({ ...f, expanded: true, idleMs: 1500, timeoutMs: 3000 });
   assert.ok(report.ok, report.errors.join('\n'));
   assert.deepEqual(f.launched, levels);
   assert.deepEqual([...f.stopped].sort(), [...levels].sort());

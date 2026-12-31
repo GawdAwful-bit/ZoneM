@@ -1,0 +1,21 @@
+-- Appended only to a disposable player script in --powers.
+local install_breathing = guard_breathing
+guard_breathing = function()
+    local original = actor_effects.play_sound_breath
+    local calls = 0
+    actor_effects.play_sound_breath = function(...)
+        calls = calls + 1
+        return original(...)
+    end
+    install_breathing()
+    local guarded = actor_effects.play_sound_breath
+    local reported = false
+    actor_effects.play_sound_breath = function(actor,...)
+        local before = calls
+        local result = guarded(actor,...)
+        if not reported and actor==db.actor and actor.health>0.9 and actor.power>=0.8 and actor.bleeding<=0 then
+            reported = mark_receipt('healthy-breath.txt',calls==before and 'quiet' or 'played')
+        end
+        return result
+    end
+end

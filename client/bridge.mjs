@@ -13,10 +13,11 @@ function readScene(data, connection) {
   const [header, ...lines] = data.trimEnd().split('\n');
   const [key, seq, hp, weapon, loaded, reserve, condition, aim, compatible, reload, kit, army, scientific] = header.split(' ');
   if (key !== connection || !Number.isSafeInteger(+seq) || !sceneID(weapon)) return;
-  let strikeAck,pm,outfit;
+  let strikeAck,pm,outfit,addons;
   const actions = [], received=[], stock=Object.create(null);
   for (const line of lines.slice(0, -1)) {
     const [type, id, x, y, z, yaw, health, last] = line.split(' ');
+    if(type==='addons' && /^[1-7]$/.test(id) && equipment(weapon))addons=+id;
     if(type==='outfit' && /^[a-z0-9_]{1,64}$/.test(id))outfit=id;
     if(type==='pm' && Number.isSafeInteger(+id) && +id>=0 && +id<=8 &&
         Number.isFinite(+x) && +x>=0 && +x<=1)pm={loaded:+id,condition:+x,ready:y==='1'};
@@ -37,7 +38,7 @@ function readScene(data, connection) {
   const message = {
     type: 'scene',
     seq: +seq,
-    inventory: { ...(outfit && {outfit}), ...(pm && {pm}), ...(Object.keys(stock).length && {stock}), ...(kit!==undefined && {kits:{medkit:+kit,medkit_army:+army,medkit_scientic:+scientific}}), hp: +hp, weapon, loaded: +loaded, reserve: +reserve, ...(compatible!==undefined && {compatible:+compatible}), ...(condition!==undefined && {condition:+condition}), ...(aim==='1' && {aim:true}), ...(reload==='1' && {reload:true}) },
+    inventory: { ...(addons && {addons}), ...(outfit && {outfit}), ...(pm && {pm}), ...(Object.keys(stock).length && {stock}), ...(kit!==undefined && {kits:{medkit:+kit,medkit_army:+army,medkit_scientic:+scientific}}), hp: +hp, weapon, loaded: +loaded, reserve: +reserve, ...(compatible!==undefined && {compatible:+compatible}), ...(condition!==undefined && {condition:+condition}), ...(aim==='1' && {aim:true}), ...(reload==='1' && {reload:true}) },
     actions,
     ...(lines.includes("v") && {restored:true}), ...(received.length && {received}), ...(strikeAck && {strikeAck}),
   };
@@ -104,7 +105,7 @@ function writeScene(frame, connection, pending, loot, vitals, pm, kits) {
     }
     for (const p of frame.peers) {
       if (!sceneID(p.id) || !Number.isFinite(p.hp) || !Number.isSafeInteger(p.shots)) continue;
-      lines.push(['p', p.id, p.hp, p.shots, equipment(p.weapon)?p.weapon:'-',p.aim?1:0,p.reload?1:0,/^[a-z0-9_]{1,64}$/.test(p.outfit??'')?p.outfit:'-'].join(' '));
+      lines.push(['p', p.id, p.hp, p.shots, equipment(p.weapon)?p.weapon:'-',p.aim?1:0,p.reload?1:0,/^[a-z0-9_]{1,64}$/.test(p.outfit??'')?p.outfit:'-', ...(Number.isInteger(p.addons) && p.addons>0 && p.addons<=7 ? [p.addons] : [])].join(' '));
     }
   }
   if(frame?.track) {

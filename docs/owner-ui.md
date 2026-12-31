@@ -47,7 +47,7 @@ The helper records the sequence in the state file before dispatch. It restores t
 node harness/crowd.mjs --game D:/Disposable/Game --disposable --output menu.json --owner-menu --peers 1 --seconds 2 --baseline-seconds 2
 ```
 
-Use a separate game with all six client scripts. The probe creates a temporary owner controller beside the test mailbox, pairs it with a real local bridge and a loopback server, and appends temporary automation to the menu script. The Monolith DX11 test opened the F8 dialog, rendered both lists in game, filtered the player by a partial name and 160 items down to an AK-74N, requested God mode, verified the server's updated roster and received exactly one AK-74 in the native inventory. Escape released the dialog. The run saved two screenshots in the test game's screenshot folder.
+Use a separate game with all six client scripts. The probe creates a temporary owner controller beside the test mailbox, pairs it with a real local bridge and a loopback server, and appends temporary automation to the menu script. The Monolith DX11 test opened the F8 dialog, rendered both lists in game, filtered the player by a partial name and the item list down to an AK-74N, requested God mode, verified the server's updated roster and received exactly one AK-74 in the native inventory. Escape released the dialog. The run saved two screenshots in the test game's screenshot folder.
 
 The probe invokes the dialog's key and action handlers and sets native field text. Physical mouse clicks, keyboard input and focus switching during internet play remain manual checks. The helper is limited to playtest powers. Use the tray for moderation and lifecycle actions. The player bridge only issues the local UI heartbeat for loopback connections.
 

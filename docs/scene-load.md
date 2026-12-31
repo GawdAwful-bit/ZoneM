@@ -38,7 +38,7 @@ The 165 ms cadence raised scene download by 51.6% and total download by 34.9%. O
 
 ## Negotiated NPC rows on the development branch
 
-Run `node harness/scene-load.mjs --clients 64 --npcs 160 --seconds 8 --compact`. Released clients through 0.6.4 still use full rows. Both ends must support the option. The server only changes encoding on an explicit request.
+Run `node harness/scene-load.mjs --clients 64 --npcs 160 --seconds 8 --compact`. Clients through 0.6.4 use full rows. Version 0.6.5 requests compact rows on live joins. Both ends must support the option. The server only changes encoding on an explicit request.
 
 On the ordered TCP stream the first scene and every thirtieth subsequent scene send a full list. Intermediate replies send indices into the preceding recipient list in the new order. A pose change carries the index plus X, Y, Z and yaw. A new entity or any other change, including a weapon, shot, target, wound or death, sends its full row. Omission removes the row. A new connection or zone response clears the list. A bad reference or gap fails decoding and requires a new baseline. A transport that can drop replies would need a different acknowledgement scheme.
 

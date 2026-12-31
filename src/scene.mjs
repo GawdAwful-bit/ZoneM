@@ -55,6 +55,7 @@ export function createScene(cordonGeometry, simulation, saveVitals, ground, trea
     player.reload=inventory.reload===true;
     player.aim=inventory.aim===true && !player.reload;
     player.weapon = /^wpn_[a-z0-9_]{1,59}$/.test(inventory.weapon) ? inventory.weapon : undefined;
+    player.addons=player.weapon && finite(inventory.addons,7) ? inventory.addons : 0;
     const grants = [], intents=[];
     if(player.aid?.expires<=now) player.aid=undefined;
     const aidCount=section=>Object.hasOwn(inventory.kits??{},section) && finite(inventory.kits[section],4096)
@@ -136,7 +137,7 @@ export function createScene(cordonGeometry, simulation, saveVitals, ground, trea
     const peers = [];
     for (const [peer, remote] of sessions) {
       if (id !== peer && remote.pose?.level === pose.level && now - remote.at <= 3000 && distance(pose, remote.pose) <= 100)
-        peers.push({ id: peer, ...(remote.outfit && {outfit:remote.outfit}), hp: remote.down ? 0 : remote.hp, shots: remote.shots, ...(remote.aim && {aim:true}), ...(remote.reload && !remote.down && {reload:true}), weapon: remote.down ? undefined : remote.weapon });
+        peers.push({ id: peer, ...(!remote.down && remote.addons && {addons:remote.addons}), ...(remote.outfit && {outfit:remote.outfit}), hp: remote.down ? 0 : remote.hp, shots: remote.shots, ...(remote.aim && {aim:true}), ...(remote.reload && !remote.down && {reload:true}), weapon: remote.down ? undefined : remote.weapon });
       if (peers.length >= 47) break;
     }
     const nearby = [], own = [];

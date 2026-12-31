@@ -51,7 +51,7 @@ step()
 assert(actor():match('^ZM1 2 l01_escape .+ 1 2\n$'))
 assert(#zonem.peers == 2 and zonem.peers[1].id == 'alice' and zonem.last_command_id == 1)
 step(1000)
-assert(hud_text == 'ZoneM: alice (3 m)')
+assert(hud_text == 'Nearby player  alice (3 m)')
 -- A partial or malformed snapshot never changes state or acknowledges.
 for _, bad in ipairs({ 'ZM1 2 probe\nalice 1 2 3\n', 'ZM1 2 probe\na 1 2 3\nEND', 'ZM1 2 probe\na 1 2 3\na 4 5 6\nEND\n', 'ZM1 2 run\nEND\n', 'ZM1 2 probe\na nan 2 3\nEND\n', 'ZM1 2 probe\nEND\njunk\n' }) do
     world(bad); step(); assert(zonem.last_command_id == 1 and #zonem.peers == 2)
