@@ -132,6 +132,7 @@ test('persistent workers commit complete stock saves, resume them, and preserve 
   const dir = join(destination, 'appdata', 'zonem');
   const saves = join(destination, 'appdata', 'zonem_saves');
   const manifest = join(saves, `zonem-${level}.json`);
+  const journal = join(saves, `.zonem-${level}-cleanup.json`);
   const settings = join(destination, 'gamedata', 'configs', 'axr_options.ltx');
 
   const spawnKey = Symbol.for('zonem-test-worker-spawn');
@@ -165,24 +166,44 @@ test('persistent workers commit complete stock saves, resume them, and preserve 
   } finally {
     hooks.deregister();
   }
+  function nativeRecord(stem) {
+    return {
+      version: 1, level, stem, size: 17,
+      sha256: createHash('sha256').update('Native game state').digest('hex'),
+      companion: { size: 18, sha256: createHash('sha256').update('Stock script state').digest('hex') },
+    };
+  }
+  function writeNativeFiles(stem) {
+    write(saves, stem + '.scop', 'Native game state');
+    write(saves, stem + '.scoc', 'Stock script state');
+    write(saves, stem + '.dds', 'Stock screenshot');
+  }
+  function hasGeneration(stem, present) {
+    for (const ext of ['.scop', '.scoc', '.dds'])
+      assert.equal(existsSync(join(saves, stem + ext)), present, stem + ext);
+  }
+  function writeJournal(pending, base, retired) {
+    writeFileSync(journal, JSON.stringify({ version: 1, level, pending, base, retired }));
+  }
+  async function save(worker) {
+    const stopped = worker.stop();
+    const stem = readFileSync(join(dir, 'quit.txt'), 'utf8')
+      .match(/^save (zonem_l02_garbage_[0-9a-f]{32})\n$/)[1];
+    writeNativeFiles(stem);
+    write(dir, 'worker-saved.txt', stem + ' marshal\n');
+    worker.child.close(0);
+    await stopped;
+    assert.equal(existsSync(journal), false);
+    return stem;
+  }
 
   const first = await start(destination, { level, persist: true });
   assert.equal(first.dir, dir);
   assert.ok(first.child.args.includes('server(all/single/alife/new)'));
   assert.match(readFileSync(settings, 'utf8'), /new_game_map = train_hangar/);
-  const firstStop = first.stop();
-  const stem = readFileSync(join(dir, 'quit.txt'), 'utf8').match(/^save (zonem_l02_garbage_[0-9a-f]{32})\n$/)[1];
-  write(saves, stem + '.scop', 'Native game state');
-  write(saves, stem + '.scoc', 'Stock script state');
-  write(dir, 'worker-saved.txt', stem + ' marshal\n');
-  first.child.close(0);
-  await firstStop;
+  const stem = await save(first);
   const saved = readFileSync(manifest, 'utf8');
-  assert.deepEqual(JSON.parse(saved), {
-    version: 1, level, stem, size: 17,
-    sha256: createHash('sha256').update('Native game state').digest('hex'),
-    companion: { size: 18, sha256: createHash('sha256').update('Stock script state').digest('hex') },
-  });
+  assert.deepEqual(JSON.parse(saved), nativeRecord(stem));
   assert.equal(readFileSync(settings, 'utf8'), 'Stock settings');
 
   const resumed = await start(destination, { level, persist: true });
@@ -197,11 +218,13 @@ test('persistent workers commit complete stock saves, resume them, and preserve 
   const interrupted = await start(destination, { level, persist: true });
   const interruptedStop = interrupted.stop();
   const interruptedStem = readFileSync(join(dir, 'quit.txt'), 'utf8').match(/^save (\w+)\n$/)[1];
-  write(saves, interruptedStem + '.scop', 'Uncommitted native generation');
-  write(dir, 'worker-saved.txt', interruptedStem + ' native\n');
+  writeNativeFiles(interruptedStem);
+  write(dir, 'worker-saved.txt', interruptedStem + ' marshal\n');
   interrupted.child.close(23);
   await assert.rejects(interruptedStop, /did not exit cleanly/);
   assert.equal(readFileSync(manifest, 'utf8'), saved);
+  hasGeneration(interruptedStem, false);
+  assert.equal(existsSync(journal), false);
 
   write(saves, stem + '.scoc', 'Corrupted');
   await assert.rejects(start(destination, { level, persist: true }), /Script save checksum mismatch/);
@@ -213,6 +236,59 @@ test('persistent workers commit complete stock saves, resume them, and preserve 
   temporary.child.close(0);
   await temporaryStop;
   assert.equal(readFileSync(manifest, 'utf8'), saved);
+  writeNativeFiles(stem);
+
+  const unrelated = `zonem_${level}_0123456789abcdef0123456789abcdef`;
+  const otherLevel = 'zonem_l01_escape_0123456789abcdef0123456789abcdef';
+  writeNativeFiles(unrelated);
+  writeNativeFiles(otherLevel);
+  write(saves, 'player - autosave.scop', 'Stock autosave');
+
+  const secondStem = await save(await start(destination, { level, persist: true }));
+  assert.deepEqual(JSON.parse(readFileSync(manifest, 'utf8')), {
+    ...nativeRecord(secondStem), previous: nativeRecord(stem),
+  });
+  hasGeneration(stem, true);
+  const thirdStem = await save(await start(destination, { level, persist: true }));
+  hasGeneration(stem, false);
+  hasGeneration(secondStem, true);
+  hasGeneration(thirdStem, true);
+
+  // The process died before publishing the pending generation.
+  const abandoned = `zonem_${level}_${'a'.repeat(32)}`;
+  writeNativeFiles(abandoned);
+  writeJournal(abandoned, thirdStem, secondStem);
+  const recovered = await start(destination, { level, persist: true });
+  assert.ok(recovered.child.args.includes(`server(${thirdStem}/single/alife/load)`));
+  hasGeneration(abandoned, false);
+  hasGeneration(secondStem, true);
+  assert.equal(existsSync(journal), false);
+  recovered.child.close(23);
+  await assert.rejects(recovered.stop(), /exited before a save could be requested/);
+
+  // The manifest was published, but the process died before retiring its old backup.
+  const fourthStem = `zonem_${level}_${'b'.repeat(32)}`;
+  writeNativeFiles(fourthStem);
+  writeJournal(fourthStem, thirdStem, secondStem);
+  writeFileSync(manifest, JSON.stringify({ ...nativeRecord(fourthStem), previous: nativeRecord(thirdStem) }));
+  const afterCommit = await start(destination, { level, persist: true });
+  assert.ok(afterCommit.child.args.includes(`server(${fourthStem}/single/alife/load)`));
+  hasGeneration(secondStem, false);
+  hasGeneration(thirdStem, true);
+  hasGeneration(fourthStem, true);
+  hasGeneration(unrelated, true);
+  hasGeneration(otherLevel, true);
+  assert.equal(readFileSync(join(saves, 'player - autosave.scop'), 'utf8'), 'Stock autosave');
+  assert.equal(existsSync(journal), false);
+  afterCommit.child.close(23);
+  await assert.rejects(afterCommit.stop(), /exited before a save could be requested/);
+
+  writeJournal(otherLevel, fourthStem, thirdStem);
+  await assert.rejects(start(destination, { level, persist: true }), /Invalid worker save cleanup journal/);
+  hasGeneration(otherLevel, true);
+  hasGeneration(thirdStem, true);
+  hasGeneration(fourthStem, true);
+  assert.equal(existsSync(join(destination, '.zonem-host.lock')), false);
 });
 
 for (const assigned of ['l01_escape', 'l02_garbage']) {

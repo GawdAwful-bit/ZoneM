@@ -46,7 +46,7 @@ async function withReplicas(checks) {
               assert(child=='body' and mesh_types[asset..'.ogf']==3)
               self.body={
                 visible=true, get_visible=get_visible, model=asset, motions={},
-                play_motion=function(body,clip) body.motions[#body.motions+1]=clip; return 0 end,
+                play_motion=function(body,clip) body.motions[#body.motions+1]=clip; return body.duration or 0 end,
                 force_update_xform=function(body) body.read_xform=true end,
                 get_transform=function(body) assert(body.read_xform); return {c=self.root} end
               }
@@ -140,7 +140,31 @@ test('stalkers and blind dogs react once to each host hit and resume locomotion'
     assert(#model.motions==4 and model.motions[4]==expected)
     accept_population(sample(8,0,0.5),850)
     frame(2000)
-    assert(#model.motions==5 and model.motions[5]~=expected)
+    assert(model.motions[5]==(kind=='s' and 'norm_death_0' or 'death_init'))
     clear()
   end
+`));
+
+test('mutant attack and death transitions only play for fresh host events',()=>withReplicas(`
+  local p=row('dog',0,2,0,1,'m',dog)
+  p.attack=1
+  accept_population({p},0)
+  local obj=objects.zonem_population_dog
+  obj.body.duration=300
+  local q=row('dog',0,2,0,1,'m',dog)
+  q.attack=2
+  accept_population({q},250)
+  assert(obj.body.motions[2]=='stand_attack_0')
+  accept_population({q},350)
+  assert(#obj.body.motions==2)
+  frame(600)
+  local corpse=row('dog',0,2,0,0,'m',dog)
+  accept_population({corpse},700)
+  assert(obj.body.motions[4]=='death_init' and obj.bank==0)
+  frame(1050)
+  assert(obj.bank==90)
+  clear()
+  accept_population({corpse},1300)
+  assert(objects.zonem_population_dog.bank==90 and #objects.zonem_population_dog.body.motions==1)
+  clear()
 `));

@@ -27,7 +27,7 @@ node --test test/population-load.test.mjs test/population.test.mjs test/simulati
 | `--seconds` | 10 | 0.5–604800 seconds of traffic, plus setup and drain. |
 | `--hz` | 4 | Target of 1–18 scene requests per second per client. Only one request per client is in flight. |
 | `--churn-ms` | 0 | Zero disables churn. 100–600000 schedules one rotating reconnect at a time during measurement. |
-| `--offline-ms` | 150 | 100–5000 ms between closing and reconnecting. A reconnect counts after the new session consumes a scene. |
+| `--offline-ms` | 150 | 100–5000 ms offline after both the clean TCP close and the server's departure acknowledgement. |
 | `--sample-ms` | 2000 | 100–60000 ms between live report rows. |
 | `--timeout-ms` | 8000 | 500–30000 ms for snapshot progress, joining, request responses and measurement IPC. |
 | `--min-npc-clients` | 1 | Require this many distinct clients to receive at least one nonempty NPC scene. A wide distributed run can place clients beyond every NPC’s interest region. |
@@ -39,6 +39,8 @@ node --test test/population-load.test.mjs test/population.test.mjs test/simulati
 - Scene round-trip time starts when the fixture sends a `scene` request and ends when it decodes the reply. It measures transport, scheduling and server scene work for an already observed population. A bounded histogram supplies percentile upper bounds. The report also includes the measured mean and maximum. This latency does not measure the time from a native AI event to the host snapshot.
 
 An unexpected close, missing frames, a stale population feed, or insufficient NPC-bearing clients yields a nonzero exit and a failure summary when reporting is available. The harness exercises Cordon’s NPC replication and player transport. It does not launch games, measure rendering, or change a host NPC’s state.
+
+During churn, the client drains its outstanding scene request, sends a TCP FIN, and reads through the peer's EOF. The benchmark server separately confirms the old player ID was removed. The offline delay starts after both confirmations. `gracefulCloses` counts those handshakes, while `reconnects` counts the replacement session's first scene. A missing confirmation or a rejected rejoin remains a stream failure.
 
 ## Windows loopback smoke test
 

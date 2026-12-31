@@ -17,6 +17,12 @@ const playerId = /^[A-Za-z0-9_-]{1,40}$/;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const moderation = new Set(['ban', 'unban']);
 const lifecycle = new Set(['stop', 'restart']);
+const roleActions = new Map([
+  ['owner', new Set(['status', ...moderation, ...lifecycle])],
+  ['moderator', new Set(['status', ...moderation])],
+  ['observer', new Set(['status'])],
+]);
+const rolesDirectory = '.admin-roles';
 const windows = process.platform === 'win32';
 const noFollow = windows ? 0 : (constants.O_NOFOLLOW ?? 0);
 const entry = (path) => lstatSync(path, { throwIfNoEntry: false });
@@ -38,6 +44,26 @@ function privateDir(directory, create) {
   if (!info?.isDirectory() || (!windows && (info.uid !== process.geteuid() || (info.mode & 0o077) !== 0)))
     throw Error('The server needs an owner-only .admin directory.');
   return path;
+}
+
+function checkRoleDirectory(path, server, forbiddenMode) {
+  const info = entry(path);
+  if (!info) return false;
+  if (!info.isDirectory() || (server && !windows &&
+      (info.uid !== process.geteuid() || (info.mode & forbiddenMode) !== 0)))
+    throw Error('Delegated admin directory is not protected.');
+  return true;
+}
+
+function roleChannel(directory, role, server = false) {
+  const root = join(realpathSync(directory), rolesDirectory);
+  const path = join(root, role);
+  if (!checkRoleDirectory(root, server, 0o022) || !checkRoleDirectory(path, server, 0o027)) return null;
+  const endpoint = join(path, 'endpoint.json');
+  if (role === 'observer') return { role, endpoint };
+  const inbox = join(path, 'inbox');
+  if (!checkRoleDirectory(inbox, server, 0o007)) return null;
+  return { role, endpoint, queue: join(inbox, 'request.json'), receiptsPath: join(path, 'receipts.json') };
 }
 
 function regular(info) {
@@ -100,17 +126,18 @@ function temporaryWrite(path, contents, publish, mode) {
 
 const json = (data) => JSON.stringify(data) + '\n';
 
-function replace(path, data) {
+function replace(path, data, mode) {
   const previous = entry(path);
   if (previous && !regular(previous)) throw Error('Expected a regular file with one directory entry.');
-  temporaryWrite(path, json(data), (temp) => renameSync(temp, path));
+  temporaryWrite(path, json(data), (temp) => renameSync(temp, path), mode);
 }
 
-function appendAudit(dir, event) {
-  const path = join(dir, 'audit.ndjson');
+function appendAudit(dir, event, role) {
+  const delegated = role === 'moderator';
+  const path = join(dir, delegated ? 'moderation.ndjson' : 'audit.ndjson');
   const previous = entry(path);
   if (previous && !regular(previous)) throw Error('Expected a regular audit file.');
-  const line = json({ at: new Date().toISOString(), ...event });
+  const line = json({ at: new Date().toISOString(), ...(delegated && { role }), ...event });
   const reserve = event.outcome === 'accepted' ? 1024 : 0;
   if ((previous?.size ?? 0) + Buffer.byteLength(line) + reserve > auditLimit) throw Error('Admin audit is full.');
   const flags = constants.O_WRONLY | constants.O_APPEND | (previous ? 0 : constants.O_CREAT | constants.O_EXCL);
@@ -137,8 +164,8 @@ function updateBan(path, action, id, protectedPaths, adminDir) {
   const previous = entry(path);
   if (previous && !regular(previous)) return 'ban-file-unavailable';
   const key = pathKey(canonical(path));
-  const control = pathKey(adminDir);
-  if (key === control || key.startsWith(control + (windows ? '\\' : '/')) ||
+  const controls = [adminDir, join(dirname(adminDir), rolesDirectory)].map(pathKey);
+  if (controls.some((control) => key === control || key.startsWith(control + (windows ? '\\' : '/'))) ||
       protectedPaths.some((value) => pathKey(canonical(value)) === key)) return 'protected-path';
 
   const input = readBounded(path, banLimit);
@@ -174,46 +201,77 @@ function validCommand(action, id) {
   return moderation.has(action) ? typeof id === 'string' && playerId.test(id) : lifecycle.has(action) && id === undefined;
 }
 
-function acceptedRequest(raw, epoch, now) {
+function acceptedRequest(raw, epoch, now, role) {
   const request = JSON.parse(raw);
   if (!request || Object.getPrototypeOf(request) !== Object.prototype ||
       !Object.keys(request).every((key) => ['action', 'id', 'requestId', 'epoch', 'createdAt'].includes(key)) ||
       typeof request.requestId !== 'string' || !uuid.test(request.requestId) || request.epoch !== epoch ||
       !Number.isSafeInteger(request.createdAt) || request.createdAt > now + 1000 || now - request.createdAt > maxAge ||
-      !validCommand(request.action, request.id)) throw Error('Invalid admin request.');
+      !validCommand(request.action, request.id) || !roleActions.get(role).has(request.action))
+    throw Error('Invalid admin request.');
   return request;
+}
+
+function loadReceipts(path) {
+  const previous = JSON.parse(readBounded(path, 16 * 1024));
+  if (!Array.isArray(previous)) return [];
+  return previous.slice(-receiptLimit).filter((item) =>
+    typeof item?.epoch === 'string' && uuid.test(item.epoch) &&
+    typeof item.requestId === 'string' && uuid.test(item.requestId) &&
+    ['accepted', 'completed', 'failed'].includes(item.outcome) &&
+    typeof item.code === 'string' && /^[a-z-]{1,32}$/.test(item.code)
+  ).map(({ epoch, requestId, outcome, code }) => ({ epoch, requestId, outcome, code }));
 }
 
 export function startAdmin(directory, { bannedFile, protectedPaths = [], onLifecycle, onError = () => {} } = {}) {
   const dir = privateDir(directory, true);
-  const endpoint = join(dir, 'endpoint.json');
-  const queue = join(dir, 'request.json');
-  const receiptsPath = join(dir, 'receipts.json');
+  const root = dirname(dir);
+  const owner = { role: 'owner', endpoint: join(dir, 'endpoint.json'), queue: join(dir, 'request.json'),
+    receiptsPath: join(dir, 'receipts.json') };
+  const delegated = [];
+  for (const role of ['observer', 'moderator']) {
+    try {
+      const channel = roleChannel(root, role, true);
+      if (channel) delegated.push(channel);
+    } catch {
+      report('roles-unavailable');
+    }
+  }
+  const moderator = delegated.find(({ role }) => role === 'moderator');
   const epoch = randomUUID();
   const seen = new Map();
   const protectedFiles = [resolve(directory, 'server.cfg'), ...protectedPaths.filter(Boolean)];
   const startedAt = new Date().toISOString();
-  let receipts = [];
   let closed = false;
   let working = false;
-  let lastRejection = -Infinity;
+  let nextModeration = 0;
+  const lastRejections = new Map();
 
   function status(state) {
-    replace(endpoint, { epoch, pid: process.pid, startedAt, state });
+    const data = { epoch, pid: process.pid, startedAt, state };
+    replace(owner.endpoint, data);
+    for (const channel of delegated) {
+      try {
+        if (roleChannel(root, channel.role, true)) replace(channel.endpoint, data, 0o644);
+      }
+      catch { report('roles-unavailable'); }
+    }
   }
-  function receipt(requestId, outcome, code) {
-    receipts = [...receipts.filter((item) => item.requestId !== requestId).slice(-(receiptLimit - 1)),
+  function receipt(channel, requestId, outcome, code) {
+    if (channel.role !== 'owner' && !roleChannel(root, channel.role, true))
+      throw Error('Delegated admin directory is unavailable.');
+    channel.receipts = [...channel.receipts.filter((item) => item.requestId !== requestId).slice(-(receiptLimit - 1)),
       { epoch, requestId, outcome, code }];
-    replace(receiptsPath, receipts);
+    replace(channel.receiptsPath, channel.receipts, channel.role === 'owner' ? undefined : 0o644);
   }
   function report(code) {
     try { onError(code); } catch { /* Diagnostics cannot stop the server. */ }
   }
-  function rejectRequest(now) {
-    if (now - lastRejection < 5000) return;
-    lastRejection = now;
+  function rejectRequest(now, role) {
+    if (now - (lastRejections.get(role) ?? -Infinity) < 5000) return;
+    lastRejections.set(role, now);
     try {
-      appendAudit(dir, { action: 'invalid', outcome: 'rejected' });
+      appendAudit(dir, { action: 'invalid', outcome: 'rejected' }, role);
     } catch {
       report('audit-unavailable');
     }
@@ -221,10 +279,18 @@ export function startAdmin(directory, { bannedFile, protectedPaths = [], onLifec
 
   async function poll() {
     if (closed || working) return false;
-    const pending = entry(queue);
+    let channel = owner;
+    let pending = entry(owner.queue);
+    const currentTime = Date.now();
+    if (!pending && moderator && currentTime >= nextModeration && roleChannel(root, 'moderator', true)) {
+      channel = moderator;
+      pending = entry(moderator.queue);
+      if (pending) nextModeration = currentTime + 500;
+    }
     if (!pending) return false;
+    const { queue, role } = channel;
     if (!pending.isFile()) {
-      rejectRequest(Date.now());
+      rejectRequest(Date.now(), role);
       // A directory in the request slot is never traversed or moved.
       if (!pending.isDirectory()) {
         try { unlinkSync(queue); } catch { report('control-unavailable'); }
@@ -232,9 +298,22 @@ export function startAdmin(directory, { bannedFile, protectedPaths = [], onLifec
       return false;
     }
     working = true;
-    const claim = join(dir, `.claim-${randomUUID()}.json`);
+    // A moderator can replace an inbox entry. Read it in place and never move
+    // a moderator-owned object into the operator's private control directory.
+    const claim = role === 'owner' ? join(dir, `.claim-${randomUUID()}.json`) : queue;
+    let consumed = false;
+    function consume() {
+      if (consumed) return;
+      if (role === 'owner') unlinkSync(claim);
+      else {
+        const current = entry(claim);
+        if (current && current.dev === pending.dev && current.ino === pending.ino && !current.isDirectory())
+          unlinkSync(claim);
+      }
+      consumed = true;
+    }
     try {
-      renameSync(queue, claim);
+      if (role === 'owner') renameSync(queue, claim);
       const now = Date.now();
       let request;
       try {
@@ -242,41 +321,43 @@ export function startAdmin(directory, { bannedFile, protectedPaths = [], onLifec
         // Let that last step finish before refusing files with other links.
         if (pending.nlink === 2) await delay(20);
         if (closed) return false;
-        request = acceptedRequest(readBounded(claim, requestLimit), epoch, now);
+        const contents = readBounded(claim, requestLimit);
+        if (role === 'moderator') consume();
+        request = acceptedRequest(contents, epoch, now, role);
         for (const [id, expiry] of seen) if (expiry < now) seen.delete(id);
-        if (seen.has(request.requestId)) return false;
+        if (seen.has(role + request.requestId)) return false;
       } catch {
-        rejectRequest(now);
+        rejectRequest(now, role);
         return false;
       }
       const { action, id, requestId, createdAt } = request;
-      seen.set(requestId, createdAt + maxAge);
+      seen.set(role + requestId, createdAt + maxAge);
       const event = { action, requestId, ...(id === undefined ? {} : { id }) };
       try {
-        appendAudit(dir, { ...event, outcome: 'accepted' });
+        appendAudit(dir, { ...event, outcome: 'accepted' }, role);
       } catch {
         report('audit-unavailable');
-        receipt(requestId, 'failed', 'audit-unavailable');
+        receipt(channel, requestId, 'failed', 'audit-unavailable');
         return false;
       }
       if (lifecycle.has(action)) {
         if (typeof onLifecycle !== 'function') {
           appendAudit(dir, { ...event, outcome: 'failed', code: 'lifecycle-disabled' });
-          receipt(requestId, 'failed', 'lifecycle-disabled');
+          receipt(channel, requestId, 'failed', 'lifecycle-disabled');
           return false;
         }
         // Acknowledge before the existing shutdown closes this controller.
         // A concurrent request stays in the single pending slot while it drains.
         try {
           status(action === 'stop' ? 'stopping' : 'restarting');
-          receipt(requestId, 'accepted', action);
+          receipt(channel, requestId, 'accepted', action);
           await onLifecycle(action);
         } catch {
           try { appendAudit(dir, { ...event, outcome: 'failed', code: 'lifecycle-failed' }); }
           catch { report('audit-unavailable'); }
           if (!closed) {
             status('ready');
-            receipt(requestId, 'failed', 'lifecycle-failed');
+            receipt(channel, requestId, 'failed', 'lifecycle-failed');
           }
           report('lifecycle-failed');
           return false;
@@ -292,31 +373,26 @@ export function startAdmin(directory, { bannedFile, protectedPaths = [], onLifec
       try { code = updateBan(bannedFile, action, id, protectedFiles, dir); }
       catch { code = 'ban-file-unavailable'; }
       const outcome = ['changed', 'unchanged'].includes(code) ? 'completed' : 'failed';
-      try { appendAudit(dir, { ...event, outcome, code }); }
+      try { appendAudit(dir, { ...event, outcome, code }, role); }
       catch { report('audit-unavailable'); }
-      receipt(requestId, outcome, code);
+      receipt(channel, requestId, outcome, code);
       return outcome === 'completed';
     } catch {
       report('control-unavailable');
       return false;
     } finally {
-      try { unlinkSync(claim); } catch (error) { if (error.code !== 'ENOENT') report('control-unavailable'); }
+      try { consume(); } catch (error) { if (error.code !== 'ENOENT') report('control-unavailable'); }
       working = false;
     }
   }
 
-  try {
-    const previous = JSON.parse(readBounded(receiptsPath, 16 * 1024));
-    if (Array.isArray(previous)) {
-      receipts = previous.slice(-receiptLimit).filter((item) =>
-        typeof item?.epoch === 'string' && uuid.test(item.epoch) &&
-        typeof item.requestId === 'string' && uuid.test(item.requestId) &&
-        ['accepted', 'completed', 'failed'].includes(item.outcome) &&
-        typeof item.code === 'string' && /^[a-z-]{1,32}$/.test(item.code)
-      ).map(({ epoch, requestId, outcome, code }) => ({ epoch, requestId, outcome, code }));
+  for (const channel of [owner, moderator].filter(Boolean)) {
+    channel.receipts = [];
+    try {
+      channel.receipts = loadReceipts(channel.receiptsPath);
+    } catch {
+      report('control-unavailable');
     }
-  } catch {
-    report('control-unavailable');
   }
   status('ready');
   const timer = setInterval(() => void poll().catch(() => report('control-unavailable')), pollMs);
@@ -327,7 +403,7 @@ export function startAdmin(directory, { bannedFile, protectedPaths = [], onLifec
     closed = true;
     clearInterval(timer);
     try {
-      const current = JSON.parse(readBounded(endpoint, requestLimit));
+      const current = JSON.parse(readBounded(owner.endpoint, requestLimit));
       if (current?.epoch === epoch) status('stopped');
     } catch {
       report('control-unavailable');
@@ -337,8 +413,8 @@ export function startAdmin(directory, { bannedFile, protectedPaths = [], onLifec
   return { poll, close };
 }
 
-function readEndpoint(dir) {
-  const result = JSON.parse(readBounded(join(dir, 'endpoint.json'), requestLimit));
+function readEndpoint(path) {
+  const result = JSON.parse(readBounded(path, requestLimit));
   if (typeof result?.epoch !== 'string' || !uuid.test(result.epoch) ||
       !Number.isInteger(result.pid) || result.pid < 1 ||
       typeof result.startedAt !== 'string' || !Number.isFinite(Date.parse(result.startedAt)) ||
@@ -351,23 +427,33 @@ function readEndpoint(dir) {
   return result;
 }
 
-export async function adminCommand(directory, action, id) {
+export async function adminCommand(directory, action, id, { role = 'owner' } = {}) {
   if ((action !== 'status' || id !== undefined) && !validCommand(action, id)) throw Error('Invalid admin command or player ID.');
-  const dir = privateDir(directory, false);
-  const { epoch, state, startedAt } = readEndpoint(dir);
+  const actions = roleActions.get(role);
+  if (!actions) throw Error('Unknown admin role.');
+  if (!actions.has(action)) throw Error('This admin role cannot run the command.');
+  let channel;
+  if (role === 'owner') {
+    const dir = privateDir(directory, false);
+    channel = { endpoint: join(dir, 'endpoint.json'), queue: join(dir, 'request.json'), receiptsPath: join(dir, 'receipts.json') };
+  } else {
+    channel = roleChannel(directory, role);
+    if (!channel) throw Error('This admin role has not been configured.');
+  }
+  const { epoch, state, startedAt } = readEndpoint(channel.endpoint);
   if (action === 'status') return { state, startedAt };
   if (state !== 'ready') throw Error('The admin endpoint is not ready.');
   const request = { epoch, requestId: randomUUID(), createdAt: Date.now(), action, id };
-  const queue = join(dir, 'request.json');
+  const { queue, receiptsPath } = channel;
   try {
-    temporaryWrite(queue, json(request), (temp) => linkSync(temp, queue));
+    temporaryWrite(queue, json(request), (temp) => linkSync(temp, queue), role === 'moderator' ? 0o640 : undefined);
   } catch (error) {
     if (error.code === 'EEXIST') throw Error('An admin request is already pending. Retry shortly.');
     throw error;
   }
   const deadline = Date.now() + maxAge;
   do {
-    const current = JSON.parse(readBounded(join(dir, 'receipts.json'), 16 * 1024));
+    const current = JSON.parse(readBounded(receiptsPath, 16 * 1024));
     const answer = Array.isArray(current) && current.find((item) => item?.epoch === epoch && item.requestId === request.requestId);
     if (answer && ['accepted', 'completed', 'failed'].includes(answer.outcome) &&
         typeof answer.code === 'string' && /^[a-z-]{1,32}$/.test(answer.code))
@@ -379,14 +465,19 @@ export async function adminCommand(directory, action, id) {
 
 async function main(args) {
   let directory = dirname(fileURLToPath(import.meta.url));
-  if (args[0] === '--directory') {
-    if (!args[1]) throw Error('The --directory option requires a server folder.');
-    directory = args[1];
+  let role = 'owner';
+  const seen = new Set();
+  while (args[0] === '--directory' || args[0] === '--role') {
+    const [option, value] = args;
+    if (!value || seen.has(option)) throw Error(`Invalid ${option} option.`);
+    seen.add(option);
+    if (option === '--directory') directory = value;
+    else role = value;
     args = args.slice(2);
   }
   const [action, id, extra] = args;
   if (extra !== undefined) throw Error('Unexpected admin command argument.');
-  const result = await adminCommand(directory, action, id);
+  const result = await adminCommand(directory, action, id, { role });
   console.log(JSON.stringify(result));
   if (result.outcome === 'failed') process.exitCode = 1;
 }

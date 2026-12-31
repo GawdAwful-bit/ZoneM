@@ -119,3 +119,15 @@ test('overlapping coordinates on different maps never share drops, shots or revi
   assert.equal(scene.down('a'), false);
   assert.equal(local.grants[0].count, 16);
 });
+
+test('selected weapon models come only from supported equipment and clear on down',()=>{
+  const scene=createScene();
+  const observed=message();
+  for (const [n,section] of ['wpn_pm','wpn_ak74','wpn_bm16','other'].entries()) {
+    observed.inventory.weapon=section;
+    scene.update(a,observed,n);
+    assert.equal(scene.update(b,message(),n).peers[0].weapon,section==='other'?undefined:section);
+  }
+  scene.update(a,message([action(1,'down','actor')],32,0.05),6);
+  assert.equal(scene.update(b,message(),7).peers[0].weapon,undefined);
+});

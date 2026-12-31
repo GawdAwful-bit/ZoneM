@@ -30,6 +30,7 @@ end
 -- Host-only target keys are random per connection. They never enter the NPC list.
 local targets, target_seq, target_time, target_rows
 local attacks = {}
+local attacked
 local function target_step(now)
     local raw=read_file('targets.txt',4096)
     local seq=raw and raw:match('^(%d+)\n')
@@ -57,12 +58,38 @@ local function target_step(now)
     end
     if #batch==0 then return end
     for _,a in ipairs(batch) do
+        attacked(worker_records[a.source],now)
         local d=a.direction
         attacks[#attacks+1]=string.format('%d %s %d %.7f %d %.7f %.7f %.7f',a.seq,a.target,a.source,a.power,a.hitType,d[1],d[2],d[3])
         if #attacks>64 then table.remove(attacks,1) end
     end
     local f=io.open(path('attacks.txt'),'wb')
     if f then f:write(table.concat(attacks,'\n'),'\nEND\n'); f:close() end
+end
+
+-- Distant stalkers can acquire enemies without ever firing. Keep the
+-- private worker camera near an active encounter, off the player's path.
+-- A single engine camera cannot follow multiple distant fights at once.
+local focus_until
+local function focus_combat(npc,now)
+    if not targets or not npc or not targets.owns(npc:id()) or (focus_until and now<focus_until) then return end
+    local p=npc:position()
+    if db.actor:position():distance_to(p)<45 then return end
+    for n=0,11 do
+        local theta=n*math.pi/6
+        local candidate=vector():set(p.x+16*math.cos(theta),p.y,p.z+16*math.sin(theta))
+        local id=level.vertex_id(candidate)
+        if id and id>=0 and id<4294967295 then
+            local v=level.vertex_position(id)
+            if v and math.abs(v.y-p.y)<3 and v:distance_to(candidate)<3 then
+                db.actor:set_actor_position(v,false,false)
+                db.actor:set_actor_direction(-vector():set(p.x-v.x,p.y-v.y,p.z-v.z):getH(),0.1)
+                focus_until=now+12000
+                return
+            end
+        end
+    end
+    focus_until=now+1000
 end
 
 local function worker_number(value, bound)
@@ -194,6 +221,29 @@ end
 
 -- A native damage event is distinct from a sampled health change. Bleeding
 -- must not replay a flinch, and a new viewer starts at the current serial.
+attacked=function(record,now)
+    if record and (not record.attack_at or now-record.attack_at>120 or now<record.attack_at) then
+        record.attack_at,record.attack=now,(record.attack or 0)+1
+    end
+end
+
+local function shot_fired(bullet)
+    if not worker_in_zone() or type(bullet)~='table' then return end
+    local id=bullet.parent_id
+    local record=worker_records[id]
+    if not record or record.kind~='s' or not worker_engine_id(bullet.weapon_id) then return end
+    local weapon=level.object_by_id(bullet.weapon_id)
+    local owner=weapon and IsWeapon(weapon) and weapon:parent()
+    if owner and owner:id()==id and worker_id(owner)==record.key then attacked(record,time_global()) end
+end
+
+local function melee_state(npc)
+    if not monster_state or not npc.get_monster_state then return false end
+    local s=npc:get_monster_state()
+    return s and (s==monster_state.eStateAttack_Melee or s==monster_state.eStateAttack_RunAttack or
+        s==monster_state.eStateAttack_Attack_On_Run or s==monster_state.eStateBurerAttack_Melee)
+end
+
 local function worker_wounded(npc,amount)
     if not worker_in_zone() or not npc or not worker_number(amount,10000) or amount<=0 then return end
     if worker_id(npc) then
@@ -229,11 +279,19 @@ local function worker_sample(engine_id)
     if alive then
         local ok, value = pcall(worker_target, npc, record.kind)
         if ok then target = value end
+        if target and targets and targets.owns(target) then
+            pcall(focus_combat,level.object_by_id(target),time_global())
+        end
+        if record.kind=='m' then
+            local valid,active=pcall(melee_state,npc)
+            if valid and active and not record.melee then attacked(record,time_global()) end
+            record.melee=valid and active
+        end
     end
     return {
         key = key, x = p.x, y = p.y, z = p.z, yaw = record.yaw or 0,
         hp = math.max(0, math.min(1, hp)), kind = record.kind, section = record.section,
-        model = record.model, target = target, impact = record.impact,
+        model = record.model, target = target, impact = record.impact, attack = record.attack,
     }
 end
 
@@ -262,6 +320,14 @@ local function worker_step(now)
         -- This affects only stock script enemy evaluations targeting the
         -- private actor. All other targets and native ALife scheduling remain.
         RegisterScriptCallback('on_enemy_eval', worker_ignore_actor)
+        pcall(RegisterScriptCallback,'npc_on_weapon_shot_start',function(npc,weapon)
+            local record=npc and worker_records[npc:id()]
+            local owner=weapon and weapon:parent()
+            if record and record.kind=='s' and owner and owner:id()==npc:id() and worker_id(npc)==record.key then
+                attacked(record,time_global())
+            end
+        end)
+        pcall(RegisterScriptCallback,'bullet_on_init', function(bullet) pcall(shot_fired,bullet) end)
         RegisterScriptCallback('npc_on_hit_callback', worker_wounded)
         RegisterScriptCallback('monster_on_hit_callback', worker_wounded)
         worker_callbacks = true
@@ -287,7 +353,7 @@ local function worker_step(now)
     for _, row in ipairs(rows) do
         local target = row.target == actor_id and 'actor' or identities[row.target] or '-'
         lines[#lines + 1] = string.format('n %s %.4f %.4f %.4f %.8f %.5f %s %s %s %s',
-            row.key, row.x, row.y, row.z, row.yaw, row.hp, row.kind, row.section, row.model, target) .. (row.impact and (' '..row.impact) or '')
+            row.key, row.x, row.y, row.z, row.yaw, row.hp, row.kind, row.section, row.model, target) .. (row.attack and (' '..(row.impact or 0)..':'..row.attack) or row.impact and (' '..row.impact) or '')
     end
     if not worker_publish(lines) then return false end
     worker_seq = next_seq
@@ -580,6 +646,7 @@ local function apply_hit(npc, amount, ray)
         if key and #key==32 then
             actor=targets and targets.object(key)
             if not actor then return false end
+            pcall(focus_combat,actor,time_global())
             ray=path
         end
         local dx,dy,dz=ray:match('^ ([%d%.%-]+) ([%d%.%-]+) ([%d%.%-]+)$')

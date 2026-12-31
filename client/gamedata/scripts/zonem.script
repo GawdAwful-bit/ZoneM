@@ -977,7 +977,7 @@ local function native_step(lvl,now)
         local t={}
         for v in line:gmatch('%S+') do t[#t+1]=v end
         if t[1]=='n' then
-            rows[#rows+1]={id=t[2],x=number(t[3]),y=number(t[4]),z=number(t[5]),yaw=number(t[6]),hp=number(t[7]),kind=t[8],section=t[9],model=t[10],target=t[11],impact=number(t[12]) or 0}
+            rows[#rows+1]={id=t[2],x=number(t[3]),y=number(t[4]),z=number(t[5]),yaw=number(t[6]),hp=number(t[7]),kind=t[8],section=t[9],model=t[10],target=t[11],impact=number(t[12]) or 0,attack=number(t[13]) or 0}
         elseif t[1]=='h' then hostile_hit(t)
         elseif t[1]=='r' then receive_loot(t,receipts)
         elseif t[1]=='d' then
@@ -987,6 +987,9 @@ local function native_step(lvl,now)
             drops_won(t[2],number(t[3]))
         elseif t[1]=='p' then
             ally_hp[t[2]]=number(t[3])
+            if zonem_render and zonem_render.equip then
+                zonem_render.equip(t[2],t[5]~='-' and t[5] or nil)
+            end
             local value=number(t[4])
             if value and sound_seen[t[2]] and value>sound_seen[t[2]] then
                 for _,p in ipairs(peers) do
@@ -1155,6 +1158,15 @@ local function update()
         if read_file('test.flag', 1024) ~= nil then
             local ok, rows = pcall(zonem_render.inspect)
             if not ok then render_error = tostring(rows) end
+            if zonem_render.inspect_held then
+                local mounted,items=pcall(zonem_render.inspect_held)
+                local out=io.open(path('held.txt'),'wb')
+                if out then
+                    if mounted then out:write('ZM2 '..(sequence+1)..'\n'..table.concat(items,'\n')..'\nEND\n')
+                    else out:write('ERR '..tostring(items)..'\n') end
+                    out:close()
+                end
+            end
             local f = io.open(path('rendered.txt'), 'wb')
             if f then
                 if render_error then f:write('ERR ' .. render_error .. '\n')

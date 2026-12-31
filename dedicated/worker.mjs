@@ -19,6 +19,7 @@ const executable = join('bin', 'AnomalyDX11.exe');
 const startLocations = new Map([['l01_escape', 'rookie_village'], ['l02_garbage', 'train_hangar']]);
 const maxSaveBytes = 512 * 1024 * 1024;
 const saveStem = /^zonem_(l01_escape|l02_garbage)_[0-9a-f]{32}$/;
+const saveExtensions = ['.scop', '.scoc', '.dds'];
 
 const entry = (path) => lstatSync(path, { throwIfNoEntry: false });
 
@@ -144,15 +145,60 @@ function fingerprint(save, flush = false) {
   return { size, sha256: hash.digest('hex') };
 }
 
-function resumeSave(saves, manifest, level) {
-  const info = entry(manifest);
+function readSaveJson(path) {
+  const info = entry(path);
   if (!info) return;
+  if (!info.isFile() || info.size > 2048) throw Error(`Invalid save metadata file: ${path}`);
   try {
-    if (!info.isFile() || info.size > 1024) throw Error('Invalid manifest file.');
-    const saved = JSON.parse(readFileSync(manifest, 'utf8'));
-    const match = typeof saved?.stem === 'string' && saveStem.exec(saved.stem);
-    if (saved?.version !== 1 || saved.level !== level || match?.[0] !== saved.stem || match?.[1] !== level)
-      throw Error('Invalid save name, version or level.');
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch (error) {
+    throw Error(`Could not read save metadata: ${path}`, { cause: error });
+  }
+}
+
+function writeSaveJson(path, value) {
+  const temporary = path + '.tmp';
+  if (entry(temporary)) {
+    requireFile(temporary);
+    unlinkSync(temporary);
+  }
+  writeFileSync(temporary, JSON.stringify(value) + '\n', { flag: 'wx', flush: true });
+  renameSync(temporary, path);
+}
+
+function belongsToLevel(stem, level) {
+  const match = typeof stem === 'string' && saveStem.exec(stem);
+  return match?.[0] === stem && match?.[1] === level;
+}
+
+function validSaveDigest(file) {
+  return Number.isSafeInteger(file?.size) && file.size > 0 && file.size <= maxSaveBytes &&
+    typeof file.sha256 === 'string' && file.sha256.length === 64 && /^[0-9a-f]+$/.test(file.sha256);
+}
+
+function saveRecord(record, level) {
+  if (record?.version !== 1 || record.level !== level || !belongsToLevel(record.stem, level) ||
+    !validSaveDigest(record) || (record.companion !== null && !validSaveDigest(record.companion)))
+    throw Error('Invalid save name, version, level or fingerprint.');
+  const { version, stem, size, sha256, companion } = record;
+  return { version, level, stem, size, sha256, companion };
+}
+
+function readSaveManifest(manifest, level) {
+  const raw = readSaveJson(manifest);
+  if (raw === undefined) return;
+  const saved = saveRecord(raw, level);
+  if (raw.previous !== undefined) {
+    saved.previous = saveRecord(raw.previous, level);
+    if (saved.stem === saved.previous.stem) throw Error('Current and previous saves share the same generation.');
+  }
+  return saved;
+}
+
+function resumeSave(saves, manifest, level) {
+  try {
+    const saved = readSaveManifest(manifest, level);
+    if (!saved) return;
     const actual = fingerprint(join(saves, saved.stem + '.scop'));
     if (actual.size !== saved.size || actual.sha256 !== saved.sha256) throw Error('Native save checksum mismatch.');
     const companion = join(saves, saved.stem + '.scoc');
@@ -163,13 +209,46 @@ function resumeSave(saves, manifest, level) {
     } else if (entry(companion)) {
       throw Error('Unexpected script save beside the verified native save.');
     }
-    return saved.stem;
+    return saved;
   } catch (error) {
     throw Error(`Cannot resume worker from ${manifest}: ${error.message}`, { cause: error });
   }
 }
 
-function commitSave(saves, manifest, level, stem, dir) {
+function finishSaveCleanup(saves, journal, level, current) {
+  const recorded = readSaveJson(journal);
+  if (recorded === undefined) return;
+  if (recorded?.version !== 1 || recorded.level !== level ||
+    !belongsToLevel(recorded.pending, level) ||
+    (recorded.base !== null && !belongsToLevel(recorded.base, level)) ||
+    (recorded.retired !== null && !belongsToLevel(recorded.retired, level)) ||
+    (recorded.pending === recorded.base || recorded.pending === recorded.retired) ||
+    (recorded.retired !== null && (recorded.base === null || recorded.retired === recorded.base)))
+    throw Error(`Invalid worker save cleanup journal: ${journal}`);
+
+  // The manifest rename is the commit point. A crash can leave the same
+  // cleanup intent beside either the old manifest or the newly committed one.
+  const baseIsCurrent = (current?.stem ?? null) === recorded.base &&
+    (current?.previous?.stem ?? null) === recorded.retired;
+  const pendingIsCurrent = current?.stem === recorded.pending &&
+    (current.previous?.stem ?? null) === recorded.base;
+  if (!baseIsCurrent && !pendingIsCurrent)
+    throw Error(`Worker cleanup journal does not match the committed save: ${journal}`);
+
+  const obsolete = pendingIsCurrent ? recorded.retired : recorded.pending;
+  if (obsolete) {
+    for (const ext of saveExtensions) {
+      const path = join(saves, obsolete + ext);
+      const info = entry(path);
+      if (!info) continue;
+      if (!info.isFile()) throw Error(`Cannot clean up a non-regular worker save file: ${path}`);
+      unlinkSync(path);
+    }
+  }
+  unlinkSync(journal);
+}
+
+function commitSave(saves, manifest, level, stem, dir, current) {
   const receipt = join(dir, savedFile);
   const info = entry(receipt);
   const acknowledged = info?.isFile() && info.size <= 96 && readFileSync(receipt, 'utf8');
@@ -180,14 +259,10 @@ function commitSave(saves, manifest, level, stem, dir) {
   const companion = acknowledged === `${stem} marshal\n` || entry(companionPath)
     ? fingerprint(companionPath, true)
     : null;
-  const staging = mkdtempSync(join(saves, '.zonem-save-'));
-  try {
-    const next = join(staging, 'manifest.json');
-    writeFileSync(next, JSON.stringify({ version: 1, level, stem, ...data, companion }) + '\n', { flag: 'wx', flush: true });
-    renameSync(next, manifest);
-  } finally {
-    rmSync(staging, { recursive: true, force: true });
-  }
+  const next = { version: 1, level, stem, ...data, companion };
+  if (current) next.previous = saveRecord(current, level);
+  writeSaveJson(manifest, next);
+  return next;
 }
 
 export async function startWorker(root, { level = 'l01_escape', persist = false } = {}) {
@@ -200,7 +275,7 @@ export async function startWorker(root, { level = 'l01_escape', persist = false 
   if (!entry(join(game, 'bin'))?.isDirectory()) throw Error('Expected a real worker bin directory.');
   const lock = join(game, lockName);
   closeSync(openSync(lock, 'wx', 0o600));
-  let boot, child, dir, saves, manifest;
+  let boot, child, dir, saves, manifest, journal, current;
   const cleanup = () => {
     try {
       boot?.restore();
@@ -213,7 +288,12 @@ export async function startWorker(root, { level = 'l01_escape', persist = false 
     dir = directory(join(app, 'zonem'));
     saves = directory(join(app, 'zonem_saves'));
     manifest = join(saves, `zonem-${level}.json`);
-    const resume = persist && resumeSave(saves, manifest, level);
+    journal = join(saves, `.zonem-${level}-cleanup.json`);
+    if (persist) {
+      current = resumeSave(saves, manifest, level);
+      finishSaveCleanup(saves, journal, level, current);
+    }
+    const resume = current?.stem;
     directory(join(app, 'screenshots'));
     const gamedata = directory(join(game, 'gamedata'));
     const configs = directory(join(gamedata, 'configs'));
@@ -251,10 +331,16 @@ export async function startWorker(root, { level = 'l01_escape', persist = false 
         if (requestedSave) {
           if (forced || code !== 0 || signal)
             throw Error(`The ${level} worker did not exit cleanly. The previous save was preserved.`);
-          commitSave(saves, manifest, level, requestedSave, dir);
+          current = commitSave(saves, manifest, level, requestedSave, dir, current);
         }
       } catch (error) {
         saveError ??= error;
+      }
+      // Reclaim failed attempts too, but only after the process has stopped.
+      try {
+        if (requestedSave) finishSaveCleanup(saves, journal, level, current);
+      } catch (error) {
+        saveError = saveError ? new AggregateError([saveError, error], saveError.message) : error;
       }
       try {
         cleanup();
@@ -281,7 +367,15 @@ export async function startWorker(root, { level = 'l01_escape', persist = false 
     return (stopping ??= (async () => {
       if (child.exitCode === null && child.signalCode === null) {
         try {
-          if (persist) requestedSave = `zonem_${level}_${randomUUID().replaceAll('-', '')}`;
+          if (persist) {
+            const stem = `zonem_${level}_${randomUUID().replaceAll('-', '')}`;
+            if (saveExtensions.some((extension) => entry(join(saves, stem + extension))))
+              throw Error(`The new worker save name is already in use: ${stem}`);
+            writeSaveJson(journal, {
+              version: 1, level, pending: stem, base: current?.stem ?? null, retired: current?.previous?.stem ?? null,
+            });
+            requestedSave = stem;
+          }
           writeFileSync(join(dir, 'quit.txt'), requestedSave ? `save ${requestedSave}\n` : 'quit\n', { flag: 'wx' });
         } catch (error) {
           if (persist || error.code !== 'EEXIST') {
@@ -299,6 +393,7 @@ export async function startWorker(root, { level = 'l01_escape', persist = false 
         }
       } else {
         await exited;
+        if (persist) throw Error(`The ${level} worker exited before a save could be requested. The previous save was preserved.`);
       }
       if (saveError || cleanupError) throw saveError ?? cleanupError;
     })());

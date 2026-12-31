@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { adminCommand, startAdmin } from '../dedicated/admin.mjs';
@@ -224,4 +225,102 @@ test('a player authenticated on the game listener cannot submit an admin command
     client.destroy();
     await server.close();
   }
+});
+
+function makeRole(root, role) {
+  const path = join(root, '.admin-roles', role);
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  if (role === 'moderator') mkdirSync(join(path, 'inbox'), { mode: 0o700 });
+  return path;
+}
+
+test('delegated observers and moderators get only their own local actions and receipts', { timeout: 7000 }, async (t) => {
+  const f = fixture(t);
+  const observer = makeRole(f.root, 'observer');
+  const moderator = makeRole(f.root, 'moderator');
+  const inbox = join(moderator, 'inbox', 'request.json');
+  const audit = join(f.control, 'moderation.ndjson');
+  const lifecycle = [];
+  f.start({ async onLifecycle(action) { lifecycle.push(action); } });
+  const status = await execute(process.execPath, [cli, '--role', 'observer', '--directory', f.root, 'status']);
+  assert.equal(JSON.parse(status.stdout).state, 'ready');
+  const moderatorStatus = await adminCommand(f.root, 'status', undefined, { role: 'moderator' });
+  assert.equal(moderatorStatus.state, 'ready');
+  await assert.rejects(adminCommand(f.root, 'ban', 'guest', { role: 'observer' }), /cannot run/);
+  await assert.rejects(adminCommand(f.root, 'restart', undefined, { role: 'moderator' }), /cannot run/);
+  await assert.rejects(adminCommand(f.root, 'status', undefined, { role: '../owner' }), /Unknown admin role/);
+  assert.deepEqual(lifecycle, []);
+  assert.equal(existsSync(join(observer, 'receipts.json')), false);
+
+  // Bypass CLI argument validation and forge a lifecycle request in the
+  // moderator inbox. The actual channel, not a claimed role, governs authority.
+  writeFileSync(inbox, JSON.stringify(f.request({ action: 'restart', id: undefined, role: 'owner' })), { flag: 'wx' });
+  for (let attempt = 0; existsSync(inbox) && attempt < 50; attempt++) {
+    await delay(25, undefined, { signal: t.signal });
+  }
+  assert.equal(existsSync(inbox), false);
+  assert.deepEqual(lifecycle, []);
+
+  const result = await execute(process.execPath, [cli, '--directory', f.root, '--role', 'moderator', 'ban', 'guest']);
+  const banned = JSON.parse(result.stdout);
+  assert.equal(banned.code, 'changed');
+  assert.equal(readFileSync(f.bans, 'utf8'), 'guest\n');
+  assert.equal(existsSync(join(f.control, 'receipts.json')), false);
+  assert.equal(existsSync(join(f.control, 'audit.ndjson')), false);
+  assert.equal(JSON.parse(readFileSync(join(moderator, 'receipts.json'), 'utf8'))[0].requestId, banned.requestId);
+  assert.equal((await adminCommand(f.root, 'unban', 'guest', { role: 'moderator' })).code, 'changed');
+  assert.equal(readFileSync(f.bans, 'utf8'), '');
+
+  // Even a syntactically valid lifecycle request with no fake role is denied
+  // when it came through moderation. A valid owner lifecycle remains available.
+  writeFileSync(inbox, JSON.stringify(f.request({ action: 'stop', id: undefined })), { flag: 'wx' });
+  for (let attempt = 0; existsSync(inbox) && attempt < 50; attempt++) {
+    await delay(25, undefined, { signal: t.signal });
+  }
+  assert.equal(existsSync(inbox), false);
+  assert.deepEqual(lifecycle, []);
+  const events = readFileSync(audit, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.ok(events.every(({ role }) => role === 'moderator'));
+  assert.deepEqual(events.filter(({ outcome }) => outcome === 'completed').map(({ action }) => action), ['ban', 'unban']);
+  assert.equal(events.some(({ action }) => action === 'invalid'), true);
+  assert.equal((await adminCommand(f.root, 'restart')).outcome, 'accepted');
+  assert.deepEqual(lifecycle, ['restart']);
+  assert.equal((await adminCommand(f.root, 'status', undefined, { role: 'observer' })).state, 'stopped');
+});
+
+test('delegated roles require provisioned channels and cannot disable the owner CLI', async (t) => {
+  const f = fixture(t);
+  const controller = f.start();
+  assert.equal(existsSync(join(f.root, '.admin-roles')), false);
+  await assert.rejects(adminCommand(f.root, 'status', undefined, { role: 'observer' }), /has not been configured/);
+  await assert.rejects(adminCommand(f.root, 'ban', 'guest', { role: 'moderator' }), /has not been configured/);
+  assert.equal((await adminCommand(f.root, 'status')).state, 'ready');
+  controller.close();
+});
+
+test('a full moderation audit fails closed without blocking the owner audit or lifecycle', { timeout: 5000 }, async (t) => {
+  const f = fixture(t);
+  makeRole(f.root, 'moderator');
+  const lifecycle = [];
+  f.start({ async onLifecycle(action) { lifecycle.push(action); } });
+  const audit = join(f.control, 'moderation.ndjson');
+  writeFileSync(audit, '');
+  truncateSync(audit, 16 * 1024 * 1024);
+  const ban = await adminCommand(f.root, 'ban', 'guest', { role: 'moderator' });
+  assert.equal(ban.code, 'audit-unavailable');
+  assert.equal(existsSync(f.bans), false);
+  assert.equal((await adminCommand(f.root, 'stop')).outcome, 'accepted');
+  assert.deepEqual(lifecycle, ['stop']);
+  assert.deepEqual(f.audit().map(({ action, outcome }) => [action, outcome]), [['stop', 'accepted'], ['stop', 'completed']]);
+});
+
+test('POSIX rejects a writable delegated response directory', { skip: process.platform === 'win32' }, async (t) => {
+  const f = fixture(t);
+  const moderator = makeRole(f.root, 'moderator');
+  chmodSync(moderator, 0o770);
+  const diagnostics = [];
+  f.start({ onError(code) { diagnostics.push(code); } });
+  assert.deepEqual(diagnostics, ['roles-unavailable']);
+  assert.equal(existsSync(join(moderator, 'endpoint.json')), false);
+  assert.equal((await adminCommand(f.root, 'status')).state, 'ready');
 });

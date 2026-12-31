@@ -11,7 +11,132 @@ local motions = {crouch="cr_idle_0_1",lowwalk="cr_walk_fwd_0",idle="idle_0_idle_
 local interpolation_ms = 100
 local stop_ms = 260
 local snap_distance_squared = 25
-local tracks = {}
+local tracks, scene_equipment = {}, {}
+local gun_child = "zonem_held_gun"
+-- Stock world models and offsets. All three weapon sections use the right
+-- finger pair (hand_dependence=1 in their stock INIs).
+local held_models = {
+    wpn_pm = {model=[[dynamics\weapons\wpn_pm\wpn_pm]], offset={-0.021, -0.085, 0}, pitch=0, slot=1},
+    wpn_ak74 = {model=[[dynamics\weapons\wpn_ak74\wpn_ak74]], offset={-0.026, -0.175, 0}, pitch=0, slot=2},
+    wpn_bm16 = {model=[[dynamics\weapons\wpn_bm16\wpn_bm16]], offset={-0.026, -0.096, 0.045}, pitch=30, slot=3},
+}
+local aim_variant = {idle=0, crouch=0, walk=2, lowwalk=2, run=3}
+
+local function held_section(section)
+    if type(section) == "string" and held_models[section] then return section end
+end
+
+local function valid_grip_bone(id)
+    return type(id) == "number" and id >= 0 and id < 65535 and id % 1 == 0
+end
+
+local function remove_held(body)
+    if body:get_attachment(gun_child) then body:remove_attachment(gun_child) end
+end
+
+local function sync_held(track, body, section)
+    local state = track.held
+    if state and state.section == section and (state.disabled or body:get_attachment(gun_child)) then return end
+    if state then remove_held(body) end
+    track.held = nil
+    local spec = held_models[section]
+    if not spec then return end
+
+    state = {section=section, slot=spec.slot}
+    track.held = state
+    local ok, mounted = pcall(function()
+        if not getFS():exist("$game_meshes$", spec.model .. ".ogf") then return end
+        local anchor = body:bone_id("bip01_r_finger1")
+        local tip = body:bone_id("bip01_r_finger11")
+        if not valid_grip_bone(anchor) or not valid_grip_bone(tip) then return end
+        local gun = body:add_attachment(gun_child, spec.model)
+        if not gun then return end
+        gun:set_visible(false)
+        gun:set_collidable(false)
+        gun:set_obstacle(false)
+        gun:set_cam_collide(false)
+        gun:set_parent_bone(anchor)
+        state.anchor, state.tip = anchor, tip
+        state.visible = false
+        state.offset, state.grip, state.local_xform = matrix(), matrix(), matrix()
+        state.offset:setHPB(0, math.rad(spec.pitch), 0)
+        state.offset:translate_over(vector():set(unpack(spec.offset)))
+        return true
+    end)
+    if not ok or not mounted then
+        remove_held(body)
+        state.disabled = true
+    end
+end
+
+local function grip_dot(a, b)
+    return a.x*b.x + a.y*b.y + a.z*b.z
+end
+
+local function grip_unit(v)
+    local length_squared = grip_dot(v, v)
+    if length_squared ~= length_squared or length_squared < 1e-10 or length_squared > 1e8 then return end
+    local length = math.sqrt(length_squared)
+    return vector():set(v.x/length, v.y/length, v.z/length)
+end
+
+local function grip_cross(a, b)
+    return vector():set(a.y*b.z-a.z*b.y, a.z*b.x-a.x*b.z, a.x*b.y-a.y*b.x)
+end
+
+local function grip_local(v, bone)
+    return vector():set(grip_dot(v,bone.i), grip_dot(v,bone.j), grip_dot(v,bone.k))
+end
+
+local function update_grip(body, gun, state)
+    body:force_update_xform(false)
+    if not body:bone_visible(state.anchor) or not body:bone_visible(state.tip) then return false end
+    local bone = body:bone_transform(state.anchor)
+    local tip = body:bone_position(state.tip)
+    local forward = grip_unit(vector():set(tip.x-bone.c.x, tip.y-bone.c.y, tip.z-bone.c.z))
+    if not forward then return false end
+    local right = grip_unit(grip_cross(bone.j, forward))
+    if not right then return false end
+    local up = grip_cross(forward, right)
+    -- Express the native weapon basis relative to the attachment's anchor.
+    -- The stock body is unscaled, so its inverse rotation is the transpose.
+    state.grip:set(grip_local(right,bone), grip_local(up,bone), grip_local(forward,bone), vector():set(0,0,0))
+    state.local_xform:mul_43(state.grip, state.offset)
+    local angles, pos = state.local_xform:getHPB(), state.local_xform.c
+    local h, p, b = math.deg(angles.x), math.deg(angles.y), math.deg(angles.z)
+    local rotation, position = state.rotation, state.position
+    if not rotation or math.abs(h-rotation.h) > 0.05 or math.abs(p-rotation.p) > 0.05
+        or math.abs(b-rotation.b) > 0.05 then
+        gun:set_rotation(h,p,b)
+        state.rotation = {h=h,p=p,b=b}
+    end
+    if not position or math.abs(pos.x-position.x) > 0.0005 or math.abs(pos.y-position.y) > 0.0005
+        or math.abs(pos.z-position.z) > 0.0005 then
+        gun:set_position(pos.x,pos.y,pos.z)
+        state.position = {x=pos.x,y=pos.y,z=pos.z}
+    end
+    gun:force_update_xform(false)
+    return true
+end
+
+local function frame_held(track, body)
+    local state = track.held
+    if not body or not state or state.disabled then return end
+    local gun = body:get_attachment(gun_child)
+    if not gun then return end
+    local ok = pcall(function()
+        local visible = update_grip(body, gun, state)
+        if state.visible ~= visible then
+            gun:set_visible(visible)
+            state.visible = visible
+        end
+    end)
+    if not ok then
+        remove_held(body)
+        state.disabled = true
+    end
+end
+
 local function key(id) return "zonem_player_" .. id end
 local function no_contact() return false end
 local function drop(id)
@@ -32,20 +157,57 @@ local function create(p)
     object:set_rotation(math.deg(p.yaw), 0, 0)
     local body = object:add_attachment("body", model_for(p))
     body:play_motion(motions.idle, false, 1)
+    return object, body
 end
 
 local function set_gait(object, t, gait)
-    if (t.target.flags or 0)%2==1 then gait=gait=="idle" and "crouch" or "lowwalk" end
-    if gait == t.gait or t.idle_only then return end
+    if t.idle_only then return end
+    local stationary = gait == "idle" or gait == "crouch"
+    local crouched = (t.target.flags or 0)%2==1
+    if crouched then gait = stationary and "crouch" or "lowwalk"
+    elseif stationary then gait = "idle"
+    elseif gait == "lowwalk" then gait = "walk" end
     local body = object:get_attachment("body")
     if not body then return end
+    local held = t.held
+    if held and not held.disabled and not held.aim_failed then
+        -- These stock aim cycles contain leg keys for their respective gaits.
+        local clip = (crouched and "cr_torso_" or "norm_torso_") .. held.slot .. "_aim_" .. aim_variant[gait]
+        if clip == t.clip or pcall(body.play_motion, body, clip, true, 1) then
+            t.gait, t.clip = gait, clip
+            return
+        end
+        held.aim_failed = true
+    end
+    local clip = motions[gait]
     -- Successful looping cycles can return zero. Only a Lua error triggers fallback.
-    if pcall(function() body:play_motion(motions[gait], true, 1) end) then
-        t.gait = gait
+    if clip == t.clip or pcall(body.play_motion, body, clip, true, 1) then
+        t.gait, t.clip = gait, clip
     else
-        t.idle_only, t.gait = true, "idle"
+        t.idle_only, t.gait, t.clip = true, "idle", motions.idle
         pcall(function() body:play_motion(motions.idle, false, 1) end)
     end
+end
+
+-- The scene arrives before its pose frame on the client update path.
+function equip(id, section)
+    if type(id) ~= "string" or #id == 0 or #id > 64 or not id:match("^[%w_%.%-]+$") then return end
+    section = held_section(section)
+    scene_equipment[id] = section
+    local track = tracks[id]
+    if not track then return end
+    track.weapon = section
+    local object = level.get_attachment(key(id))
+    local body = object and object:get_attachment("body")
+    if body then
+        sync_held(track, body, section)
+        set_gait(object, track, track.gait)
+    end
+end
+
+local function pose_weapon(p)
+    if p.weapon ~= nil then return held_section(p.weapon) end
+    return scene_equipment[p.id]
 end
 
 local function stop(object, t)
@@ -96,18 +258,30 @@ function accept(peers, now)
         keep[p.id] = true
         local t = tracks[p.id]
         local object = level.get_attachment(key(p.id))
-        if not t or not object or not object:get_attachment("body") or model_for(t.target)~=model_for(p) then
+        local body = object and object:get_attachment("body")
+        if not t or not body or model_for(t.target)~=model_for(p) then
             drop(p.id)
-            create(p)
-            tracks[p.id] = {current=p, target=p, sample_at=now, gait="idle"}
-            set_gait(level.get_attachment(key(p.id)),tracks[p.id],"idle")
+            object, body = create(p)
+            t = {current=p, target=p, sample_at=now, gait="idle", clip=motions.idle, weapon=pose_weapon(p)}
+            tracks[p.id] = t
+            sync_held(t, body, t.weapon)
+            set_gait(object, t, "idle")
         -- The caller reuses peer rows until it accepts a fresh snapshot.
         elseif t.target ~= p or now < t.sample_at then
+            t.weapon = pose_weapon(p)
+            sync_held(t, body, t.weapon)
             update_target(object, t, p, now)
+            set_gait(object, t, t.gait)
+        elseif t.weapon and (not t.held or not t.held.disabled and not body:get_attachment(gun_child)) then
+            sync_held(t, body, t.weapon)
+            set_gait(object, t, t.gait)
         end
     end
     for id in pairs(tracks) do
         if not keep[id] then drop(id) end
+    end
+    for id in pairs(scene_equipment) do
+        if not keep[id] then scene_equipment[id] = nil end
     end
 end
 
@@ -134,6 +308,7 @@ end
 function clear()
     for id in pairs(tracks) do drop(id) end
     for id in pairs(population) do drop_population(id) end
+    scene_equipment = {}
     validated_models = {}
 end
 
@@ -241,16 +416,19 @@ local function head_height(body)
     return body:bone_position(id).y-body:get_transform().c.y
 end
 
-local function flinch(object,t,p,now)
+local function flinch(object,t,p,now,attack)
     local clip=t.kind=='s' and 'norm_critical_hit_torso_0' or
         (t.path:find('mutant_boar',1,true) and 'critical_hit_head_0' or 'critical_hit_torso_0')
+    if attack then
+        clip=t.path:find('chimera',1,true) and 'jump_attack_0' or 'stand_attack_0'
+    end
     local body=object:get_attachment('body')
     local y=head_height(body)
     local ok,duration=pcall(function() return body:play_motion(clip,false,1) end)
     if not ok then return end
-    t.reaction={serial=p.impact,clip=clip,length=duration or 0,start=now,base=y,peak=0,samples=0}
+    t.reaction={serial=attack and p.attack or p.impact,clip=clip,length=duration or 0,start=now,base=y,peak=0,samples=0}
     t.recover=now+math.min(650, duration and duration>0 and duration or 380)
-    t.resume=t.gait or 'idle'
+    t.resume=t.resume or t.gait or 'idle'
     t.gait,t.motion_end=nil,nil
 end
 
@@ -271,9 +449,10 @@ end
 
 local function place_population(object, t, p)
     local human = t.kind == "s"
-    local lift = t.dead and (human and t.asset.lift_human or t.asset.lift_mutant) or 0
+    local prone = t.dead and not t.dying
+    local lift = prone and (human and t.asset.lift_human or t.asset.lift_mutant) or 0
     object:set_position(p.x, p.y+lift, p.z)
-    object:set_rotation(math.deg(p.yaw), t.dead and human and 90 or 0, t.dead and not human and 90 or 0)
+    object:set_rotation(math.deg(p.yaw), prone and human and 90 or 0, prone and not human and 90 or 0)
     t.current = p
 end
 
@@ -301,12 +480,23 @@ local function update_population(object, t, p, now)
     t.target, t.at, t.dead = p, now, dead
     if not transition and not dead and dt>=0 and (p.impact or 0)>(previous.impact or 0) then
         flinch(object,t,p,now)
+    elseif not transition and not dead and dt>=0 and t.kind=='m' and not t.recover and
+        (p.attack or 0)>(previous.attack or 0) then
+        flinch(object,t,p,now,true)
     end
     if transition or dt < 0 or horizontal + dy*dy > snap_distance_squared then
-        t.recover,t.resume=nil,nil
+        t.recover,t.resume,t.dying=nil,nil,nil
         t.start, t.moved_at, t.gait = nil, nil, nil
+        if transition and dead and dt>=0 and horizontal+dy*dy<=snap_distance_squared then
+            local body=object:get_attachment('body')
+            local clip=t.kind=='s' and 'norm_death_0' or 'death_init'
+            local ok,duration=pcall(function() return body:play_motion(clip,false,1) end)
+            if ok and type(duration)=='number' and duration>0 then
+                t.dying=now+math.min(duration,1500)
+            end
+        end
         place_population(object, t, p)
-        population_motion(object, t, "idle", now)
+        if not t.dying then population_motion(object, t, "idle", now) end
     elseif horizontal > 0 or dy ~= 0 or p.yaw ~= previous.yaw then
         if dead then
             place_population(object, t, p)
@@ -352,7 +542,14 @@ end
 
 local function frame_population(now)
     for id, t in pairs(population) do
-        if not t.dead and (t.start or t.moved_at or t.motion_end or t.recover) then
+        if t.dying and (now>=t.dying or now<t.at) then
+            t.dying=nil
+            local object=level.get_attachment(population_key(id))
+            if object then
+                place_population(object,t,t.target)
+                population_motion(object,t,'idle',now)
+            end
+        elseif not t.dead and (t.start or t.moved_at or t.motion_end or t.recover) then
             local object = level.get_attachment(population_key(id))
             if object then
                 if t.recover then
@@ -409,7 +606,7 @@ end
 
 function frame(now)
     for id, t in pairs(tracks) do
-        if t.start or t.moved_at then
+        if t.start or t.moved_at or (t.held and not t.held.disabled) then
             local object = level.get_attachment(key(id))
             if object and t.moved_at and (now < t.moved_at or now - t.moved_at >= stop_ms) then
                 stop(object, t)
@@ -428,9 +625,41 @@ function frame(now)
                 object:set_rotation(math.deg(p.yaw), 0, 0)
                 t.current = p
             end
+            if object and t.held and not t.held.disabled then
+                frame_held(t, object:get_attachment("body"))
+                if t.held.disabled then set_gait(object, t, t.gait) end
+            end
         end
     end
     frame_population(now)
+end
+
+-- Separate diagnostic so the established player render rows keep their format.
+function inspect_held()
+    local rows = {}
+    for id, track in pairs(tracks) do
+        local state = track.held
+        if state and state.visible and not state.disabled then
+            local object = level.get_attachment(key(id))
+            local body = object and object:get_attachment("body")
+            local gun = body and body:get_attachment(gun_child)
+            if gun and object:get_visible() and body:get_visible() and gun:get_visible() then
+                local ok, row = pcall(function()
+                    body:force_update_xform(false)
+                    gun:force_update_xform(false)
+                    local transform = gun:get_transform()
+                    local pos, forward = transform.c, transform.k
+                    local anchor = body:bone_position(state.anchor)
+                    local x,y,z = pos.x-anchor.x, pos.y-anchor.y, pos.z-anchor.z
+                    return string.format("%s %s %.6f %.6f %.6f %.6f %.6f %.6f %.6f %s", id, state.section,
+                        pos.x,pos.y,pos.z, forward.x,forward.y,forward.z, math.sqrt(x*x+y*y+z*z), track.clip)
+                end)
+                if ok then rows[#rows+1] = row end
+            end
+        end
+    end
+    table.sort(rows)
+    return rows
 end
 
 -- Read the engine transform back independently of the network target.

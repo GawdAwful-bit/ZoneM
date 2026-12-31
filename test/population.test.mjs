@@ -140,4 +140,8 @@ test('native hit serials survive repeated frames and malformed event fields neve
     assert.equal(pop.ingest(sample(2,field),10),false);
   assert.ok(pop.ingest(sample(2,7),20));
   assert.equal(pop.get(stalker.id,20).impact,7);
+  assert.ok(pop.ingest(sample(3,'7:9'),30));
+  assert.equal(pop.get(stalker.id,30).impact,7);
+  assert.equal(pop.get(stalker.id,30).attack,9);
+  assert.ok(!pop.ingest(sample(4,'7:0'),40));
 });

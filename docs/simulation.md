@@ -66,3 +66,9 @@ The host increments a per-creature impact counter on native damage callbacks. Ne
 Use the native playtest command with `--bandit --reactions` or `--mutant --reactions`. The mutant check prefers a living dog in the host's native population. The harness measures the head bone relative to the root on both clients. A hit on another bandit in the same group is checked against the actual host target.
 
 In the local DX11 run both bandit skeletons returned to walking after the stock torso hit. Their peak vertical displacements were 6.9 and 14.9 cm across 47 samples each. A blind dog returned to idle with 21.4 cm and 21.4 cm movement. That dog's separate loot check could not obtain a part. The checks establish movement and recovery, not how natural a particular blend looks. See [replica tests](../test/replicas.test.mjs) for duplicate updates and initial state.
+
+## Combat presentation
+
+The host reports separate impact and attack counters. A weapon discharge and a rapid set of projectile callbacks can describe the same shot, so the host coalesces attack observations within 120 ms. Mutant melee-state changes are coarse cues. They cannot describe every swing. Only the separate damage callback can cause a wound. A dying character uses the stock opening motion before the static prone pose. Physics ragdolls remain unsynchronized.
+
+Run the native paired test with `--held --combat` to check actual hand attachment, fire, downing, revival, native loot delivery and ledger ownership. In the local 2026-12-30 run the second game measured a PM origin 8.74 cm from the grip on the first player's skeleton. The measured forward vector was approximately (1.000, 0.010, 0.002) during the pistol aim cycle. Other supported weapon meshes still need real-client checks. All models are loaded from the local verified game.

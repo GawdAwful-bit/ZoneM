@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { drainForReconnect } from '../harness/population-load.mjs';
 import { cordonSpawn } from '../src/world.mjs';
 
 const invoke = promisify(execFile);
@@ -75,11 +79,59 @@ test('a captured host frame drives the distributed workload and reconnect churn'
   assert.equal(summary.server.online, 3);
   assert.ok(summary.server.moves > 0);
   assert.ok(summary.clients.reconnects > 0);
+  assert.equal(summary.clients.gracefulCloses, summary.clients.reconnects);
+  assert.equal(summary.server.rejected, 0);
   assert.equal(summary.clients.clientsWithNpcs, 3);
   assert.equal(summary.clients.sceneFrames, summary.clients.sceneRequests);
   assert.equal(new Set(summary.perClient.map(({ position }) => `${position.x},${position.z}`)).size, 3);
   assert.deepEqual(readdirSync(dir), ['population-out.txt']);
   assert.equal(readFileSync(file, 'utf8'), populate(1));
+});
+
+async function socketPair(t) {
+  const server = net.createServer({ allowHalfOpen: true });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const accept = once(server, 'connection');
+  const client = net.connect(server.address().port, '127.0.0.1');
+  const [peer] = await accept;
+  t.after(() => { client.destroy(); peer.destroy(); server.close(); });
+  client.resume();
+  peer.resume();
+  return { client, peer };
+}
+
+test('churn waits for server session removal even after a clean TCP close', { timeout: 5000 }, async (t) => {
+  const { client, peer } = await socketPair(t);
+  const audit = Promise.withResolvers();
+  const peerEof = once(peer, 'end');
+  const closed = once(client, 'close');
+  let online = true, rejoined = false;
+  const drained = drainForReconnect(client, () => audit.promise, AbortSignal.timeout(3000)).then(() => {
+    assert.equal(online, false, 'a replacement join would receive ALREADY_ONLINE');
+    rejoined = true;
+  });
+  await peerEof;
+  assert.equal(client.writableEnded, true);
+  assert.equal(client.readableEnded, false);
+  peer.end();
+  await closed;
+  await sleep(175);
+  assert.equal(rejoined, false);
+  online = false;
+  audit.resolve();
+  await drained;
+  assert.equal(rejoined, true);
+});
+
+test('a server departure acknowledgement cannot make abrupt socket destruction a graceful close', { timeout: 5000 }, async (t) => {
+  const { client, peer } = await socketPair(t);
+  const peerEof = once(peer, 'end');
+  const rejected = assert.rejects(drainForReconnect(client, () => Promise.resolve(), AbortSignal.timeout(3000)),
+    /without a clean peer EOF/);
+  await peerEof;
+  client.destroy();
+  await rejected;
 });
 
 test('an NPC-free workload fails with a usable summary instead of reporting success', { timeout: 10000 }, async (t) => {

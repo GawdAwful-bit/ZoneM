@@ -30,6 +30,7 @@ export function createScene(cordonGeometry, simulation) {
     player.pose = pose;
     player.at = now;
     player.hp = inventory.hp;
+    player.weapon = ['wpn_pm','wpn_ak74','wpn_bm16'].includes(inventory.weapon) ? inventory.weapon : undefined;
     const grants = [];
     for (const action of actions) {
       if (action.seq <= player.ack) continue;
@@ -73,7 +74,7 @@ export function createScene(cordonGeometry, simulation) {
     const peers = [];
     for (const [peer, remote] of sessions) {
       if (id !== peer && remote.pose?.level === pose.level && now - remote.at <= 3000 && distance(pose, remote.pose) <= 100)
-        peers.push({ id: peer, hp: remote.down ? 0 : remote.hp, shots: remote.shots });
+        peers.push({ id: peer, hp: remote.down ? 0 : remote.hp, shots: remote.shots, weapon: remote.down ? undefined : remote.weapon });
       if (peers.length >= 47) break;
     }
     const nearby = [], own = [];

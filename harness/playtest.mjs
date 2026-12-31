@@ -30,6 +30,8 @@ const { values } = parseArgs({
     internet: { type: 'boolean', default: false },
     mutant: { type: 'boolean', default: false },
     bandit: {type:'boolean',default:false},
+    lag: {type:'boolean',default:false},
+    held: {type:'boolean',default:false},
     ballistic: {type:'boolean',default:false},
     incoming: {type:'boolean',default:false},
     reactions: {type:'boolean',default:false},
@@ -46,6 +48,7 @@ if (!values.alpha || !values.bravo || !values.server)
 if (values.returning && !values.garbage) throw Error('Use --returning with --garbage');
 if (values.garbage && (!values.worker || values.combat || values.mutant || values.internet))
   throw Error('Use --garbage with --worker and private test identities');
+if(values.lag && (values.internet||values.garbage)) throw Error('Use --lag with the private Cordon fixture');
 if(values.ballistic) values.incoming=true;
 if(values.incoming && !values.mutant) values.bandit=true;
 if (values.mutant || values.bandit || values.reactions) values.combat = true;
@@ -164,7 +167,7 @@ async function issue(c, cmd) {
 const [a, b] = clients;
 const both = () => matches(a, b) && matches(b, a);
 const result = { ok: false, checks, stats: [] };
-let host, worker, simulation, motionTimer;
+let host, worker, simulation, motionTimer, relay;
 const initialPositions = new Map();
 const separation = (p, q) => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z);
 
@@ -258,6 +261,11 @@ try {
     );
   }
   host = await run(root, { simulation });
+  if (values.lag) {
+    const {startNetworkProxy}=await import('./network-proxy.mjs');
+    result.relay={latencyMs:60,bytesPerSecond:128*1024};
+    relay=await startNetworkProxy({targetPort:port,...result.relay});
+  }
   if (values.garbage) {
     const { DatabaseSync } = await import('node:sqlite');
     const { openWorld } = await load(join(root, 'src/persistence.mjs'));
@@ -309,9 +317,14 @@ try {
       );
     } else {
       const invite = join(local, 'player-' + c.id + '.json');
+      if (relay) {
+        const profile=JSON.parse(readFileSync(invite,'utf8'));
+        profile.port=relay.port;
+        writeFileSync(invite,JSON.stringify(profile));
+      }
       file =
         createHash('sha256')
-          .update(JSON.stringify(['127.0.0.1', port, c.id]))
+          .update(JSON.stringify(['127.0.0.1', relay?.port??port, c.id]))
           .digest('hex')
           .slice(0, 24) + '.json';
       if (existsSync(join(c.path, 'Servers', file))) throw Error('Unexpected existing test invite');
@@ -551,6 +564,21 @@ try {
       await check('other client receives real shot', () =>
         b.scene.peers.some((p) => p.id === a.id && p.shots === 1),
       );
+      if(values.held) await check('remote PM is mounted on the other player’s skeleton',()=>{
+        const path=join(b.dir,'held.txt');
+        if(!existsSync(path)) return false;
+        const text=readFileSync(path,'utf8');
+        if(text.startsWith('ERR')) throw Error(text);
+        if(!text.endsWith('END\n')) return false;
+        const row=text.split('\n').find(l=>l.startsWith(a.id+' wpn_pm '));
+        if(!row) return false;
+        const [x,y,z,dx,dy,dz,grip]=row.split(' ').slice(2,9).map(Number);
+        if(![x,y,z,dx,dy,dz,grip].every(Number.isFinite)||Math.abs(Math.hypot(dx,dy,dz)-1)>0.05||
+          grip<0.01||grip>0.25||Math.hypot(x-a.actor.x,y-a.actor.y,z-a.actor.z)>2.3) return false;
+        result.held=row;
+        console.log('mounted weapon',row);
+        return true;
+      },4500);
       await issue(b, 'downplayer');
       await check(
         'death callback intercepted and teammate sees zero HP',
@@ -632,7 +660,14 @@ try {
       () => both() && Math.abs(a.actor.x - a.firstWelcome.spawn.x) > 0.22,
     );
     await sleep(350);
+    if(relay){
+      const before=clients.map(c=>c.welcomes);
+      await relay.disconnectFor(450);
+      await check('both TLS clients restore their own identities after an interrupted connection',()=>
+        clients.every((c,i)=>c.welcomes>before[i] && c.welcome.characterId===c.firstWelcome.characterId) && both());
+    }
     const savedX = a.actor.x;
+    const beforeRestart=clients.map(c=>c.welcomes);
     await stop();
     await check('offline peers removed', () =>
       clients.every((c) => !c.actor.peers && c.render?.objects.length === 0),
@@ -641,7 +676,7 @@ try {
     host = await run(root, { simulation });
     await check(
       'both reconnected after server restart',
-      () => clients.every((c) => c.welcomes >= 2) && both(),
+      () => clients.every((c,i) => c.welcomes > beforeRestart[i]) && both(),
     );
     await check(
       'restart restores world, characters and accepted positions',
@@ -671,14 +706,29 @@ try {
             const [, id, x, y, z, yaw, hp, kind, section] = l.split(' ');
             return { id, x: +x, y: +y, z: +z, hp: +hp, kind, section };
           });
+      const graph=values.geometry && (await import('../src/geometry.mjs')).loadGeometry(values.geometry);
       async function stage(target, label) {
+        let entry;
+        if (values.incoming && graph) {
+          const range=values.ballistic?8:2;
+          for(let n=0;n<24;n++) {
+            const theta=n*Math.PI/12;
+            const spot=graph.nearestNode({x:target.x+Math.cos(theta)*range,y:target.y,z:target.z+Math.sin(theta)*range},
+              {radius:0.75,maxVertical:0.9});
+            if (spot && graph.clearShot({...spot,y:spot.y+1.5},{...target,y:target.y+(target.kind==='m'?0.45:1.25)})) {
+              entry=spot;
+              break;
+            }
+          }
+          if(!entry) throw Error('No visible navigation node at test range');
+        }
         const joins = clients.map((c) => c.welcomes);
         await stop();
         const db = new DatabaseSync(join(root, 'data/world.sqlite'));
         try {
           const update = db.prepare('UPDATE characters SET x=?,y=?,z=?,yaw=? WHERE player=?');
           (values.incoming?[a]:clients).forEach((c, i) =>
-            update.run(target.x + (values.ballistic ? 8 : i ? -1.7 : 1.7), target.y, target.z, i ? -Math.PI / 2 : Math.PI / 2, c.id),
+            update.run(entry?.x??target.x + (values.ballistic ? 8 : i ? -1.7 : 1.7), entry?.y??target.y, entry?.z??target.z, i ? -Math.PI / 2 : Math.PI / 2, c.id),
           );
         } finally {
           db.close();
@@ -855,6 +905,7 @@ try {
   clearTimeout(deadline);
   clearInterval(motionTimer);
   control.abort();
+  await relay?.close();
   await Promise.allSettled(clients.map((c) => c.task));
   await stop();
   simulation?.close();
@@ -871,6 +922,7 @@ try {
         'link.txt',
         'test.flag',
         'rendered.txt',
+        'held.txt',
         'scene.txt',
         'scene.txt.tmp',
         'native.txt',

@@ -66,6 +66,23 @@ function cpuPercent(current, previous, elapsedMs) {
 async function childMain() {
   let server, link, scratch, refreshTimer, watchTimer, closing;
   let sourceSeen = false, sourceStaleEvents = 0, sourceError;
+  const online = new Set();
+  let waitingForDeparture;
+
+  function departed(id) {
+    if (process.connected) process.send({ type: 'departed', id });
+  }
+
+  function audit({ type, id }) {
+    if (type === 'join') online.add(id);
+    if (type !== 'leave') return;
+    online.delete(id);
+    if (waitingForDeparture === id) {
+      waitingForDeparture = undefined;
+      departed(id);
+    }
+  }
+
   function close() {
     return (closing ??= (async () => {
       clearInterval(refreshTimer);
@@ -116,13 +133,21 @@ async function childMain() {
     const simulation = { view: link.view, ready: link.ready, shoot() {}, loot() {}, collect: () => [], leave() {} };
     server = await startServer({
       host, port: 0, accounts, maxPlayers: options.clients, dbPath: ':memory:', playtest: true,
-      persistCharacters: false, simulation,
+      persistCharacters: false, simulation, onAudit: audit,
     });
     if (!process.connected) await server.close();
   }
 
-  process.on('message', async ({ type, options, accounts }) => {
+  process.on('message', async ({ type, options, accounts, id }) => {
     try {
+      if (type === 'departed') {
+        // The production audit reports leave after removing the player and
+        // recording its resume pose. A TCP close alone cannot prove that.
+        if (!online.has(id)) departed(id);
+        else if (waitingForDeparture === undefined) waitingForDeparture = id;
+        else throw Error('Overlapping churn departure requests');
+        return;
+      }
       if (type === 'start') await start(options, accounts);
       if (type === 'stop') await close();
       if (!process.connected) return;
@@ -161,6 +186,16 @@ function request(child, message, timeout) {
   });
 }
 
+export async function drainForReconnect(socket, confirmDeparture, signal) {
+  signal.throwIfAborted();
+  if (socket.destroyed || socket.readableEnded || socket.writableEnded) throw Error('Old session ended before churn');
+  const closed = once(socket, 'close', { signal }).then(([hadError]) => {
+    if (hadError || !socket.readableEnded) throw Error('Old session closed without a clean peer EOF');
+  });
+  socket.end();
+  await Promise.all([closed, Promise.resolve().then(confirmDeparture)]);
+}
+
 function latency(histogram, count, sum, max) {
   function percentile(fraction) {
     if (!count) return null;
@@ -188,7 +223,7 @@ function makeBot(index, options) {
   return {
     id: `population-${String(index).padStart(4, '0')}`, token: randomBytes(32).toString('hex'), target,
     stats: { rxBytes: 0, txBytes: 0, sceneBytes: 0, sceneRequests: 0, sceneFrames: 0, npcFrames: 0,
-      npcRows: 0, peakNpcRows: 0, playerFrames: 0, reconnects: 0, streamFailures: 0,
+      npcRows: 0, peakNpcRows: 0, playerFrames: 0, gracefulCloses: 0, reconnects: 0, streamFailures: 0,
       peakReadBufferBytes: 0, peakWriteBufferBytes: 0, receiveCpuUserUs: 0, receiveCpuSystemUs: 0 },
     histogram: Array(latencyBuckets.length).fill(0), rttSum: 0, rttMax: 0,
   };
@@ -308,11 +343,17 @@ function openBot(bot, port, options, fail) {
     }
   });
   socket.on('error', (error) => failure('socket', error.code ?? error.message));
-  socket.once('close', () => failure('close', 'unexpected disconnect'));
+  socket.once('close', () => { if (!link.draining) failure('close', 'unexpected disconnect'); });
 
   link.close = () => { link.closed = true; socket.destroy(); };
+  link.fail = failure;
+  link.drain = async (confirmDeparture, signal) => {
+    link.draining = true;
+    await drainForReconnect(socket, confirmDeparture, signal);
+    if (buffer.length) throw Error('Old session ended with an incomplete frame');
+  };
   link.drive = (at, measure, active) => {
-    if (link.closed) return;
+    if (link.closed || link.draining) return;
     if (at - link.lastPlayerFrame >= timeout) return failure('timeout', link.ready ? 'player frames' : 'join');
     if (link.move && at - link.move.at >= timeout) return failure('timeout', 'move acknowledgement');
     if (link.sceneSent !== undefined && at - link.sceneSent >= timeout) return failure('timeout', 'NPC scene response');
@@ -348,7 +389,7 @@ function openBot(bot, port, options, fail) {
 
 function clientSummary(bots) {
   const aggregate = { rxBytes: 0, txBytes: 0, sceneBytes: 0, sceneRequests: 0, sceneFrames: 0, npcFrames: 0,
-    npcRows: 0, peakNpcRows: 0, playerFrames: 0, reconnects: 0, streamFailures: 0, clientsWithNpcs: 0 };
+    npcRows: 0, peakNpcRows: 0, playerFrames: 0, gracefulCloses: 0, reconnects: 0, streamFailures: 0, clientsWithNpcs: 0 };
   const histogram = Array(latencyBuckets.length).fill(0);
   let sum = 0, max = 0;
   for (const bot of bots) {
@@ -393,6 +434,27 @@ async function run(options, emit, signal) {
     if (!value.sourceReady || value.sourceStaleEvents) throw Error('Population feed went stale');
   }
 
+  function beginChurn(bot, now) {
+    const old = bot.link;
+    const cycle = { bot, deadline: now + timeout };
+    const closeSignal = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
+    bot.rejoining = true;
+    old.drain(async () => {
+      const ack = await request(child, { type: 'departed', id: bot.id }, timeout);
+      if (ack.id !== bot.id) throw Error('Server confirmed departure for a different client');
+    }, closeSignal).then(() => {
+      if (failure || signal.aborted) return;
+      bot.stats.gracefulCloses++;
+      bot.link = null;
+      cycle.resumeAt = performance.now() + options['offline-ms'];
+      cycle.deadline = cycle.resumeAt + timeout;
+    }).catch((error) => {
+      if (signal.aborted) return;
+      old.fail('churn-close', closeSignal.aborted ? 'timed out waiting for TCP close and server departure' : error.message);
+    });
+    return cycle;
+  }
+
   function telemetry(type, client = clientSummary(bots)) {
     const reference = type === 'summary' ? baseline : previous;
     let server, driver;
@@ -435,18 +497,19 @@ async function run(options, emit, signal) {
       check();
       const now = performance.now();
       const active = now < end;
-      if (churn && now >= churn.deadline) throw Error(`Timed out reconnecting ${churn.bot.id}`);
       if (churn?.bot.rejoining === false) churn = undefined;
+      if (churn && now >= churn.deadline) {
+        const detail = churn.resumeAt === undefined ? 'TCP close and server departure' : 'scene after reconnect';
+        churn.bot.link?.fail('timeout', detail);
+        check();
+        throw Error(`${churn.bot.id} timed out waiting for ${detail}`);
+      }
       if (churn && !churn.bot.link && now >= churn.resumeAt) churn.bot.link = openBot(churn.bot, port, options, fail);
       if (active && !churn && now >= nextChurn) {
         const bot = bots[churnIndex++ % bots.length];
-        // Complete any outstanding request before discarding the old socket.
+        // Drain the last scene before beginning the connection close.
         if (bot.link.sceneSent === undefined) {
-          const resumeAt = now + options['offline-ms'];
-          churn = { bot, resumeAt, deadline: resumeAt + timeout };
-          bot.rejoining = true;
-          bot.link.close();
-          bot.link = null;
+          churn = beginChurn(bot, now);
           nextChurn = now + options['churn-ms'];
         } else churnIndex--;
       }
@@ -471,6 +534,7 @@ async function run(options, emit, signal) {
     if (options['churn-ms'] > 0 && options['churn-ms'] < options.seconds * 1000 && !summary.reconnects)
       throw Error('No churn reconnect completed');
     if (final.stats.online !== bots.length || final.stats.rejected || summary.sceneRequests !== summary.sceneFrames ||
+        summary.gracefulCloses !== summary.reconnects ||
         bots.some((bot) => !bot.stats.sceneFrames)) throw Error('Incomplete or rejected scene traffic');
   } catch (error) {
     fail(error);

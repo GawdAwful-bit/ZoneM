@@ -18,7 +18,8 @@ Update this file in the same change as each milestone. Link the test or report t
 - [ ] Exercise duplicates, re-entry, identity reuse, reconnects and map changes in real clients.
 - [x] Add movement-driven walk, run and idle cycles with [renderer tests](test/renderer.test.mjs). Confirm visual quality during player testing.
 - [x] Show a crouched remote skeleton and switch between allowlisted local outfit models. Replicate an armed indicator. Confirm a test crouch with a measured change in remote head-to-foot height.
-- [ ] Match exact outfit, held weapon, aiming and reload animations. Confirm remote representations cannot independently fight, talk, loot, alter saves or block simulation. Test large crowds and define visual budgets.
+- [x] Attach a stock PM to the remote hand and read its position and orientation from the second game. Test gun removal and allowlisted PM, AK-74 and BM-16 models in the [renderer suite](test/renderer.test.mjs).
+- [ ] Match additional outfits and held weapons, aiming and reload animations. Confirm remote representations cannot independently fight, talk, loot, alter saves or block simulation. Test large crowds and define visual budgets.
 
 ## 1B. Installation and server browser · playtest
 
@@ -63,13 +64,16 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Verify a moving host character in two real clients. Compare the same identity against both rendered transforms. Exercise player fire, native death and one-item corpse transfers for ordinary stalkers, dogs and cats. [Local results](docs/simulation.md#verified-locally-on-windows)
 - [x] Verify the [packaged server](harness/worker.mjs) starts, advances and stops a stock Anomaly simulation with zero players.
 - [x] Drive hit reactions from host damage events. Measure actual skeletal movement and recovery to idle or walking in two clients for blind dogs and bandits. [Reaction checks](docs/simulation.md#hit-reactions)
+- [x] Start a stock death clip when a living replica dies, then settle into the corpse pose. Keep existing corpses prone on initial observation. [Replica tests](test/replicas.test.mjs).
 - [ ] Verify hit reactions across the remaining creatures, including lethal hits and late joins in real clients. Synchronize attacks, firing and transitions into death poses.
 - [x] Verify that a stock bandit can hit one player on the host and only that client takes native damage. [Experimental targeting](docs/targeting.md).
 - [ ] Expand individual player targeting to the full host population. Verify independent targeting, return fire, mutant attacks and damage received by the correct player. Preserve Anomaly's loot menu, tool requirements and item metadata.
 - [x] Preserve a native stalker corpse and its identity through a clean, full process restart using opt-in [native saves](docs/worker-saves.md). Reproduce with the [restart harness](harness/native-save.mjs).
 - [ ] Check all creature families, late joins, stale data, simultaneous looting, missing visuals, distant squads and recovery after a host restart. [Simulation limits](docs/simulation.md#current-limits)
 - [x] Keep player sessions connected across Cordon and Garbage. Reuse a shared process on arrival, isolate players on different maps, reunite them and return to the original Cordon session. [Two-map harness](docs/simulation.md#cordon-and-garbage)
+- [x] Verify [four stock routes and two live workers](docs/map-verification.md) with map-specific geometry, clean shutdown and continued simulation without players.
 - [ ] Unify the underlying ALife worlds before relying on cross-map NPC identity, squad migration, story state or durable corpses. Extend portal coverage and geometry checks to the remaining maps.
+- [x] Trace the pinned engine startup and [check native build prerequisites and graphics imports](docs/engine.md).
 - [ ] Move the host simulation into a renderer-free runtime and support additional levels. The current host still runs a separate DX11 process.
 - [ ] Assign stable IDs and authoritative lifetimes to objects, NPCs, mutants, anomalies and interactables. Synchronize level transitions and verify extended clock drift, emissions and sleeping.
 - [ ] Partition active and offline simulation. Verify a world advances with zero clients, then reconcile late joins, cross-level migration and AI ownership without duplication.
@@ -94,7 +98,8 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Migrate legacy worlds, recover committed state after a writer crash and restore populated backups. The [recovery test](test/backup.test.mjs) checks both characters, their positions, the world ID, entity counts and the legacy balance.
 - [x] Add opt-in [local operator controls](docs/admin.md) and [admission and abuse tests](test/limits.test.mjs).
 - [x] Test ban, unban, status, restart, stop and audit completion through [separate operator and server processes](test/cli-admin.test.mjs). Include committed worker saves in [offline backups](docs/backups.md).
-- [ ] Verify delegated operator permissions and supervised recovery with live players.
+- [x] Restrict local status and moderation channels to their assigned commands. Exercise role forgery and owner-only commands in [operator tests](test/admin.test.mjs).
+- [ ] Test real delegated OS accounts and supervised recovery with live players.
 - [x] Add [versioned lifecycle events and private module settings](docs/modules.md) on main after 0.4. Verify a [separate example](examples/visits.mjs) upgrading from schema 1 to 2, stable character IDs, observer rollback and failure reports on a [dedicated server](test/dedicated.test.mjs). The signed 0.4 playtest remains unchanged.
 
 ## 6. Scale and release · active

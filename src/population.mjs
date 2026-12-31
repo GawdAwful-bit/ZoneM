@@ -18,8 +18,9 @@ const validId = (id) => idToken.test(id) && id !== '-' && id !== 'actor';
 function parseRow(line) {
   const fields = line.split(/[ \t]+/);
   if (fields.length !== 11 && fields.length !== 12) return;
-  const [prefix, id, sx, sy, sz, syaw, shp, kind, section, model, target, hit] = fields;
-  if (hit !== undefined && !/^[1-9][0-9]{0,9}$/.test(hit)) return;
+  const [prefix, id, sx, sy, sz, syaw, shp, kind, section, model, target, events] = fields;
+  if (events!==undefined && !/^(?:[1-9][0-9]{0,9}|(?:0|[1-9][0-9]{0,9}):[1-9][0-9]{0,9})$/.test(events)) return;
+  const [hit,attack]=(events??'').split(':');
   if (prefix !== 'n' || !validId(id) || (kind !== 's' && kind !== 'm') ||
       !sectionToken.test(section) || section === '-' || model.length > 256 || model === '-' || !visualPath.test(model) ||
       (target !== '-' && target !== 'actor' && (!validId(target) || target === id))) return;
@@ -27,7 +28,7 @@ function parseRow(line) {
   if (!numbers.every((value) => numberToken.test(value))) return;
   const [x, y, z, yaw, hp] = numbers.map(Number);
   if (![x, y, z, yaw, hp].every(Number.isFinite) || Math.abs(yaw) > Math.PI + 0.000001 || hp < 0 || hp > 1) return;
-  return Object.freeze({ id, x, y, z, yaw, hp, kind, section, model, target, ...(hit && {impact:Number(hit)}) });
+  return Object.freeze({ id, x, y, z, yaw, hp, kind, section, model, target, ...(+hit && {impact:Number(hit)}), ...(attack && {attack:Number(attack)}) });
 }
 
 export function createPopulation(level = populationLevel) {

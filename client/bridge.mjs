@@ -66,11 +66,11 @@ function writeScene(frame, connection, pending, loot) {
         !['m', 's'].includes(p.kind) ||
         typeof p.section !== 'string' ||
         !/^[a-zA-Z0-9_.-]{1,96}$/.test(p.section) ||
-        (p.target && !sceneID(p.target)) || (p.impact !== undefined && (!Number.isSafeInteger(p.impact) || p.impact<0 || p.impact>9999999999))
+        (p.target && !sceneID(p.target)) || (p.attack!==undefined && (!Number.isSafeInteger(p.attack) || p.attack<0 || p.attack>9999999999)) || (p.impact !== undefined && (!Number.isSafeInteger(p.impact) || p.impact<0 || p.impact>9999999999))
       )
         throw Error('Invalid NPC identity');
       lines.push(
-        ['n', p.id, p.x, p.y, p.z, p.yaw, p.hp, p.kind, p.section, p.model, p.target || '-', p.impact ?? 0].join(' '),
+        ['n', p.id, p.x, p.y, p.z, p.yaw, p.hp, p.kind, p.section, p.model, p.target || '-', p.impact ?? 0,p.attack??0].join(' '),
       );
     }
     for (const d of frame.drops) {
@@ -87,7 +87,7 @@ function writeScene(frame, connection, pending, loot) {
     }
     for (const p of frame.peers) {
       if (!sceneID(p.id) || !Number.isFinite(p.hp) || !Number.isSafeInteger(p.shots)) continue;
-      lines.push(['p', p.id, p.hp, p.shots].join(' '));
+      lines.push(['p', p.id, p.hp, p.shots, ['wpn_pm','wpn_ak74','wpn_bm16'].includes(p.weapon)?p.weapon:'-'].join(' '));
     }
   }
   for (const p of loot.values()) lines.push(['r', p.id ?? p.seq, p.section, p.count, p.condition, p.ammo,p.scope ?? '-'].join(' '));
