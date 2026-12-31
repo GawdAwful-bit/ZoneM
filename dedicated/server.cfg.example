@@ -60,6 +60,8 @@ agropromGeometryDir=
 darkscapeGeometryDir=
 # Snapshot each running world automatically and save again at shutdown.
 persistSimulation=true
+# Experimental journal and guarded restart. Enable only with a fresh disposable world and managed workers.
+nativeLootReceipts=false
 # Seconds between completed worker saves and the next attempt, 30 to 3600.
 snapshotSeconds=120
 # Experimental native enemy targeting. Only use on disposable workers.

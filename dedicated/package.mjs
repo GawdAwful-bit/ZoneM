@@ -33,6 +33,8 @@ writeFileSync(
 writeFileSync(resolve(out,'worker.mjs'),readFileSync(resolve(root,'dedicated/worker.mjs'),'utf8')
   .replaceAll("'../src/", "'./src/")
   .replace("'../launcher/controller.mjs'", "'./controller.mjs'"));
+writeFileSync(resolve(out,'receipt-runtime.mjs'),readFileSync(resolve(root,'dedicated/receipt-runtime.mjs'),'utf8')
+  .replaceAll("'../src/", "'./src/"));
 writeFileSync(resolve(out,'provision-zones.mjs'),readFileSync(resolve(root,'dedicated/provision-zones.mjs'),'utf8')
   .replaceAll("'../src/","'./src/"));
 cpSync(resolve(root,'launcher/packs.mjs'),resolve(out,'packs.mjs'));

@@ -22,6 +22,7 @@ import { startServer } from '../src/server.mjs';
 import { createStockRotation, parseMapRotation } from '../src/rotation.mjs';
 import { createServerRegistry } from '../modules/index.mjs';
 import officialDirectory from '../master/official.json' with { type: 'json' };
+import { hasManagedReceiptState, openManagedReceiptRuntime } from './receipt-runtime.mjs';
 
 const defaultDescriptor = 'ZoneM-directory.json';
 const banReloadMs = 1000;
@@ -98,6 +99,7 @@ export function loadConfig(directory) {
     operatorReports: 'false',
     localAdmin:'false',
     persistSimulation:'true',snapshotSeconds:'120',npcCombat:'false',npcTargetLimit:'8',workerClock:'off',squadTracking:'false',nativeCheckpoints:'false',
+    nativeLootReceipts: 'false',
     enabledModules: '',
     accounts: 'accounts.json',
     bannedFile: 'bans.txt',
@@ -162,11 +164,13 @@ export function loadConfig(directory) {
   if (!!config.tlsCert !== !!config.tlsKey) throw Error('Set both tlsCert and tlsKey, or leave both empty');
   if (!config.tlsCert && !['127.0.0.1', '::1'].includes(config.host))
     throw Error('A non-loopback host requires tlsCert and tlsKey');
-  for (const key of ['public', 'allowProfiles', 'persistCharacters', 'operatorReports','localAdmin','persistSimulation','npcCombat','squadTracking','nativeCheckpoints']) {
+  for (const key of ['public', 'allowProfiles', 'persistCharacters', 'operatorReports','localAdmin','persistSimulation','npcCombat','squadTracking','nativeCheckpoints', 'nativeLootReceipts']) {
     if (!['true', 'false'].includes(config[key])) throw Error(key + ' must be true or false');
     config[key] = config[key] === 'true';
   }
   if (config.squadTracking && !config.persistSimulation) throw Error('squadTracking requires persistSimulation');
+  if (config.nativeLootReceipts && (!config.persistSimulation || !config.persistCharacters || !config.simulationGame))
+    throw Error('nativeLootReceipts requires persistent characters and managed persistent simulation');
   // Older installations may still carry this retired setting.
   delete config.nativeCheckpoints;
   if (config.public) config.allowProfiles = true;
@@ -217,6 +221,10 @@ export function loadConfig(directory) {
 
 export async function run(directory, { extensions = [], moduleSettings, simulation, zones } = {}) {
   const config = loadConfig(directory);
+  if (config.nativeLootReceipts && (simulation || zones))
+    throw Error('nativeLootReceipts requires the dedicated managed worker lifecycle');
+  if (!config.nativeLootReceipts && hasManagedReceiptState(config.database))
+    throw Error('This world has managed receipt state. Keep nativeLootReceipts enabled for it.');
   const moduleRegistry = createServerRegistry(extensions);
   config.enabled.push(...extensions.map(({ name }) => name));
   if (config.enabled.length > 32 || config.enabled.join(', ').length > 512)
@@ -392,9 +400,13 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
   const releaseRotationZones = () => {
     for (const release of heldRotationZones.splice(0)) release();
   };
-  let storyWorld, managed,
+  let storyWorld, managed, receiptRuntime,
     shuttingDown = false,
     onFailure;
+  function closeManagedState() {
+    try { storyWorld?.close(); }
+    finally { receiptRuntime?.close(); }
+  }
   async function warmRotation(manager) {
     for (const level of rotation?.order ?? []) {
       if (level === 'l01_escape') continue;
@@ -414,14 +426,21 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
       async start(level) {
         const path = workers[level];
         if (!path) throw Error('No worker installed for ' + level);
+        const receiptWorker = receiptRuntime?.forWorker(level, path);
         const worker = await startWorker(path, { level,persist:config.persistSimulation,peerVision:config.npcCombat,workerClock:config.workerClock,squadTracking:config.squadTracking,
+          ...receiptWorker?.workerOptions,
           ...(config.portalDir && {spawnPath:resolve(config.portalDir,'spawns/all.spawn')}) });
+        async function stopWorker() {
+          await worker.stop();
+          receiptWorker?.sealShutdown(worker);
+        }
         let instance;
         try {
           instance=connectSimulation(worker.dir,level,{clockEpoch:worker.clockEpoch,npcCombat:config.npcCombat,targetLimit:config.npcTargetLimit,
-            ...storyWorld.forWorker(level,path,worker.squadEpoch)});
+            ...storyWorld.forWorker(level,path,worker.squadEpoch), ...receiptWorker?.simulationOptions(worker)});
+          if (receiptRuntime) instance=receiptRuntime.bindSimulation(instance);
         } catch(error) {
-          await worker.stop();
+          await stopWorker();
           throw error;
         }
         let closing = false, snapshotTimer;
@@ -429,7 +448,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
           closing = true;
           clearTimeout(snapshotTimer);
           instance.close();
-          await worker.stop();
+          await stopWorker();
         }
         try {
           log('Waiting for the Anomaly simulation in ' + level);
@@ -478,6 +497,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     process.once('SIGTERM', cancel);
     try {
       storyWorld=openStoryWorld(config.database,{squadTracking:config.squadTracking});
+      if (config.nativeLootReceipts) receiptRuntime=openManagedReceiptRuntime(config.database);
       await managed.ensure('l01_escape');
       if (rotation) {
         if (shuttingDown) throw Error('Map rotation startup cancelled');
@@ -487,7 +507,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
       if (config.garbageGame) zones = managed;
     } catch (error) {
       releaseRotationZones();
-      try { await managed.stop() } finally { storyWorld?.close() }
+      try { await managed.stop() } finally { closeManagedState() }
       throw error;
     } finally {
       process.off('SIGINT', cancel);
@@ -536,7 +556,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
   }).catch(async (error) => {
     shuttingDown = true;
     releaseRotationZones();
-    try { await managed?.stop() } finally { storyWorld?.close() }
+    try { await managed?.stop() } finally { closeManagedState() }
     throw error;
   });
   log(`${config.name} listening on ${config.host}:${server.port}`);
@@ -670,7 +690,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
         closeFailed = true;
       }
     }
-    try { storyWorld?.close() } catch { closeFailed=true }
+    try { closeManagedState() } catch { closeFailed=true }
     if (config.operatorReports) reportHealth('stopped');
     if (master) {
       await heartbeat;
