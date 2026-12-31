@@ -99,6 +99,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Track an existing [three-member stalker squad](docs/squad-world.md#live-result) through a live save and cold worker restart. Confirm the same members, commander and persistent tag.
 - [x] Follow an existing [offscreen squad](docs/squad-world.md#native-actor-travel) while one real actor changes maps and returns in a single saved ALife world. Verify its tag, roster and offline state.
 - [x] Verify [squad inventory](docs/squad-inventory.md#live-result) through a native checkpoint and restart for two stock stalkers with loaded weapons.
+- [x] Compare [independent Cordon populations](docs/world-diff.md#independent-cordon-captures) by verified story identity and report ambiguous claims without pairing ordinary NPCs by local ID.
 - [ ] Unify the underlying ALife worlds before relying on cross-map NPC identity, squad migration, story state or durable corpses. Extend portal coverage and geometry checks to the remaining maps.
 - [x] Trace the pinned engine startup and [check native build prerequisites and graphics imports](docs/engine.md).
 - [x] Compile a [pinned Monolith DX11 baseline and measure live graphics dependencies](docs/native-engine.md).
