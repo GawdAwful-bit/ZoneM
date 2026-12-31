@@ -54,7 +54,7 @@ async function makeFixture(t, { frames = true, totalPlayers = 8, dedicated = fal
   } else {
     const accounts = Object.fromEntries(plan.players.split(',').map((id) => [id, invite(id).token]));
     const privateRoot = join(local, '..', '..');
-    server = await startServer({ host, port, playtest: true, persistCharacters: false, accounts, zones, portals,
+    server = await startServer({ host, port, playtest: true, persistCharacters: false, accounts, zones, portals, adminItems:{},
       maxPlayers: plan.totalPlayers, transport: { cert: readFileSync(join(privateRoot, 'server-cert.pem')),
         key: readFileSync(join(privateRoot, 'server-key.pem')) } });
   }
@@ -76,6 +76,11 @@ async function makeFixture(t, { frames = true, totalPlayers = 8, dedicated = fal
           }
           if (frame.type === 'state') client.state = frame;
           if (frame.type === 'scene') client.scene = frame;
+          if (frame.type === 'playtest') {
+            assert.equal(frame.god,true);
+            assert.equal(frame.noclip,false);
+            session.send({type:'playtestAck',request:frame.request,ok:true});
+          }
           if (frame.type === 'error') throw Error(`Fixture human rejected (${frame.code})`);
         }, (error) => {
           client.retries++;
@@ -126,12 +131,14 @@ test('provisioning plan enforces the shared relay capacity and unique IDs', () =
 
 test('real TLS relay carries both observers, paced bots, churn, outage and zone round trip', { timeout: 14000 }, async (t) => {
   const fixture = await makeFixture(t,{coldMs:2400});
-  const result = await runMixedSoak({ ...fixture, durationMs: 2300, joinSpacingMs: 25, sampleMs: 100,
+  const result = await runMixedSoak({ ...fixture, protectObservers:true, durationMs: 2300, joinSpacingMs: 25, sampleMs: 100,
     churnEveryMs: 500, dropAtMs: [1150], outageMs: 100, timeoutMs: 2500, zoneLevels: [garbage, cordon], p95Ms: 30 });
   assert.equal(result.drops, 1);
   assert.ok(result.churns >= 1);
   assert.equal(result.server.online, 8);
   assert.ok(result.bots.every((bot) => bot.moves > 1 && bot.scenes > 1 && bot.peakNpcRows === 1));
+  assert.equal(result.protectedJoins,2);
+  assert.ok(fixture.server.getPlayers().every(p=>p.god===true));
   assert.equal(result.bots[0].transfers, 2);
   assert.ok(result.humans.every((human) => human.welcomes === 2 && human.peakVisibleBots === 6 && human.frameTimes.p95MsUpper === 18));
   assert.deepEqual(fixture.server.getPlayers().map(({ id }) => id).sort(), ['alpha', 'bravo']);

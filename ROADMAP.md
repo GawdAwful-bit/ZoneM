@@ -266,6 +266,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Complete a [two-hour local host run](docs/soak.md#two-hour-local-host-run) with 64 synthetic connections and one real simulation. Both hours finished with zero stream failures. Investigate 52 tick overruns.
 - [x] [Recover 32 connections](docs/mixed-soak.md#short-32-connection-test) from a shared outage and dedicated restart with two real clients in a 90-second run.
 - [x] [Rehearse mixed travel](docs/mixed-travel.md) with 32 connections, two real games, two native maps, a shared outage and a dedicated restart. All 27 checks passed.
+- [ ] Resolve [sustained client memory growth](docs/mixed-soak.md#december-31-endurance-result). The 125-minute 32-connection phase passed but the full run stopped with both real observers down before final travel. Verify survival and travel independently.
 - [ ] Run [multi-hour soaks](docs/soak.md) with mixed real and synthetic clients, map churn, network degradation and recovery from server failure. Record builds, configuration and results for repeatability.
 - [x] Publish [0.4 Windows packages](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.4.0-playtest.1), [build instructions, compatibility and rollback](docs/releases.md). Verify fresh private provisioning, a staged legacy world upgrade, a signed 0.3 launcher update and two-client recovery with optional gameplay modules off.
 

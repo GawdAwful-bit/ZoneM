@@ -1,5 +1,21 @@
 # Mixed playtest soak
 
+## December 31 endurance result
+
+Windows, two hidden DX11 clients from the 0.6.5 test packages with the earlier 1888bbc renderer, 30 synthetic movers, two independent Anomaly workers, compact snapshots, 60 ms delay in each direction and a 128 KiB/s limit per shaped connection. This was a local simulation of network conditions. Run a disposable native pair with `--mixed 32 --mixed-seconds 7500 --mixed-trips 5 --mixed-restart --native --background --lag --compact` and two disposable worker paths as below. The changes in 0788f56 and d18a64d were made during this run and are excluded from its evidence.
+
+The mixed phase passed in 7,505 seconds. All 459 individual reconnects, five synthetic Cordon–Garbage round trips, the full connection outage and the supervisor restart completed. The outage recovered in 4.35 seconds. After shutdown the two real clients each retried six times and the session recovered in 30.14 seconds. The initial cold Garbage load took 27.78 seconds and the first visit after restart took 22.30 seconds. Both clients reported 30 moving replicas and 17 ms p95 update intervals, with maximum intervals of 534 and 559 ms. Four telemetry batches were missed on one client and one on the other. This measures the game update callback, not display presentation.
+
+The server recorded 1,260,850 movement updates, no rejected updates, two skipped sends, one tick over budget (85.9 ms) and no module errors across both lifetimes. The population around the fixture was sparse. This cannot establish a supported capacity for combat or an internet host.
+
+**The full playtest failed after the endurance phase.** At the final check both actors had 5% native health, were down and rendered the correct other actor at wounded height. The ordinary standing-pair assertion timed out. The two real clients did not complete the final travel sequence. The run did not record a cause for the lost health. Do not count it as a successful two-player travel or survival run.
+
+A separate [process trace](native-usage.md) covered the last 48.8 minutes. Private memory went from 6,670 to 9,753 MiB on Alpha and 8,667 to 12,433 MiB on Bravo. Each averaged about 0.8 logical cores. Cordon and Garbage stayed close to 5 GiB each once warm. The paging file consumed almost all of the system volume. Check resource headroom before repeating. The ongoing client growth is a release blocker.
+
+For an isolated transport trial, `--mixed-protect` now requests the existing god mode separately for the two test characters, requiring acknowledgement on initial join and after each interruption. Nine mixed harness tests passed, including real TLS commands with simulated client acknowledgements. The option uses the disposable loopback server's owner controls with an empty item list. Ordinary sessions and unprotected runs retain survival rules. New traces include actor health and downed state when available.
+
+CoP and pinned Monolith check GodMode in `Actor.cpp`. xrRazom uses the engine's real-time god flag in `xrr_net_manager.cpp` and handles early-outs in `xrr_bridge_player.h`. ZoneM uses the established owner command and waits for the game response. No survival or travel checks have been relaxed.
+
 `harness/mixed-soak.mjs` adds synthetic traffic to the two-controller packaged playtest. The requested 8–32 players include the two human clients. Synthetic peers use account invites created by the same dedicated provisioner and connect through the same private TLS relay. Use the normal paired harness arguments with `--native --lag --mixed 8 --mixed-seconds 60`. Optional `--compact --pacing` verify scene revisions after a relay outage and record incoming NPC positions alongside actual attachment transforms. The harness keeps both games running through the rest of the paired assertions. Increase the count as far as 32 or the duration up to eight hours. The mixed phase is restricted to the disposable loopback Cordon fixture.
 
 ## Wire into the disposable playtest

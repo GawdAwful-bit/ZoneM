@@ -41,6 +41,7 @@ const { values } = parseArgs({
     pacing: {type:'boolean',default:false},
     background: {type:'boolean',default:false},
     'mixed-restart': {type:'boolean',default:false},
+    'mixed-protect': {type:'boolean',default:false},
     'mixed-trips': {type:'string'},
     compact: {type:'boolean',default:false},
     lag: {type:'boolean',default:false},
@@ -123,7 +124,7 @@ if(values.incoming && !values.mutant) values.bandit=true;
 if (values.mutant || values.bandit || values.reactions) values.combat = true;
 if (values.combat && (!values.worker || !values.native)) throw Error('Combat requires --worker and --native');
 const mixedSeconds=Number(values['mixed-seconds']??60);
-if(values.mixed!==undefined || values['mixed-seconds']!==undefined || values['mixed-restart']) {
+if(values.mixed!==undefined || values['mixed-seconds']!==undefined || values['mixed-restart'] || values['mixed-protect']) {
   if (!values.mixed || !values.native || !values.lag || values.internet || values.returning || values.simultaneous || (values.garbage && values.geometry) || values.dual ||
       values.gear || values.rejoin || values.duplicate || values.combat || values.stash ||
       !Number.isInteger(mixedSeconds) || mixedSeconds<30 || mixedSeconds>28800)
@@ -335,6 +336,15 @@ function replicas(c) {
   }
 }
 try {
+  if(values['mixed-protect']) {
+    // Disposable fixture only. No item grants, account changes or production config.
+    const cfg=join(root,'server.cfg');
+    const contents=readFileSync(cfg,'utf8');
+    if(!/^localAdmin=false$/m.test(contents))throw Error('Expected a fresh local test configuration');
+    copyFileSync(join(values.server,'admin.mjs'),join(root,'admin.mjs'));
+    writeFileSync(join(root,'admin-items.json'),'{}',{flag:'wx'});
+    writeFileSync(cfg,contents.replace(/^localAdmin=false$/m,'localAdmin=true'));
+  }
   if (values.garbage) {
     const cfg = join(root, 'server.cfg');
     writeFileSync(
@@ -635,7 +645,7 @@ try {
     } : undefined;
     try {
       result.mixed=await runMixedSoak({plan:mixed,relay,server:host.server,localInvites:local,humans:clients,
-        output:join(report,'mixed-soak.ndjson'),disposable:true,signal,durationMs:mixedSeconds*1000,restartServer,
+        output:join(report,'mixed-soak.ndjson'),disposable:true,protectObservers:values['mixed-protect'],signal,durationMs:mixedSeconds*1000,restartServer,
         ...(travelPlan && {zoneLevels:travelPlan.zoneLevels,zoneAtMs,zoneTimeoutMs:180000,restartTimeoutMs:150000,maxHumanRetries:10})});
     } finally {
       // A late start on timeout still belongs to this test. Let outer cleanup see it.

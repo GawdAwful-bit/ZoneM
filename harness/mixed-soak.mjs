@@ -114,6 +114,7 @@ function observerReport(observer, botIds, now) {
     networkBots: count(state?.players, (row) => botIds.has(row.id)),
     movingBots: [...observer.motion.values()].filter((movement) => movement.moved).length,
     npcRows: client.scene?.rows?.length ?? null,
+    down: client.scene?.down ?? null, hp:client.native?.inventory?.hp ?? null,
     ...(frame?.luaKiB!==undefined && {luaKiB:frame.luaKiB}),
     expectedBots: count(frame?.peers, (row) => row.expected && botIds.has(row.id)),
     visibleBots: count(frame?.peers, (row) => row.visible && botIds.has(row.id)),
@@ -240,7 +241,7 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
   churnEveryMs = Math.min(15_000, Math.floor(durationMs / 4)), dropAtMs = [Math.floor(durationMs / 2)],
   outageMs = 450, joinSpacingMs = 75, moveMs = 100, sceneMs = 165, zoneLevels = [], zoneAtMs = [], zoneTimeoutMs = 90_000,
   restartServer, restartAtMs = restartServer ? Math.floor(durationMs * 2 / 3) : undefined,
-  restartTimeoutMs = 30_000, maxHumanRetries = 6, p95Ms,
+  restartTimeoutMs = 30_000, maxHumanRetries = 6, p95Ms, protectObservers=false,
 } = {}) {
   if (disposable !== true || !plans.has(plan) || relay?.host !== loopback ||
       typeof relay.disconnectFor !== 'function' || typeof server?.stats !== 'function' ||
@@ -302,10 +303,28 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
   const cpuStart = process.cpuUsage();
   const write = (type, fields = {}) => writeFileSync(outputHandle, JSON.stringify({ v: 1, type, phase,
     elapsedMs: round(performance.now() - started), ...fields }) + '\n');
+  let protectedJoins=0;
+  async function protect() {
+    if(!protectObservers)return;
+    const requested=new Set();
+    await until('both observers to confirm test god mode',()=>{
+      const players=server.getPlayers();
+      let confirmed=0;
+      for(const {id,scene} of humans) {
+        if(scene?.down) throw Error(id+' was down before test protection');
+        const player=players.find(row=>row.id===id);
+        if(player?.god) {confirmed++;continue;}
+        if(player?.supported && !requested.has(id) && server.onPlaytest({id,action:'god',value:'on'}))
+          requested.add(id);
+      }
+      return confirmed===humans.length;
+    },15000);
+    protectedJoins++;
+  }
   const report = (now) => {
     const cpu = process.cpuUsage(cpuStart);
     const { rss, heapUsed } = process.memoryUsage();
-    return { churns, drops: allDrops, restarts, serverEpoch, server: server.stats(), process: { rssBytes: rss,
+    return { churns, drops: allDrops, restarts, serverEpoch, ...(protectObservers && {protectedJoins}), server: server.stats(), process: { rssBytes: rss,
       heapUsedBytes: heapUsed, cpuUserUs: cpu.user, cpuSystemUs: cpu.system },
     humans: observers.map((observer) => observerReport(observer, botIds, now)),
     bots: bots.map(({ id, welcomes, moves, scenes, maxMoveMs, maxSceneMs, peakNpcRows, transfers, link }) =>
@@ -429,6 +448,7 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
         observer.retries = observer.client.retries;
       }
       interruption.awaitingHumans = false;
+      await protect();
       await joinAll(restarting);
       await until('fresh synthetic motion and scenes after interruption', () => moving() && bots.every((bot, i) =>
         bot.welcomes === previousBots[i].welcomes + 1 && bot.moves > previousBots[i].moves && bot.scenes > previousBots[i].scenes));
@@ -472,6 +492,7 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
       restartAtMs: restartAtMs ?? null, restartTimeoutMs, maxHumanRetries });
     for (const client of humans) observers.push(markObserver(client));
     await until('frame timing from both human clients', () => observers.every((observer) => observer.samples > 0));
+    await protect();
     phase = 'ramp';
     await joinAll();
     phase = 'steady';
