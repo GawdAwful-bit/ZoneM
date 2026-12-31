@@ -607,6 +607,25 @@ test('remote PM aims, shoots once per new serial, and recovers to the latest gai
   assert(tonumber(combat_row('peer','peer')[7])==13)
 `));
 
+test('a shot received during a late-walk blend keeps its immediate clip and pose timing', () => withRenderer(`
+  accept(peer_row(0,false,1),0)
+  frame(100)
+  accept(peer_row(0.16,false,1),100)
+  frame(300)
+  accept(peer_row(0.48,false,1),300)
+  frame(405)
+  assert(objects[key].x>0.45 and objects[key].x<0.48)
+  local shot=peer_row(0.64,true,2)
+  shot[1].yaw=math.pi/2
+  accept(shot,405)
+  local action=combat_row('peer','peer')
+  assert(action[5]=='shot' and action[7]=='2')
+  frame(505)
+  near(objects[key].x,0.64)
+  near(objects[key].yaw,90)
+  assert(combat_row('peer','peer')[5]=='shot')
+`));
+
 test('scene equipment can deliver PM fire metadata and skips a missing one-shot', () => withRenderer(`
   equip('peer','wpn_pm',4,false,0)
   accept(pose(0),0)

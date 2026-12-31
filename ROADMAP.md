@@ -90,6 +90,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 
 ## 3. Shared world simulation · active
 
+- [x] [Recover motion after delayed walking samples](docs/motion-pacing.md). On the fixed burst replay, paused frames fell from 40 to 31 for an NPC and from 117 to 91 for a player. Live frame pacing remains unverified.
 - [x] Smooth NPC and mutant movement between distinct poses. [Replay and real-client walk](docs/npc-cadence.md) cover jitter, turns, stops and scene polling.
 - [x] Measure [scene bandwidth](docs/scene-load.md) with 64 synthetic clients and 160 NPCs. Test negotiated NPC rows on the development branch.
 - [x] Verify [compact scene recovery](docs/network-timing.md) after delayed and irregular transport with two real bridges and generated actor reports.

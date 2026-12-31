@@ -592,6 +592,17 @@ local function update_target(object, t, p, now)
         t.start, t.from = now, t.current
         t.snap = dt < 0 or horizontal_squared + dy*dy > snap_distance_squared
             or (p.x-t.current.x)^2 + (p.y-t.current.y)^2 + (p.z-t.current.z)^2 > snap_distance_squared
+        t.window, t.tail_start, t.window_end = interpolation_ms, nil, nil
+        if t.snap then
+            t.jitter_until = nil
+        elseif horizontal_squared > 0.0004 and not t.idle_only and not t.recover and not t.wound_phase then
+            -- A delayed walking pose can be followed by several irregular mailbox reads.
+            local gap = t.moved_at and now - t.moved_at or 0
+            if gap >= 145 and gap <= stop_ms then t.jitter_until = now + 400 end
+            if t.jitter_until and now < t.jitter_until then
+                t.window, t.tail_start, t.window_end = 97, 90, 140
+            end
+        end
     end
     t.target, t.sample_at = p, now
     if ((previous.flags or 0)%2)~=((p.flags or 0)%2) then
@@ -688,7 +699,7 @@ end
 local population, validated_models = {}, {}
 -- The server can change position less often than it sends scene replies.
 -- Estimate spacing from distinct poses, never from a repeated mailbox read.
-local function motion_window(t, dt)
+local function motion_window(t, dt, walking)
     if dt <= 0 then return t.window or 200, t.tail_start, t.window_end end
     local spacing = math.max(100, math.min(420, dt))
     local period = t.period
@@ -700,6 +711,11 @@ local function motion_window(t, dt)
     local sustained = period and dt >= 40 and dt <= 650
     local window = math.max(200, math.min(450, spacing * (sustained and 1.08 or 1.2)))
     if sustained then
+        if walking and dt >= 390 then t.jitter_until = t.motion_sample + 550 end
+        if walking and not t.recover and t.jitter_until and t.motion_sample < t.jitter_until then
+            -- Keep the main blend during a missed scene read and spread its last confirmed step.
+            return window, window*0.93, math.max(window+90,525)
+        end
         -- Spend a little confirmed movement on late deliveries while keeping
         -- the main blend short. The whole segment still ends within 540 ms.
         return window, window*0.88, math.max(window+90,435)
@@ -890,14 +906,16 @@ end
 
 -- Keep a small part of the confirmed displacement for short jitter bursts.
 -- Never project a moving creature beyond the last host pose.
-local function motion_fraction(t, now)
+local function motion_fraction(t, now, ease_tail)
     if not t.start or now < t.start then return 1 end
     local elapsed, window = now-t.start, t.window
     local tail = t.tail_start
     if not tail or elapsed <= tail then return math.min(1,elapsed/window) end
     if elapsed >= t.window_end then return 1 end
     local start = tail/window
-    return math.min(1, start + (1-start)*(elapsed-tail)/(t.window_end-tail))
+    local progress = (elapsed-tail)/(t.window_end-tail)
+    if ease_tail then progress = progress + 0.6*progress*(1-progress) end
+    return math.min(1, start + (1-start)*progress)
 end
 
 local function place_population(object, t, p)
@@ -945,7 +963,7 @@ local function update_population(object, t, p, now)
         t.recover,t.resume,t.dying,t.fall=nil,nil,nil,nil
         t.start, t.moved_at, t.gait, t.clip = nil, nil, nil, nil
         t.motion_sample,t.period,t.window,t.turn = now,nil,nil,nil
-        t.tail_start,t.window_end = nil,nil
+        t.tail_start,t.window_end,t.jitter_until = nil,nil,nil
         if transition and dead and dt>=0 and horizontal+dy*dy<=snap_distance_squared then
             local clip=t.kind=='s' and 'norm_death_0' or 'death_init'
             local ok,duration=pcall(function() return body:play_motion(clip,false,1) end)
@@ -982,7 +1000,7 @@ local function update_population(object, t, p, now)
     if horizontal > 0 or dy ~= 0 then
         local elapsed = now - t.motion_sample
         t.from, t.start, t.motion_sample = t.current, now, now
-        t.window,t.tail_start,t.window_end = motion_window(t,elapsed)
+        t.window,t.tail_start,t.window_end = motion_window(t,elapsed,horizontal > 0.0004)
         -- A long stationary spell should not suppress the first walking cycle.
         if elapsed >= 800 then elapsed = math.max(200,dt) end
         if horizontal > 0.0004 and elapsed > 0 then
@@ -1123,11 +1141,12 @@ function frame(now)
             end
             if object and t.start then
                 local a, b = t.from, t.target
-                local f = math.max(0, math.min(1, (now - t.start) / interpolation_ms))
-                if t.snap or now < t.start then f = 1 end
+                local turn = math.max(0, math.min(1, (now - t.start) / interpolation_ms))
+                local f = motion_fraction(t, now, true)
+                if t.snap or now < t.start then f, turn = 1, 1 end
                 local yaw = (b.yaw-a.yaw+math.pi) % (2*math.pi) - math.pi
-                local p = { x=a.x+(b.x-a.x)*f, y=a.y+(b.y-a.y)*f, z=a.z+(b.z-a.z)*f, yaw=a.yaw+yaw*f }
-                if f == 1 then
+                local p = { x=a.x+(b.x-a.x)*f, y=a.y+(b.y-a.y)*f, z=a.z+(b.z-a.z)*f, yaw=a.yaw+yaw*turn }
+                if f == 1 and turn == 1 then
                     t.start, t.snap = nil, nil
                     p = b
                 end
