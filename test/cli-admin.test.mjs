@@ -38,7 +38,7 @@ function stage(root) {
   mkdirSync(directory);
   mkdirSync(join(root, 'master'));
   copyFileSync(join(repository, 'master', 'official.json'), join(root, 'master', 'official.json'));
-  for (const file of ['server.mjs', 'admin.mjs']) {
+  for (const file of ['server.mjs', 'admin.mjs', 'receipt-runtime.mjs']) {
     copyFileSync(join(repository, 'dedicated', file), join(directory, file));
   }
   return directory;
