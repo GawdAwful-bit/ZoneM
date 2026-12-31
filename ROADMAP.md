@@ -130,7 +130,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [ ] Resolve inconsistent return fire across distant engagements and verify it repeatedly with real clients.
 - [x] [Measure 32 distinct native player targets](docs/target-capacity.md) in one Cordon worker with synthetic positions, explicit removal, timeout, frozen input and a clean save. The server default remains eight per level.
 - [x] Test [combat target handoff](docs/zone-combat.md) over TCP across Cordon and Garbage. The fixture uses simulated attacks and tests failed transfers, reconnects and a server restart.
-- [x] Build a [live Cordon and Garbage combat harness](docs/zone-combat-live.md) with disposable worker-only stock targets. Four offline tests passed. Native trials remain open.
+- [x] Build a [live Cordon and Garbage combat harness](docs/zone-combat-live.md) with disposable worker-only stock targets. Two native workers passed all four dog retaliation checks across travel, reconnect and return. The test uses a controlled PM stimulus and TLS controllers.
 - [x] Preserve the configured NPC combat setting and per-worker target limit when [adding a second map](docs/zone-combat.md#preserving-an-existing-combat-configuration).
 - [ ] Expand individual player targeting to the full host population. Verify independent targeting, return fire, mutant attacks and damage received by the correct player. Use Anomaly's shared mutant loot panel for both humans and mutants. Preserve tool requirements and item metadata.
 - [x] Preserve a native stalker corpse and its identity through a clean, full process restart using automatic [server world snapshots](docs/worker-saves.md). Reproduce with the [restart harness](harness/native-save.mjs).

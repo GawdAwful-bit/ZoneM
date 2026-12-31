@@ -7,11 +7,31 @@ import test from 'node:test';
 import { Lua } from 'wasmoon-lua5.1';
 import { createCertificate } from '../dedicated/certificate.mjs';
 import { allocateZoneCombatRoot, matchLiveCombatStrike, parseLiveCombatReceipt, runZoneCombatLive,
-  verifyZoneCombatAdmin } from '../harness/zone-combat-live.mjs';
+  verifyZoneCombatAdmin, provokeFixture } from '../harness/zone-combat-live.mjs';
 import { startServer } from '../src/server.mjs';
 
 const tag = 'a'.repeat(32), key = 'b'.repeat(32), other = 'c'.repeat(32);
 const level = 'l01_escape';
+
+test('combat probe fires at its own verified native dog only', () => {
+  const animal = {kind:'m',section:'dog_weak',id:'e81_first',x:4,y:0,z:0,hp:1};
+  const pose = {x:0,y:0,z:0,level,yaw:0};
+  const shots = [];
+  const simulation = {view:()=>[animal],captureShot:()=>({authority:{target:'e99_other'}}),
+    shoot:(...args)=>shots.push(args)};
+  assert.equal(provokeFixture(simulation,pose,81,10),false);
+  simulation.captureShot=()=>({authority:{target:animal.id}});
+  assert.equal(provokeFixture(simulation,pose,8,10),false);
+  assert.equal(provokeFixture(simulation,pose,81,10),true);
+  animal.hp=0.5;
+  assert.equal(provokeFixture(simulation,pose,81,10),false);
+  assert.equal(shots.length,1);
+  const [shooter,shot]=shots[0];
+  assert.equal(shooter.id,'traveller');
+  assert.equal(pose.yaw,0);
+  assert.equal(shot.id,'wpn_pm');
+  assert.ok(Math.abs(Math.hypot(...shot.ray.slice(3))-1)<1e-6);
+});
 
 test('native combat requires explicit opt-in and a fresh root outside an unlocked worker', async (t) => {
   await assert.rejects(runZoneCombatLive({ source: 'unused', root: 'unused' }), /Use --live/);
@@ -89,7 +109,7 @@ test('the Lua fixture binds one stock dog to the requested production proxy and 
       function alife_create(section,_,lvid,gvid)
           assert(section=='simulation_dog' and lvid==4 and gvid==3)
           created=created+1
-          assert(created==1)
+          assert(created<=2 and not entities[30] and not entities[31] and not objects[31])
           local squad = {id=30,name=function() return 'squad' end,section_name=function() return section end}
           entities[30]=squad
           function squad:add_squad_member(dog)
@@ -133,6 +153,10 @@ test('the Lua fixture binds one stock dog to the requested production proxy and 
       tick();tick()
       assert(files['zonem/zone-combat-live-out.txt']:find(' cleared - 1 0 31\nEND\n',1,true))
       assert(not entities[31] and not objects[31] and not files['zonem/attacks.txt'])
+      files['zonem/zone-combat-live-in.txt']=tag..' 4 fight '..key..' 22\n'
+      tick();tick()
+      assert(created==2 and objects[31].filter(objects[31],target))
+      assert(files['zonem/zone-combat-live-out.txt']:find(' 4 l01_escape ready '..key,1,true))
     `);
   } finally { lua.global.close(); }
 });

@@ -152,6 +152,22 @@ export function allocateZoneCombatRoot(sourcePath, rootPath) {
   return { source, root };
 }
 
+// Same PM ray as the single-worker native-combat probe. Only aim at this
+// disposable test's actual animal. Never synthesize its retaliation.
+export function provokeFixture(simulation, pose, source, now) {
+  const animal = simulation.view(pose, now).find(row => row.id.startsWith('e' + source + '_'));
+  if (!animal || animal.kind !== 'm' || animal.section !== 'dog_weak' || !(animal.hp > 0.86)) return false;
+  const dx = animal.x-pose.x, dy = animal.y+0.5-(pose.y+1.5), dz = animal.z-pose.z;
+  const d = Math.hypot(dx, dy, dz);
+  if (!(d > 1 && d < 30)) return false;
+  const shooter = { ...pose, id:'traveller', yaw:Math.atan2(-dx,dz) };
+  const shot = { id:'wpn_pm', ray:[pose.x,pose.y+1.5,pose.z,dx/d,dy/d,dz/d] };
+  const contact = simulation.captureShot(shooter, shot, now);
+  if (contact?.authority?.target !== animal.id) return false;
+  simulation.shoot(shooter, shot, now, undefined, contact);
+  return true;
+}
+
 export async function runZoneCombatLive({ live, source: sourcePath, root: rootPath, spawn, signal } = {}) {
   if (live !== true || !sourcePath || !rootPath) throw Error('Use --live --source STOPPED_WORKER --root NEW_DIRECTORY [--spawn STOCK_ALL_SPAWN]');
   if (process.platform !== 'win32') throw Error('The native zone combat probe requires Windows');
@@ -163,7 +179,7 @@ export async function runZoneCombatLive({ live, source: sourcePath, root: rootPa
   const transport = createCertificate(host);
   const profiles = Object.fromEntries(roles.map((id) => [id, { id, token: accounts[id], secure: true, caPem: transport.cert }]));
   const report = { version: 1, ok: false, nativeHits: [], stops: {} };
-  const games = {}, workerDirs = {};
+  const games = {}, workerDirs = {}, simulations = {};
   const encounter = new AbortController();
   const combatSignal = signal ? AbortSignal.any([signal, encounter.signal]) : encounter.signal;
   let server, zones, encounterTask;
@@ -198,20 +214,30 @@ export async function runZoneCombatLive({ live, source: sourcePath, root: rootPa
       const [, id, ready, delta] = status?.split(' ') ?? [];
       if (ready === 'true' && between(+id, 1, 65534) && +delta <= 0.65) return { key, id: +id, other: rows.filter((row) => row.key !== key).map((row) => row.key) };
     }, { signal: combatSignal, timeoutMs: 12_000 });
+    // A wounded dog may leave the crossing before the visitor returns.
+    // Retire only our own fixture and require a new native attack on each visit.
+    if (sequence[level] > 0) {
+      const prior = await command(level, 'clear', '-', 0, combatSignal);
+      await waitFor(level + ' previous fixture release',
+        () => receipt(level, prior)?.state === 'cleared', { signal: combatSignal, timeoutMs: 18_000 });
+    }
     const floor = Math.max(0, ...attacks(mailbox(level, 'attacks.txt')).map(({ seq }) => seq));
     const seq = await command(level, 'fight', target.key, target.id, combatSignal);
     const native = await waitFor(`${phase} native encounter binding`, () => receipt(level, seq), { signal: combatSignal, timeoutMs: 20_000 });
     assert.equal(native.state, 'ready');
     assert.equal(native.proxy, target.id);
     assert.equal(native.key, target.key);
+    let attempted = false;
     const hit = await waitFor(`${phase} native dog hit`, () => {
       const population = mailbox(level, 'population-out.txt');
       if (!population?.endsWith('\nEND\n')) return;
       assert.ok(!population.includes(`\nn e${native.proxy}_`) && !population.includes(`\nn e${native.actor}_`), 'Private actor or combat proxy entered the population stream');
       if (!population.includes(`\nn e${native.source}_`)) return;
-      return matchLiveCombatStrike(mailbox(level, 'attacks.txt'), native, floor, target.other);
+      const strike = matchLiveCombatStrike(mailbox(level, 'attacks.txt'), native, floor, target.other);
+      if (!strike && !attempted) attempted = provokeFixture(simulations[level],pose,native.source,performance.now());
+      return strike;
     }, { signal: combatSignal, timeoutMs: 30_000 });
-    report.nativeHits.push({ phase, level, seq: hit.seq, source: hit.source, proxy: native.proxy, type: hit.type });
+    report.nativeHits.push({ phase, level, attempted, seq: hit.seq, source: hit.source, proxy: native.proxy, type: hit.type });
     return { seq: hit.seq, source: hit.source };
   }
 
@@ -242,7 +268,8 @@ export async function runZoneCombatLive({ live, source: sourcePath, root: rootPa
       world.checkpoint(roles.map((id) => ({ characterId: world.character(id).id, pose: { id, ...zoneCombatSpawns[id] } })));
     } finally { db.close(); }
     zones = createZones({ async start(level) {
-      const worker = await startWorker(games[level], { level, persist: true, spawnPath: spawn });
+      // Match the dedicated npcCombat startup path, including per-peer visibility.
+      const worker = await startWorker(games[level], { level, persist: true, spawnPath: spawn, peerVision: true });
       let simulation;
       async function stop() {
         try {
@@ -259,7 +286,7 @@ export async function runZoneCombatLive({ live, source: sourcePath, root: rootPa
         }
       }
       try {
-        simulation = connectSimulation(worker.dir, level, { npcCombat: true });
+        simulation = simulations[level] = connectSimulation(worker.dir, level, { npcCombat: true });
         await waitFor(`${level} native population`, () => {
           if (worker.child.exitCode !== null || worker.child.signalCode !== null) throw Error(`${level} worker exited`);
           return simulation.ready();
@@ -279,8 +306,9 @@ export async function runZoneCombatLive({ live, source: sourcePath, root: rootPa
       report.nativeHits.map(({ phase, seq, source }) => [phase, seq, source]));
     assert.equal(server.stats().rejected, 0);
   } catch (error) {
-    report.error = error.message;
-    throw error;
+    const reason = combatSignal.aborted && combatSignal.reason instanceof Error ? combatSignal.reason : error;
+    report.error = reason.message;
+    throw reason;
   } finally {
     encounter.abort();
     await encounterTask;

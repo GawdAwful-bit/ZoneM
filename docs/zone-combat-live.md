@@ -26,4 +26,10 @@ The admin test covers server control routing and the fixture controllers' acknow
 node --test --test-concurrency=1 test/zone-combat-live.test.mjs test/admin-playtest.test.mjs test/zone-combat.test.mjs
 ```
 
-The targeted tests exercise root guards, hit and receipt matching, real TLS admin routing, the Lua hook with mocked stock APIs, and the existing deterministic TCP transfer fixture. Native worker execution was left for the opted-in disposable run.
+The targeted tests exercise root guards, hit and receipt matching, real TLS admin routing, the Lua hook with mocked stock APIs, and the existing deterministic TCP transfer fixture. Eleven tests passed across these three suites.
+
+## Native run
+
+The enemy usefulness callback filters eligible targets. It did not reliably provoke stationary dog encounters. The disposable workers now enable the managed combat vision path. Once the fixture is online the harness may fire one PM round from the ready proxy via the production simulation ray and damage path, only if the healthy fixture dog is the verified first contact. Each new visit requires the previous fixture and its squad to leave the simulation before a replacement is created.
+
+Two Windows DX11 workers with two TLS controllers passed four visits. Cordon and Garbage each produced melee sequence 1, followed by sequence 2 in Garbage after a fresh login and in Cordon after returning. All four consumed the expected source and destination. Both workers saved and exited normally. This proves retaliation and isolation under controlled targeting. Passive acquisition, player-side weapon use, visual feedback, rollback and a process restart are outside this run.

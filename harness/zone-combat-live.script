@@ -113,6 +113,12 @@ local function poll(actor, sim)
         return
     end
 
+    -- Repeat visits start only after the preceding probe-owned squad has
+    -- fully gone offline and its native and online identities are both gone.
+    if releasing then
+        if owned(sim, group) or owned(sim, member) or dog then return end
+        group, member, releasing = nil, nil, nil
+    end
     local target = lookup_proxy(actor)
     if not target then
         if dog and dog:alive() then dog:set_enemy_callback(reject_enemy) end
