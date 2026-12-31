@@ -82,6 +82,7 @@ for (const file of [
   'travel.mjs',
   'portals.mjs',
   'receipt-journal.mjs',
+  'receipt-recovery.mjs',
   'simulation.mjs',
   'squad-publication.mjs',
   'training.mjs',

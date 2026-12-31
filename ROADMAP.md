@@ -157,7 +157,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Recover a three-member [squad handoff across two interrupted fixture processes](docs/squad-reconcile.md) and prevent shared membership across squads, including after database upgrade. Native integration remains open.
 - [x] [Check native squad ownership](docs/squad-roster-live.md) with two copies of a native checkpoint and an owner restart. Only the bound worker published the tracked squad in the harness.
 - [x] [Bind managed squad publication to the dedicated host](docs/squad-publication.md#dedicated-server-setting) across restarts and reject duplicate ownership after a worker directory copy. This requires explicit roster registration.
-- [x] Add [inline worker squad evidence](docs/squad-publication.md) to the managed simulation adapter. An opt-in worker must demonstrate current ownership before publishing tagged members. Live pairing pending.
+- [x] Add [inline worker squad evidence](docs/squad-publication.md) to the managed simulation adapter. A native pair passed five checks through an owner restart. Only the original worker published the three tagged members. Both retained unrelated NPCs.
 - [ ] Unify the underlying ALife worlds before relying on cross-map NPC identity, squad migration, story state or durable corpses. Verify native trigger contact on remaining routes, quest gates and paired travel beyond the enabled routes.
 - [x] Trace the pinned engine startup and [check native build prerequisites and graphics imports](docs/engine.md).
 - [x] Compile a [pinned Monolith DX11 baseline and measure live graphics dependencies](docs/native-engine.md).
@@ -216,7 +216,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Test the [stash request adapter](docs/stash-world.md) with trusted sessions and a verified backpack.
 - [x] Connect the [opt-in server handler](docs/stash-network.md) and [client bridge](docs/stash-bridge.md) over TLS. Verify a lost response and a reconnect create only one stash in SQLite. This test uses simulated game and worker mailboxes. Native custody and projection are still required before enabling the feature.
 - [x] Exercise an isolated [pending receipt journal](docs/receipt-journal.md) across process exit and commit retries. Worker recovery and native save coordination remain open.
-- [x] Exercise an opt-in [receipt journal in the simulation mailbox](docs/receipt-journal.md). Managed startup recovery and definitive negative replies remain open.
+- [x] Exercise an opt-in [receipt journal in the simulation mailbox](docs/receipt-journal.md). [Managed startup recovery](docs/receipt-journal.md#managed-persistent-startup) now verifies a matching shutdown checkpoint before crediting a claimant. Definitive negative replies and abrupt worker loss remain open.
 - [ ] Implement the remaining native inventory integration for equipment, containers, pickups, drops and transfers. Race two clients for the same item and test disconnects mid-transfer.
 - [x] Gate PM damage on matching magazine evidence and exercise delayed observations, replay rejection and reloads. [Shot policy](docs/shot-policy.md)
 - [x] Require magazine evidence and compatible reserve counts across weapon sections. [Policy tests](test/scene.test.mjs)

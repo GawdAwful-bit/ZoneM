@@ -377,10 +377,12 @@ async function fingerprintGeneration(saves, level, stem, mode, current) {
   return next;
 }
 
-export async function startWorker(root, { level = 'l01_escape', persist = false, spawnPath, peerBones = false, peerVision = false, squadTracking = false, workerClock = 'off', authorizeBoot } = {}) {
+export async function startWorker(root, { level = 'l01_escape', persist = false, spawnPath, peerBones = false, peerVision = false, squadTracking = false, workerClock = 'off', authorizeBoot, recoverReceipts } = {}) {
   const location = startLocations.get(level);
   if (!location) throw Error('Unsupported worker level');
   if (typeof persist !== 'boolean') throw Error('Worker persist must be a boolean.');
+  if (recoverReceipts !== undefined && (!persist || typeof recoverReceipts !== 'function'))
+    throw Error('Native receipt recovery requires a persistent worker and a recovery function.');
   if (!['off','observe','align'].includes(workerClock)) throw Error('Invalid worker clock policy');
   if (typeof squadTracking !== 'boolean' || (squadTracking && !persist)) throw Error('Squad tracking requires a persistent worker.');
   if (typeof peerVision !== 'boolean') throw Error('Worker peerVision must be a boolean.');
@@ -409,6 +411,9 @@ export async function startWorker(root, { level = 'l01_escape', persist = false,
     journal = join(saves, `.zonem-${level}-cleanup.json`);
     if (persist) {
       current = await resumeSave(saves, manifest, level);
+      if (recoverReceipts && recoverReceipts({ dir, level, checkpoint: current && {
+        stem: current.stem, marshaled: current.companion !== null,
+      } }) !== true) throw Error('Native receipt recovery did not authorize mailbox reset');
       finishSaveCleanup(saves, journal, level, current);
       for (const path of [manifest + '.tmp', journal + '.tmp']) {
         if (!entry(path)) continue;
@@ -659,7 +664,8 @@ export async function startWorker(root, { level = 'l01_escape', persist = false,
       if (saveError || cleanupError) throw saveError ?? cleanupError;
     })());
   }
-  return { dir, snapshot, stop, child, ...(squadTracking && {squadEpoch:epoch}), ...(workerClock!=='off' && {clockEpoch:epoch}) };
+  return { dir, snapshot, stop, child, ...(squadTracking && {squadEpoch:epoch}), ...(workerClock!=='off' && {clockEpoch:epoch}),
+    ...(recoverReceipts && {receiptEpoch:epoch}) };
 }
 
 if (import.meta.main) {
