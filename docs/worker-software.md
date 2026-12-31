@@ -8,7 +8,7 @@ The pinned R4 worker can opt into a software-adapter candidate. It keeps the hid
 - xrRazom retains the temporary hardware test and creates the actual hardware device separately before `CreateSwapChainForHwnd`. Its output list expects an `IDXGIOutput`. The worker's software branch provides the existing window's client size as the sole video mode and avoids output-dependent fullscreen changes. [xrRazom capability test](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/Layers/xrRenderPC_R4/r2_test_hw.cpp#L22-L105) · [xrRazom real device](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/Layers/xrRenderDX10/dx10HW.cpp#L556-L585)
 - Pinned Monolith selects a monitor adapter in `CHW::CreateD3D`, then requests a hardware device with a null adapter. The WARP branch returns before PerfHUD or monitor-adapter enumeration and validates the software adapter before normal resource creation. It keeps resize-buffer and view handling. The windowed SDR branch avoids display-mode switching, color-space overrides and desktop gamma queries. It also bypasses optional Streamline and FSR initialization and uses the existing native-resolution fallback. [Adapter selection](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f8/src/Layers/xrRenderDX10/dx10HW.cpp#L137-L237) · [Device and chain](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f8/src/Layers/xrRenderDX10/dx10HW.cpp#L551-L612) · [Desktop gamma](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f8/src/Layers/xrRender/xr_effgamma.cpp#L6-L23) · [Optional upscalers](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f8/src/Layers/xrRenderPC_R4/r4.cpp#L546-L569)
 
-The [native build matrix](https://github.com/GawdAwful-bit/ZoneM/actions/runs/52946289163) compiled all four configurations. The downloaded worker passed the archive hash, executable and license checks. WARP startup and CPU cost still require a native trial.
+The [native build matrix](https://github.com/GawdAwful-bit/ZoneM/actions/runs/52946289163) compiled all four configurations. The downloaded worker passed the archive hash, executable and license checks. The native startup checks below cover this artifact.
 
 ## Build a disposable candidate
 
@@ -61,4 +61,16 @@ The gate requires the actual device to match the requested hardware or software 
 
 ## Verification
 
-`node --test test/worker-software.test.mjs` passed all three focused tests on Windows. They use only pinned blobs in a disposable checkout layout and synthetic logs. The source test composes the worker patch, compatibility probe, and precache experiment, verifies the hardware/software branches and checks refusal of drift and linked files. No engine or compiler ran, so WARP startup, lighting and gameplay parity are unverified.
+`node --test test/worker-software.test.mjs` passed all three focused tests on Windows. They use only pinned blobs in a disposable checkout layout and synthetic logs. The source test composes the worker patch, compatibility probe, and precache experiment, verifies the hardware/software branches and checks refusal of drift and linked files. Those source tests alone cannot verify engine startup.
+
+## Native comparison on December 31
+
+The same pinned worker package ran the private combat checkpoint test on Windows in these configurations, with the DX11 capability shortcut enabled. Each trial owns a fresh worker directory and restores a corpse in a second process. All three verified that the dead NPC survived restart and the temporary targeting stand-in was absent. Times include two boots and the harness. These are single observations.
+
+| Adapter | Intermediate precache draws | Elapsed | Steady worker marker on restore |
+| --- | --- | ---: | --- |
+| Hardware | Standard | 51.7 s | Yes |
+| WARP | Standard | 47.4 s | No, test stopped during precache |
+| WARP | Reduced | 44.5 s | Yes |
+
+The last case passed `harness/worker-software.mjs --require-ready` on the closed restore log. The adapter was software without an output, feature level B100, with a windowed swap chain and the steady rendering suppression marker. The precache verifier matched a 60-frame plan with 4 device frames and 56 CPU updates. A process sample exceeded 14 GiB of private memory during startup. The combined experiment is not enabled by default. A Windows display stack, GPU-independent machine test, resource measurements and gameplay checks are still relevant. This remains a renderer-backed worker.
