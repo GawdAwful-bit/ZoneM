@@ -2127,6 +2127,11 @@ local function crowd_sample(now)
     f:write(string.format('ZMC1 %s %d %d %d %d\ndt',crowd.token,crowd.seq,crowd.frame,now,crowd.errors))
     for _,ms in ipairs(crowd.samples) do f:write(' ',ms) end
     f:write('\n')
+    -- Read only. No forced GC or change to Monolith's own collection schedule.
+    local measured,kib=pcall(collectgarbage,'count')
+    if measured and type(kib)=='number' and kib>=0 and kib<4294967296 then
+        f:write(string.format('heap %d\n',math.floor(kib)))
+    end
     if ok then for _,row in ipairs(rows) do f:write(row,'\n') end end
     f:write('END\n')
     f:close()

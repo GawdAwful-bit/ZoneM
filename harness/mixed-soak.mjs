@@ -114,6 +114,7 @@ function observerReport(observer, botIds, now) {
     networkBots: count(state?.players, (row) => botIds.has(row.id)),
     movingBots: [...observer.motion.values()].filter((movement) => movement.moved).length,
     npcRows: client.scene?.rows?.length ?? null,
+    ...(frame?.luaKiB!==undefined && {luaKiB:frame.luaKiB}),
     expectedBots: count(frame?.peers, (row) => row.expected && botIds.has(row.id)),
     visibleBots: count(frame?.peers, (row) => row.visible && botIds.has(row.id)),
     peakVisibleBots: observer.peakVisible, missedBatches: observer.missed ?? 0,

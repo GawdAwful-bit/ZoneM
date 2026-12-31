@@ -3,16 +3,49 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { Lua } from 'wasmoon-lua5.1';
 import { measureWalk, parseCrowdArgs, crowdHealth, readCrowdFrame, runCrowd } from '../harness/crowd.mjs';
 import { cordonSpawn } from '../src/world.mjs';
 
 const token = 'a'.repeat(32);
+
+test('real test-only crowd observer records heap size without requesting collection',async()=>{
+  const script=readFileSync('client/gamedata/scripts/zonem.script','utf8');
+  const start=script.indexOf('local crowd, next_probe');
+  const lua=await Lua.create();
+  try {
+    const raw=await lua.doString(String.raw`
+      local function read_file(name)
+        if name=='test.flag' then return '' end
+        if name=='crowd-token.txt' then return string.rep('a',32)..'\n' end
+      end
+      local function path(name) return name end
+      local zonem_render={crowd_rows=function() return {'p alpha 1 1 1 1'} end}
+      local mode,output=nil,''
+      local function collectgarbage(arg) mode=arg;return 248.75 end
+      io.open=function() return {
+        write=function(_,...) output=output..table.concat({...}) end,close=function() end
+      } end
+      ${script.slice(start,script.indexOf('local function update()',start))}
+      crowd_sample(0);crowd_sample(200)
+      assert(mode=='count')
+      return output
+    `);
+    const result=readCrowdFrame(raw,token);
+    assert.equal(result.luaKiB,248);
+    assert.equal(result.peers[0].id,'alpha');
+  } finally {lua.global.close()}
+});
 const frame = (...rows) => `ZMC1 ${token} 1 4 200 0\ndt 49 50 0 51\n${rows.map((row) => row + '\n').join('')}END\n`;
 
 test('reads only complete telemetry for the test token and validates attachment hierarchy', () => {
   assert.equal(readCrowdFrame(frame().slice(0, -1), token), undefined);
   assert.equal(readCrowdFrame(frame(), 'b'.repeat(32)), undefined);
   assert.deepEqual(readCrowdFrame(frame(), token).durations, [49, 50, 0, 51]);
+  assert.equal(readCrowdFrame(frame(),token).luaKiB,undefined);
+  assert.equal(readCrowdFrame(frame('heap 35100','p alpha 1 1 1 1'),token).luaKiB,35100);
+  assert.throws(()=>readCrowdFrame(frame('heap 4294967296'),token),/heap/);
+  assert.throws(()=>readCrowdFrame(frame('heap 10','heap 11'),token),/peer row/);
   assert.throws(() => readCrowdFrame(frame('p crowd-0001 1 0 1 0'), token), /hierarchy/);
   assert.throws(() => readCrowdFrame(frame('p crowd-0001 1 1 1 1', 'p crowd-0001 1 1 1 1'), token), /peer row/);
   assert.throws(() => readCrowdFrame(frame().replace('49', '60001'), token), /timing/);

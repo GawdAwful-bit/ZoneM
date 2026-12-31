@@ -35,6 +35,12 @@ export function readCrowdFrame(text, token) {
   if (dt !== 'dt' || durations.length > 256 || durations.some((value) =>
     !/^\d+(?:\.\d+)?$/.test(value) || !Number.isFinite(Number(value)) || Number(value) > 60000))
     throw Error('Invalid crowd timing samples');
+  let luaKiB;
+  if(rows[0]?.startsWith('heap ')) {
+    const raw=rows.shift().slice(5);
+    if(!boundedInt(raw) || Number(raw)>=4294967296)throw Error('Invalid Lua heap reading');
+    luaKiB=Number(raw);
+  }
   if (rows.length > 128) throw Error('Too many crowd telemetry rows');
   const ids = new Set();
   const peers = rows.map((row) => {
@@ -46,7 +52,7 @@ export function readCrowdFrame(text, token) {
     if (visible > body || body > root) throw Error('Invalid crowd attachment hierarchy');
     return { id, expected, root, body, visible };
   });
-  return { seq, frame, engineMs, errors, durations: durations.map(Number), peers };
+  return { seq, frame, engineMs, errors, durations: durations.map(Number), peers, ...(luaKiB!==undefined && {luaKiB}) };
 }
 
 export function crowdHealth(frame, count, recentRosters) {

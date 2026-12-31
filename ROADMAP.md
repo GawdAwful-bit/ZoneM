@@ -260,6 +260,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] [Run two real Monolith clients alongside six simulated peers](docs/mixed-soak.md#live-two-client-results). Measure frame intervals and NPC holds, churn individual connections and recover the entire cohort from a shared outage.
 - [x] Run the [native resource preflight](docs/native-resources.md) on Windows against the running worker and separate system and test volumes.
 - [x] Repeat a [125-minute native Cordon soak](docs/soak.md#065-repeat-on-december-31) at 64 synthetic connections. Both phases averaged 19.94 Hz with no stream failures. See the latency outliers before choosing a capacity.
+- [x] [Record per-process CPU and memory](docs/native-usage.md) alongside the paired crowd test, separating worker restarts and preserving incomplete intervals. New Lua heap telemetry awaits native verification.
 - [ ] Measure CPU, memory, bandwidth, tick latency and client frame time across spread-out and crowded populations with real world simulation enabled. Establish an initial supported population from measured budgets.
 - [x] Add a [bounded soak harness](docs/soak.md) for simulated movement, churn, stalled readers, mixed replication and telemetry.
 - [x] Complete a [two-hour local host run](docs/soak.md#two-hour-local-host-run) with 64 synthetic connections and one real simulation. Both hours finished with zero stream failures. Investigate 52 tick overruns.
