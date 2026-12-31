@@ -259,7 +259,7 @@ const updater = () =>
 // In the stock 1.5.3 DX11 weapon-dot shader, p_flat already supplies
 // TEXCOORD0. Some variations fail compilation with X3536 on a cold cache.
 // Derive the loose file locally from the operator's verified archive.
-export function stageWeaponShader(root) {
+export function stageWeaponShader(root, { terrain = false } = {}) {
   const nothing = () => {};
   const stock = join(root, 'db', 'shaders.db0');
   const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -276,15 +276,32 @@ export function stageWeaponShader(root) {
     if (!existsSync(directory)) mkdirSync(directory);
     if (!lstatSync(directory).isDirectory()) throw Error('Expected a local shader directory');
   }
-  const file = join(directory,'models_lfo_light_dot_weapons.ps');
-  if (existsSync(file)) return nothing;
-  writeFileSync(file,bytes,{flag:'wx'});
-  const original = lstatSync(file,{bigint:true});
-  return () => {
-    const current = lstatSync(file,{throwIfNoEntry:false,bigint:true});
-    if (current?.isFile() && current.ino===original.ino && current.dev===original.dev &&
-        current.size===original.size && readFileSync(file).equals(bytes)) unlinkSync(file);
-  };
+  const staged = [];
+  function stage(name, data) {
+    const file = join(directory,name);
+    if (lstatSync(file,{throwIfNoEntry:false})) return;
+    writeFileSync(file,data,{flag:'wx'});
+    staged.push({file, data, original:lstatSync(file,{bigint:true})});
+  }
+  function restore() {
+    for (const {file,data,original} of staged) {
+      const current = lstatSync(file,{throwIfNoEntry:false,bigint:true});
+      if (current?.isFile() && current.ino===original.ino && current.dev===original.dev &&
+          current.size===original.size && readFileSync(file).equals(data)) unlinkSync(file);
+    }
+  }
+  try {
+    stage('models_lfo_light_dot_weapons.ps',bytes);
+    // R4 selects a third landscape pass beyond 240 m even without SSFX.
+    // Use the stock middle-distance pixel shader with the same base vertex
+    // shader instead of Monolith's single-output screen-space fallback.
+    if (terrain && !existsSync(join(directory,'deffer_terrain_high_flat_d.ps')))
+      stage('deffer_terrain_low_flat.ps', Buffer.from('#include "deffer_impl_flat.ps"\r\n'));
+    return restore;
+  } catch (error) {
+    restore();
+    throw error;
+  }
 }
 
 export function prepareGame(root) {
@@ -320,7 +337,7 @@ export function prepareGame(root) {
     restoreShader?.();
   };
   try {
-    restoreShader=stageWeaponShader(root);
+    restoreShader=stageWeaponShader(root,{terrain:true});
     writeFileSync(
       settings,
       [

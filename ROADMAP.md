@@ -58,6 +58,8 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Exercise failed downloads, stale partial imports and retries with [installer fixtures](test/installer.test.mjs). Reject [incompatible builds](test/playtest.test.mjs) before launch. Keep game archives, credentials, settings and saves out of distribution.
 - [x] Run two independent archive imports with the packaged bridges and server core on one PC. Both fresh DX11 clients passed all 19 [paired checks](docs/pair-setup.md#verified-package-run).
 - [x] Exercise the [offline Windows update and rollback](docs/update-rehearsal.md), including signature rejection, a locked executable and preservation of profile and invite fixtures.
+- [x] Check the stock DX11 distant landscape pass in a real game and replace the missing shader fallback using the local stock shader. [Terrain diagnostics](docs/terrain.md)
+- [ ] Verify the reported black Cordon patches and invisible Garbage terrain on the affected RTX 4070.
 - [ ] Verify two clean PCs joining a separately installed server through the launcher without editing files or using developer tools.
 
 ## 1C. Official browser and persistent identities · v0.3 playtest

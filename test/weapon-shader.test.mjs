@@ -40,3 +40,31 @@ test('local pinned DX11 archive produces a temporary shader and preserves operat
     stageWeaponShader(root)();
     assert.equal(readFileSync(shader,'utf8'),'operator customization');
   });
+
+test('stock terrain reuses the existing deferred pass without touching custom terrain or weapon shaders',
+  {skip:!existsSync(localArchive)},t=>{
+    const {root,archive,shader}=setup(t);
+    const low=join(root,'gamedata/shaders/r3/deffer_terrain_low_flat.ps');
+    const high=join(root,'gamedata/shaders/r3/deffer_terrain_high_flat_d.ps');
+    const stage=()=>stageWeaponShader(root,{terrain:true});
+    writeFileSync(archive,Buffer.alloc(935729));
+    stage()();
+    assert.ok(!existsSync(low));
+    copyFileSync(localArchive,archive);
+    const restore=stage();
+    assert.equal(readFileSync(low,'utf8').trim(),'#include "deffer_impl_flat.ps"');
+    restore();
+    assert.ok(!existsSync(low));
+    writeFileSync(shader,'own weapon');
+    const cleanup=stage();
+    writeFileSync(low,'own terrain');
+    cleanup();
+    stage()();
+    assert.equal(readFileSync(low,'utf8'),'own terrain');
+    assert.equal(readFileSync(shader,'utf8'),'own weapon');
+    rmSync(low);
+    writeFileSync(high,'ssfx');
+    const end=stage();
+    assert.ok(!existsSync(low));
+    end();
+  });

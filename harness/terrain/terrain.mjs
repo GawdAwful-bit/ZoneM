@@ -34,6 +34,7 @@ export function terrainReport(root) {
       'Last supported map in log '+(maps.at(-1)?.[1] ?? 'unknown'));
     const missing = log.match(/^!.*?can't find texture[^\n]*/gmi) ?? [];
     lines.push('Missing textures '+missing.length+'   Terrain or detail '+missing.filter(l => /terrain|detail|grnd/i.test(l)).length);
+    lines.push('Terrain shader fallbacks '+(log.match(/deffer_terrain_\w+\.ps is missing\. Replace with stub_default\.ps/gi)?.length ?? 0));
     const failures = [...log.matchAll(/Texture load HRESULT:\s*(0x[\da-f]{8})/gi)];
     lines.push('Texture load failures '+failures.length+(failures.length ? '   '+failures[0][1] : ''),
       'Shader errors '+(log.match(/^.*(?:error X\d{4}|shader compilation failed|failed to compile shader)/gmi)?.length ?? 0));
