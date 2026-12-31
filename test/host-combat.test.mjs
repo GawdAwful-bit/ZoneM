@@ -4,6 +4,7 @@ import {mkdtempSync,rmSync,writeFileSync,readFileSync,existsSync} from 'node:fs'
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {setTimeout as wait} from 'node:timers/promises';
+import {Lua} from 'wasmoon-lua5.1';
 import {connectSimulation} from '../src/simulation.mjs';
 
 test('host attacks stay scoped to an active player, zone and session',async t=>{
@@ -36,4 +37,87 @@ test('host attacks stay scoped to an active player, zone and session',async t=>{
   deliver(4);
   await wait(180);
   assert.deepEqual(poll(a),[]);
+});
+
+test('native hits carry the target revision from capture, even when a newer snapshot arrives before publication', async () => {
+  const lua = await Lua.create();
+  try {
+    lua.ctx.targetsSource = readFileSync(new URL('../dedicated/zonem_targets.script', import.meta.url), 'utf8');
+    lua.ctx.hostSource = readFileSync(new URL('../dedicated/zonem_host.script', import.meta.url), 'utf8');
+    await lua.doString(String.raw`
+      local now, callbacks, files = 0, {}, {}
+      local key = string.rep('a', 32)
+      local function no_op() end
+      local function empty() return function() end end
+      local pos = {x=0,y=0,z=0,distance_to=function() return 0 end}
+      local function vector_at(x,y,z)
+          return {x=x,y=y,z=z,distance_to=function() return 0 end}
+      end
+      function vector() return {set=function(_,x,y,z) return vector_at(x,y,z) end} end
+      local actor = {id=function() return 1 end,alive=function() return true end,
+          game_vertex_id=function() return 3 end,character_community=function() return 'actor_stalker' end,
+          position=function() return pos end}
+      local proxy = {id=function() return 2 end,name=function() return 'proxy' end,
+          section=function() return 'sim_default_stalker_0' end,alive=function() return true end,
+          position=function() return pos end,set_movement_hold=no_op,enable_vision=no_op,
+          set_enemy_callback=no_op,take_items_enabled=no_op,set_enable_movement_collision=no_op,
+          set_nonscript_usable=no_op,death_sound_enabled=no_op,set_npc_position=no_op}
+      local server = {id=2,online=true,name=proxy.name,section_name=proxy.section,
+          brain=function() return {can_choose_alife_tasks=no_op} end}
+      local registered
+      local sim = {object=function(_,id) if registered and id==2 then return server end end,
+          register=function() registered=true; callbacks.npc_on_net_spawn(proxy,server) end,
+          get_children=empty,set_switch_online=no_op,set_switch_offline=no_op,
+          switch_distance=function() return 2000 end}
+      function alife() return sim end
+      function alife_create() return server end
+      db = {actor=actor,storage={}}
+      level = {name=function() return 'l01_escape' end,vertex_id=function() return 1 end,
+          object_by_id=function(id) if registered and id==2 then return proxy end end}
+      ini_sys = {r_float_ex=function() return 2000 end}
+      hit = {fire_wound=1,wound=2,strike=3}
+      local bandit = {id=function() return 9 end,is_stalker=function() return true end}
+      function CAI_Stalker__BeforeHitCallback() return true end
+      function RegisterScriptCallback(event, fn) callbacks[event] = fn end
+      function time_global() return now end
+      function getFS() return {update_path=function(_,_,name) return name end} end
+      io.open = function(name, mode)
+          if mode=='rb' then
+              if not files[name] then return end
+              return {read=function() return files[name] end,close=function() return true end}
+          end
+          return {write=function(_,...) files[name]=table.concat({...}); return true end,close=function() return true end}
+      end
+      zonem_targets = assert(loadstring(targetsSource .. '\nreturn {start=start}'))()
+      assert(loadstring(hostSource))()
+      on_game_start()
+      files['zonem/worker-level.txt']='l01_escape\n'
+      local function publish(revision, timed)
+          files['zonem/targets.txt'] = revision .. '\n' .. key .. ' 0 0 0\n' ..
+              (timed and 'strike-origin 1\n' or '') .. 'END\n'
+          now = now + 100
+          callbacks.actor_on_update()
+          assert(not files['zonem/worker-error.txt'], files['zonem/worker-error.txt'])
+      end
+      local function capture()
+          local event = {power=0.2,draftsman=bandit,type=hit.fire_wound,direction={x=1,y=0,z=0}}
+          assert(CAI_Stalker__BeforeHitCallback(proxy,event,0) == false)
+      end
+      publish(40)
+      capture()
+      publish(41, true)
+      local legacy = assert(files['zonem/attacks.txt']:match('^([^\n]+)\nEND\n$'))
+      local fields = 0
+      for _ in legacy:gmatch('%S+') do fields = fields + 1 end
+      assert(fields == 8)
+      capture()
+      publish(42, true)
+      assert(files['zonem/attacks.txt']:match('\n2 .- 41\nEND\n$'))
+      capture()
+      publish(43, true)
+      assert(files['zonem/attacks.txt']:match(' 41\n3 .- 42\nEND\n$'))
+    `);
+  } finally {
+    lua.global.close();
+  }
 });

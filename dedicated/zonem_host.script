@@ -69,7 +69,10 @@ local function target_step(now)
     end
     if not targets and #peers==0 then return end
     if not targets then targets=assert(zonem_targets.start(worker_in_zone)) end
-    local batch=targets.update(peers,now)
+    -- Older connectors omit the optional capability line and receive the
+    -- original eight-field attacks.
+    local revision=target_rows and target_rows:match('\nstrike%-origin 1\nEND\n$') and target_seq
+    local batch=targets.update(peers,now,revision)
     local debug=io.open(path('target-status.txt'),'wb')
     if debug then
         for _,p in ipairs(peers) do
@@ -87,7 +90,9 @@ local function target_step(now)
         -- Proxy managers are recreated after a live save. Keep the mailbox
         -- sequence monotonic for the server's existing attack reader.
         attack_sequence=attack_sequence+1
-        attacks[#attacks+1]=string.format('%d %s %d %.7f %d %.7f %.7f %.7f',attack_sequence,a.target,a.source,a.power,a.hitType,d[1],d[2],d[3])
+        local line=string.format('%d %s %d %.7f %d %.7f %.7f %.7f',attack_sequence,a.target,a.source,a.power,a.hitType,d[1],d[2],d[3])
+        if a.revision then line=line..' '..a.revision end
+        attacks[#attacks+1]=line
         if #attacks>64 then table.remove(attacks,1) end
     end
     local f=io.open(path('attacks.txt'),'wb')

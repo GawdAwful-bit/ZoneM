@@ -43,6 +43,9 @@ test('competing claims serialize through one private worker and only the first p
   sim.loot(p,action,performance.now());
   sim.loot(other,action,performance.now());
   await until(()=>command()==='1 inspect body -');
+  reply('1 list i-77-1,bandage,1');
+  await sleep(120);
+  assert.equal(command(),'1 inspect body -');
   reply('1 list i-77-1,bandage,1,0.9,0');
   await until(()=>command()==='2 inspect body -');
   reply('2 list i-77-1,bandage,1,0.9,0');
@@ -53,6 +56,11 @@ test('competing claims serialize through one private worker and only the first p
   for(const actor of [p,other]) sim.loot(actor,claim,performance.now());
   await until(()=>command()==='3 claim body i-77-1');
   assert.equal(view(other).outcome.accepted,false);
+  const previousOutcome=view(p).outcome;
+  reply('3 item bandage 1');
+  await sleep(120);
+  assert.deepEqual(view(p).outcome,previousOutcome);
+  assert.deepEqual(sim.collect('alpha'),[]);
   reply('3 item bandage 1 0.9 0');
   let result;
   await until(()=>(result=sim.collect('alpha')).length);

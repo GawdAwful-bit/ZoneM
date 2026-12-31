@@ -34,6 +34,10 @@ function parseItem(fields) {
 export function parseCorpseList(text) {
   const fields = readLine(text);
   if (!fields) return;
+  return parseList(fields);
+}
+
+function parseList(fields) {
   const [seq, kind, ...encoded] = fields;
   if (kind === 'none' && !encoded.length) return { seq: Number(seq), kind, rows: [] };
   if (kind !== 'list' || !encoded.length || encoded.length > MAX_CORPSE_ROWS) return;
@@ -49,13 +53,23 @@ export function parseCorpseList(text) {
   return { seq: Number(seq), kind, rows };
 }
 
-function parseClaim(text) {
-  const fields = readLine(text);
-  if (!fields) return;
+function parseClaim(fields) {
   const [seq, kind, ...itemFields] = fields;
   if (kind === 'none' && !itemFields.length) return { seq: Number(seq), kind };
   const item = kind === 'item' && parseItem(itemFields);
   if (item) return { seq: Number(seq), kind, item };
+}
+
+export function parseWorkerResult(verb, text) {
+  const fields = readLine(text);
+  if (!fields) return;
+  const [seq, kind] = fields;
+  if (fields.length === 2 && kind === 'error')
+    return { seq: Number(seq), kind: 'none', ...(verb === 'inspect' && { rows: [] }) };
+  if (verb === 'inspect') return parseList(fields);
+  if (verb === 'claim') return parseClaim(fields);
+  if (verb === 'hit' && fields.length === 2 && (kind === 'hit' || kind === 'none'))
+    return { seq: Number(seq), kind };
 }
 
 function sameItem(first, second) {
@@ -190,7 +204,7 @@ export function createCorpseAuthority({
     const operation = operations.get(ticket);
     if (!operation || operation.sentAt === undefined || now < operation.sentAt) return;
     const { session, target, owner, item, verb } = operation;
-    const result = verb === 'inspect' ? parseCorpseList(text) : parseClaim(text);
+    const result = parseWorkerResult(verb, text);
     if (!result || result.seq !== operation.seq) return;
     const entry = sessions.get(session);
     remove(operation);

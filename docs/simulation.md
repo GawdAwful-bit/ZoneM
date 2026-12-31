@@ -93,6 +93,8 @@ Use `--retaliate --geometry <Cordon-geometry>` to require a firing cycle for the
 
 The paired harness accepts `--reactions --family boar` and `--reactions --family flesh`. Both returned to normal movement after a host wound. The boar used critical_hit_head_0. The flesh used critical_hit_torso_0. The two clients measured about 59 cm of head motion on the flesh. These results apply to the tested stock variants.
 
+The two-client hidden-worker run with a stock tushkano_normal killed the target on the first round. Both clients measured a 334 ms death_init and 50 cm of movement over 23 samples. This verifies a lethal transition only. The paired harness now rejects deaths, different hit clips and attack cycles as evidence of nonlethal recovery. Single-map runs also use the same persistent story ownership registry as managed workers.
+
 ### Native reload
 
 Add `--held --firing --reload --rejoin --death` to the paired native scenario. A live 9×18 PM reload increased the magazine from seven to eight with one fewer compatible reserve round. The remote hand moved about 61 cm during the stock reload and resumed the idle cycle. The rejoin stage closes one game and requires its replacement to recover the same inventory from the server and see the same corpse without replaying its death. No ammunition was created for the test. Reload observation is based on the active item's native state, with local stock clip selection. It does not reproduce per-shell timing.

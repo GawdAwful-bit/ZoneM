@@ -78,6 +78,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Verify [lethal transitions](docs/simulation.md#lethal-impacts) for a stalker and blind dog and match a live TT-33 firing cycle to the native bandit that damaged a player.
 - [x] Measure native wound reactions and return to locomotion on [boar and flesh variants](docs/simulation.md#additional-hit-checks).
 - [x] Verify a late game process rejoins the same corpse from the server without replaying its death or receiving a second grant. [Paired harness](harness/playtest.mjs)
+- [x] Verify a Tushkano lethal reaction in two real games. Require both living skeletons to finish a matching hit motion before crediting nonlethal recovery. [Reaction checks](docs/simulation.md#additional-hit-checks)
 - [ ] Verify additional creature families and simultaneous lethal hits. Match attack and corpse poses to host motion, including terrain.
 - [x] Verify that a stock bandit can hit one player on the host and only that client takes native damage. [Experimental targeting](docs/targeting.md).
 - [x] Verify actual ranged return fire from a wounded bandit. Only the exposed game received a ballistic hit and lost health. [Targeting and limits](docs/targeting.md).
@@ -96,6 +97,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Compile a [pinned Monolith DX11 baseline and measure live graphics dependencies](docs/native-engine.md).
 - [x] Compile and inspect the [pinned control and patched DX11 executables](https://github.com/GawdAwful-bit/ZoneM/actions/runs/52895141426) on Windows.
 - [x] Exercise [patched Monolith](docs/worker-mode.md) on Windows. Verify the engine reports steady-state scene drawing and presentation disabled, native combat, two live saves and the same corpse after process interruption.
+- [x] Verify a hidden worker driving a real bandit firing cycle, injury to the exposed player and no damage to the distant teammate. Replay delayed hit rays, stale strikes and interrupted loot writes. [Combat replay](docs/combat-replay.md)
 - [ ] Verify hidden-worker travel and independently targeted combat in two live games. Loading still initializes DX11.
 - [ ] Move the host simulation into a renderer-free runtime and support additional levels. The current host still runs a separate DX11 process.
 - [ ] Assign stable IDs and authoritative lifetimes to objects, NPCs, mutants, anomalies and interactables. Synchronize level transitions and verify extended clock drift, emissions and sleeping.
@@ -108,6 +110,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Verify a [contested transfer over delayed TCP](docs/loot.md) after forced disconnect recovery and a server restart.
 - [x] Restart the dedicated server with a dropped box unclaimed, transfer it once and verify both players’ FMJ reserves after restarting both native games. [Harness](docs/loadout.md)
 - [x] Verify both Anomaly backpack placement paths, native menu transfers and matching object IDs on a [disposable live client](docs/stash-probe.md).
+- [x] Exercise the [worker stash lifecycle](docs/stash-world.md) against an isolated ledger and mock native worker. Live validation and connecting player interactions remain open.
 - [ ] Exercise lethal player damage and interrupted contested transfers. Synchronize existing camps and stashes through native interactions.
 
 - [x] Queue confirmed NPC loot for the authenticated character in SQLite and deduplicate completed deliveries. [Receipts and boundaries](docs/loot.md) and [reconnect tests](test/limits.test.mjs).

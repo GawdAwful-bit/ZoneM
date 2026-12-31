@@ -1,7 +1,7 @@
 // Run against two disposable, fully installed launcher directories and a fresh
 // server package. Exercise the same controller and TLS path as the Join button.
 import { spawnSync } from 'node:child_process';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   existsSync,rmSync,
@@ -18,6 +18,7 @@ import {
 import net from 'node:net';
 import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { recoveredFromHit } from './reaction.mjs';
 import { matches, readRender } from './pair.mjs';
 import { parseArgs } from 'node:util';
 import { createHash } from 'node:crypto';
@@ -124,7 +125,7 @@ for (const path of [
 ])
   cpSync(join(values.server, path), join(root, path), { recursive: true });
 copyFileSync(join(root, 'server.cfg.example'), join(root, 'server.cfg'));
-const { run } = await load(join(root, 'server.mjs'));
+const { run, loadConfig } = await load(join(root, 'server.mjs'));
 const { provision } = await load(join(root, 'provision.mjs'));
 const probe = net.createServer().listen(0, '127.0.0.1');
 await once(probe, 'listening');
@@ -199,7 +200,7 @@ async function issue(c, cmd) {
 const [a, b] = clients;
 const both = () => matches(a, b) && matches(b, a);
 const result = { ok: false, checks, stats: [] };
-let host, worker, simulation, motionTimer, relay;
+let host, worker, simulation, motionTimer, relay, storyWorld;
 const initialPositions = new Map();
 const separation = (p, q) => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z);
 
@@ -269,8 +270,12 @@ try {
   } else if (values.worker) {
     const { startWorker } = await load(join(values.server, 'worker.mjs'));
     const { connectSimulation } = await load(join(root, 'src/simulation.mjs'));
+    const { openStoryWorld } = await load(join(root, 'src/migration.mjs'));
+    const { database } = loadConfig(root);
+    mkdirSync(dirname(database), {recursive:true});
+    storyWorld = openStoryWorld(database);
     worker = await startWorker(values.worker);
-    simulation = connectSimulation(worker.dir,'l01_escape',{npcCombat:values.incoming});
+    simulation = connectSimulation(worker.dir,'l01_escape',{npcCombat:values.incoming,registry:storyWorld.registry});
     console.log('Host simulation PID', worker.child.pid);
     if (values.native)
       motionTimer = setInterval(() => {
@@ -888,7 +893,7 @@ try {
           .filter((l) => l.startsWith('n '))
           .map((l) => {
             const [, id, x, y, z, yaw, hp, kind, section] = l.split(' ');
-            return { id, x: +x, y: +y, z: +z, hp: +hp, kind, section, held:l.split(':').at(-1).startsWith('wpn_') };
+            return { id, x: +x, y: +y, z: +z, hp: +hp, kind, section, held:/:wpn_[a-z0-9_]+(?: |$)/i.test(l) };
           });
       const graph=values.geometry && (await import('../src/geometry.mjs')).loadGeometry(values.geometry);
       async function stage(target, label) {
@@ -1024,8 +1029,7 @@ try {
       if (values.reactions) {
         await check('host-confirmed hit moves both skeletons and returns to a regular cycle',()=>{
           const impacts=clients.map(c=>live(c,result.combat.hitTarget??victim.id)?.reaction);
-          if(!impacts.every(r=>r?.length>0 && r.samples>=2 && r.peak>0.012 && r.phase!=='hit') ||
-              impacts[0].serial!==impacts[1].serial) return false;
+          if(!recoveredFromHit(clients.map(c=>live(c,result.combat.hitTarget??victim.id)))) return false;
           result.combat.reaction=impacts;
           return true;
         },3000);
@@ -1215,6 +1219,7 @@ try {
     console.log('Capsule checks',JSON.stringify(totals));
   }
   simulation?.close();
+  storyWorld?.close();
   await worker?.stop();
   await master?.close();
   for (const c of clients) {

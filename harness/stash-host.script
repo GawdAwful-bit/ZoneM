@@ -1,0 +1,183 @@
+-- Disposable ZoneM worker command handler. The server validates requests and owns lots.
+local stash_tag = "zonem_worker_stash_v1"
+local lot_tag = "zonem_worker_stash_lot_v1"
+local last_epoch, last_nonce, last_written
+
+local function path(file)
+    return getFS():update_path("$app_data_root$", "zonem/" .. file)
+end
+
+local function read(file, limit)
+    local f = io.open(path(file), "rb")
+    if not f then return end
+    local raw = f:read(limit + 1) or ""
+    f:close()
+    if #raw <= limit then return raw end
+end
+
+local function hex(s)
+    return s and #s == 32 and s:match("^[0-9a-f]+$")
+end
+
+local function uuid(s)
+    return s and #s == 36 and s:sub(15,15) == "4" and s:sub(20,20):match("[89ab]")
+        and s:match("^[0-9a-f]+%-[0-9a-f]+%-[0-9a-f]+%-[0-9a-f]+%-[0-9a-f]+$")
+        and s:sub(9,9) == "-" and s:sub(14,14) == "-" and s:sub(19,19) == "-" and s:sub(24,24) == "-"
+end
+
+local function finite(n, max)
+    return type(n) == "number" and math.abs(n) <= max
+end
+
+local function vertex_id(n, max)
+    return finite(n,max) and n >= 0 and n % 1 == 0
+end
+
+local function within(a, b, range)
+    return (a.x-b.x)^2 + (a.y-b.y)^2 + (a.z-b.z)^2 <= range^2
+end
+
+local function decode(raw, epoch)
+    if not raw then return end
+    local e, nonce, op, world, map, stash, x, y, z =
+        raw:match("^STASHHOST1 (%S+) (%S+) (%a+) (%S+) ([a-z0-9_]+) (%S+) (%S+) (%S+) (%S+)\nEND\n$")
+    if e ~= epoch or not hex(nonce) or not hex(world) or not uuid(stash) or #map > 64
+        or (op ~= "probe" and op ~= "create" and op ~= "inspect") then return end
+    x,y,z = tonumber(x),tonumber(y),tonumber(z)
+    if not finite(x,1e7) or not finite(y,1e7) or not finite(z,1e7) then return end
+    return { nonce=nonce, op=op, world=world, map=map, stash=stash, position={x=x,y=y,z=z} }
+end
+
+local function inspect_anchor(request, actor)
+    local p = request.position
+    local origin = vector():set(p.x, p.y + 0.45, p.z)
+    local hit = rq_result()
+    if not level.ray_pick(origin, vector():set(0,-1,0), 1.25, rq_target.rqtStatic, hit, actor)
+        or not finite(hit.range,1.25) or hit.range < 0.05 then return end
+    local point = vector():set(p.x, p.y + 0.49 - hit.range, p.z)
+    local lid = level.vertex_id(point)
+    if not vertex_id(lid,4294967294) then return end
+    local node = level.vertex_position(lid)
+    if not node or not within(point, node, 1.8) then return end
+    local graph = game_graph()
+    local gid = graph and graph:nearest_vertex(request.map, point)
+    if not vertex_id(gid,65534) or not graph:valid_vertex_id(gid)
+        or alife():level_name(graph:vertex(gid):level_id()) ~= request.map then return end
+    return point, lid, gid
+end
+
+local function tagged(state, se, key)
+    local saved = state.se_object and state.se_object[se.id]
+    if saved and saved.name == se:name() then return saved[key] end
+end
+
+local function describe(request, state, record, sim)
+    local se = vertex_id(record.nativeId,65534) and sim:object(record.nativeId)
+    local identity = request.world .. ":" .. request.stash
+    if not se or se.parent_id ~= 65535 or se:name() ~= record.name or se:section_name() ~= "inv_backpack"
+        or not IsInvbox(nil,se:clsid()) or tagged(state,se,stash_tag) ~= identity then return "unresolved" end
+    local lv, gv, p = se.m_level_vertex_id, se.m_game_vertex_id, se.position
+    local graph = game_graph()
+    if not vertex_id(lv,4294967294) or not vertex_id(gv,65534) or not graph:valid_vertex_id(gv)
+        or sim:level_name(graph:vertex(gv):level_id()) ~= request.map
+        or not p or not within(p,record.position,0.5) then return "unresolved" end
+
+    local items, seen, invalid = {}, {}, false
+    local prefix = identity .. ":"
+    sim:iterate_objects(function(child)
+        if child.parent_id ~= se.id then return false end
+        local value = tagged(state,child,lot_tag)
+        local lot = type(value) == "string" and value:sub(1,#prefix) == prefix and value:sub(#prefix+1) or nil
+        local section, condition = child:section_name(), child.condition
+        if #items >= 64 or not uuid(lot) or seen[lot] or not vertex_id(child.id,65534)
+            or not section:match("^[a-zA-Z0-9_.-]+$") or #section > 96
+            or not finite(condition,1) or condition < 0 then invalid = true; return true end
+        seen[lot] = true
+        items[#items+1] = {id=lot,row=string.format("ITEM %s %d %s %.7f",lot,child.id,section,condition)}
+        return false
+    end)
+    if invalid then return "unmanaged_contents" end
+    table.sort(items,function(a,b) return a.id < b.id end)
+    local lines = {string.format("BOX %d %.7f %.7f %.7f %.0f %d",se.id,p.x,p.y,p.z,lv,gv)}
+    for _, row in ipairs(items) do lines[#lines+1] = row.row end
+    return "ready", lines
+end
+
+local function handle(request)
+    local actor, sim = db.actor, alife()
+    if request.map ~= level.name() then return "wrong_level" end
+    if request.op == "probe" then
+        local p, lid, gid = inspect_anchor(request,actor)
+        if not p then return "invalid_anchor" end
+        return "anchor", {string.format("ANCHOR %.7f %.7f %.7f %.0f %d",p.x,p.y,p.z,lid,gid)}
+    end
+
+    local state = alife_storage_manager.get_state()
+    local world = state.zonem_worker_stash_world_v1
+    if world and world.id ~= request.world then return "wrong_world" end
+    local record = world and world.records[request.stash]
+    if record then
+        if record.map ~= request.map or not within(request.position,record.position,0.15)
+            or record.state ~= "ready" then return "unresolved" end
+        return describe(request,state,record,sim)
+    end
+    if request.op ~= "create" then return "missing" end
+
+    local p,lid,gid = inspect_anchor(request,actor)
+    if not p or not within(p,request.position,0.15) then return "invalid_anchor" end
+    if not world then
+        world = {id=request.world, records={}}
+        state.zonem_worker_stash_world_v1 = world
+    end
+    local count = 0
+    for _ in pairs(world.records) do count = count + 1 end
+    if count >= 256 then return "capacity" end
+
+    -- Latch before ALife dispatch. An ambiguous saved attempt cannot spawn again.
+    record = {map=request.map, position={x=p.x,y=p.y,z=p.z}, state="creating"}
+    world.records[request.stash] = record
+    local se = alife_create("inv_backpack",p,lid,gid)
+    if not se or not IsInvbox(nil,se:clsid()) then return "unresolved" end
+    local identity = request.world .. ":" .. request.stash
+    se_save_var(se.id,se:name(),stash_tag,identity)
+    if tagged(state,se,stash_tag) ~= identity then return "unresolved" end
+    record.nativeId,record.name,record.state = se.id,se:name(),"ready"
+    return describe(request,state,record,sim)
+end
+
+local function write(epoch, request, status, lines)
+    local f = io.open(path("stash-host-output.txt"),"wb")
+    if not f then return false end
+    local header = table.concat({"STASHHOST1",epoch,request.nonce,status,request.world,request.map,request.stash}," ")
+    local body = lines and table.concat(lines,"\n") .. "\n" or ""
+    local wrote = f:write(header,"\n",body,"END\n")
+    local closed = f:close()
+    return wrote and closed
+end
+
+local last_status, last_lines
+local function step()
+    if not db or not db.actor or not db.actor:alive() or not alife() or not USE_MARSHAL then return end
+    local enabled = read("stash-host-test.flag",40)
+    local epoch = enabled and enabled:match("^([0-9a-f]+)\n$")
+    if not hex(epoch) or read("worker-level.txt",80) ~= level.name() .. "\n" then return end
+    local request = decode(read("stash-host-request.txt",512),epoch)
+    if not request then return end
+    if last_epoch ~= epoch or last_nonce ~= request.nonce then
+        last_epoch,last_nonce = epoch,request.nonce
+        local ok,status,lines = pcall(handle,request)
+        last_status,last_lines = ok and status or "unresolved",ok and lines or nil
+        if not ok then printf("[ZoneM stash host] %s",tostring(status)) end
+    end
+    -- Same nonce can resend a previous response, never another ALife mutation.
+    if not last_written or last_written ~= epoch .. request.nonce then
+        if write(epoch,request,last_status,last_lines) then last_written = epoch .. request.nonce end
+    end
+end
+
+function on_game_start()
+    RegisterScriptCallback("actor_on_update",step)
+    RegisterScriptCallback("on_game_load",function()
+        last_epoch,last_nonce,last_written,last_status,last_lines = nil,nil,nil,nil,nil
+    end)
+end

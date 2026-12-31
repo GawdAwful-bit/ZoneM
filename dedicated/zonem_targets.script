@@ -276,7 +276,7 @@ function start(host_active)
         hit_seq = hit_seq + 1
         hits[#hits + 1] = {
             seq = hit_seq, target = record.player, source = source,
-            power = power, bone = bone, hitType = types[hit.type], direction = {x,y,z},
+            power = power, bone = bone, hitType = types[hit.type], direction = {x,y,z}, revision = record.revision,
         }
     end
 
@@ -363,7 +363,7 @@ function start(host_active)
         return target_distance(npc:position(), pos) <= 0.65^2
     end
 
-    local function update(rows, now)
+    local function update(rows, now, revision)
         if closing then clear(now); return {}, 0 end
         if host_active() ~= true or db.actor ~= actor or not actor:alive() or level.name() ~= world then
             clear()
@@ -422,7 +422,9 @@ function start(host_active)
                     if not record.configured then configure(npc, record) end
                     if record.configured then
                         local ok, ready = pcall(refresh_pose, npc, pos)
-                        if ok then record.ready = ready
+                        if ok then
+                            record.ready = ready
+                            record.revision = revision
                         else record.failed = "suppression_api" end
                     end
                 elseif record.deadline and now >= record.deadline then

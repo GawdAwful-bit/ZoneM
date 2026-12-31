@@ -1,4 +1,4 @@
-import { createCorpseAuthority } from './corpses.mjs';
+import { createCorpseAuthority, parseWorkerResult } from './corpses.mjs';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
@@ -6,7 +6,16 @@ import { createPopulation, populationLevel } from './population.mjs';
 
 const distance = (a, b) => Math.hypot(a.x-b.x, a.y-b.y, a.z-b.z);
 const id = /^[a-zA-Z0-9_-]{1,64}$/;
+const strikeLifetimeMs = 2000;
+const resultTimeoutMs = 5000;
+const maxReceiptBacklog = 64;
+const receiptRetryMs = [100, 200, 400, 800, 1000];
 
+function transientReceiptError(error) {
+  // Node SQLite exposes the extended result code; the low byte is the primary code.
+  return [5, 6].includes(error?.errcode & 255) ||
+    ['SQLITE_BUSY', 'SQLITE_LOCKED', 'EBUSY', 'EAGAIN'].includes(error?.code);
+}
 
 // Use a capsule around the current host pose. Clients report their muzzle ray,
 // never a victim, damage value, NPC pose, loot section or quantity.
@@ -40,7 +49,7 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
     project: (rows) => registry.project(workerHandle, rows),
     isCurrent: (row) => registry.isCurrent(workerHandle, row),
   } : undefined);
-  const pending = [], rewards = new Map();
+  const pending = [], receiptWrites = [], rewards = new Map();
   const viewers = new Map();
   const corpses=createCorpseAuthority({
     level, getBody:(id,now)=>population.get(id,now),
@@ -61,7 +70,47 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
     return v;
   }
   function settle(op,accepted) {
-    if(op.verb==='claim') op.viewer.outcome={seq:op.action,token:op.weapon,accepted};
+    if (op.verb === 'claim' && (op.viewer.outcome?.seq ?? -1) <= op.action)
+      op.viewer.outcome = { seq: op.action, token: op.weapon, accepted };
+  }
+  function settleWorkerReply(op, reply, now) {
+    if (reply?.kind !== 'item') {
+      settle(op, false);
+      return;
+    }
+    const { section, count, condition, ammo } = reply;
+    const grant = { section, count, condition, ammo };
+    if (op.recordLoot) {
+      // The native claim has settled. Subsequent attempts only write this same receipt.
+      receiptWrites.push({ op, grant: Object.freeze({ id: op.receipt, ...grant }), nextAt: now, attempt: 0 });
+      return;
+    }
+    if (viewers.get(op.player) === op.viewer) {
+      const items = rewards.get(op.player) ?? [];
+      items.push({ seq: op.seq, ...grant });
+      rewards.set(op.player, items);
+    }
+    settle(op, true);
+  }
+  function persistReceipt(now) {
+    const index = receiptWrites.findIndex(({ nextAt }) => now >= nextAt);
+    if (index < 0) return;
+    const job = receiptWrites[index];
+    try {
+      job.op.recordLoot(job.grant);
+    } catch (error) {
+      const delay = receiptRetryMs[job.attempt++];
+      if (delay !== undefined && transientReceiptError(error)) {
+        job.nextAt = now + delay;
+        return;
+      }
+      receiptWrites.splice(index, 1);
+      settle(job.op, false);
+      console.error('Anomaly loot receipt could not be persisted', error?.code ?? 'WRITE_FAILED');
+      return;
+    }
+    receiptWrites.splice(index, 1);
+    settle(job.op, true);
   }
   function authorityOf(row) {
     return { target: row.id, storyKey: row.storyKey, migrationRevision: row.migrationRevision };
@@ -83,11 +132,14 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
       throw error;
     }
   }
-  const targets = new Map();
-  let revision=0, lastTargets=-Infinity, lastStrike=0;
+  const targets = new Map(), targetOrigins = new Map();
+  let revision=0, lastTargets=-Infinity, lastStrike=0, timedStrikes=false;
   function targetTick(now) {
     if (!npcCombat || now-lastTargets<100) return;
     lastTargets=now;
+    for (const [prior, origin] of targetOrigins) {
+      if (now - origin.at >= strikeLifetimeMs) targetOrigins.delete(prior);
+    }
     const lines=[String(++revision)], recipients=new Map();
     for (const [id,entry] of targets) {
       if (now-entry.at>1500) { targets.delete(id); continue; }
@@ -98,24 +150,32 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
     }
     const file=join(dir,'targets.txt');
     try {
-      writeFileSync(file+'.tmp',lines.join('\n')+'\nEND\n');
+      writeFileSync(file+'.tmp',lines.join('\n')+'\nstrike-origin 1\nEND\n');
       renameSync(file+'.tmp',file);
+      if (recipients.size) targetOrigins.set(revision, { at: now, keys: new Set(recipients.keys()) });
     } catch(error) {
       if(!['EBUSY','EPERM','EACCES'].includes(error.code)) throw error;
     }
     const raw=read('attacks.txt');
     if (!raw.endsWith('\nEND\n') || raw.length>16384) return;
-    for (const l of raw.trimEnd().split('\n').slice(0,-1)) {
-      const [seq,key,source,power,type,...xyz]=l.split(' ');
+    const rows = raw.trimEnd().split('\n').slice(0, -1).map((line) => line.split(' '));
+    if (rows.some((fields) => fields.length === 9 && /^[1-9]\d*$/.test(fields[8]))) timedStrikes = true;
+    for (const fields of rows) {
+      if (fields.length !== (timedStrikes ? 9 : 8)) continue;
+      const [seq,key,source,power,type,x,y,z,originRevision]=fields;
       const entry=recipients.get(key);
-      const direction=xyz.map(Number);
+      const direction=[x,y,z].map(Number);
       if (!Number.isSafeInteger(+seq) || +seq<=lastStrike || !entry ||
           !Number.isInteger(+source) || +source<0 || +source>=65535 ||
           !(+power>0 && +power<=10) || !Number.isInteger(+type) || +type<1 || +type>3 ||
-          direction.length!==3 || !direction.every(Number.isFinite) ||
+          !direction.every(Number.isFinite) ||
           Math.abs(Math.hypot(...direction)-1)>0.05) continue;
+      // The worker echoes the snapshot active when the native hit occurred.
+      // Its server publication time bounds the hit's age without a shared clock.
+      const origin = timedStrikes && /^[1-9]\d*$/.test(originRevision) && targetOrigins.get(+originRevision);
+      if (timedStrikes && (!origin || !origin.keys.has(key))) continue;
       lastStrike=+seq;
-      entry.strikes.push({seq:+seq,source:+source,power:+power,type:+type,direction,at:now});
+      entry.strikes.push({seq:+seq,source:+source,power:+power,type:+type,direction,at:origin ? origin.at : now});
       if (entry.strikes.length>16) entry.strikes.shift();
     }
   }
@@ -127,31 +187,22 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
     if (raw) population.ingest(raw,now);
     if (active) {
       const result = read('results.txt');
-      const fields = result.trim().split(' ');
-      if (result.endsWith('\n') && +fields[0] === active.seq) {
+      const parsed = parseWorkerResult(active.verb, result);
+      if (now - active.sentAt >= resultTimeoutMs) {
+        corpses.expire(now);
+        settle(active,false);
+        active = undefined;
+      } else if (parsed?.seq === active.seq) {
         if (registry && active.verb === 'inspect' &&
             !matchesAuthority(population.get(active.target,now), active.authority)) {
           forgetList(active.viewer, active.authority);
         } else if(active.ticket) {
-          const reply=corpses.complete(active.ticket,result,now);
-          if(reply?.kind==='item') {
-            const {section,count,condition,ammo}=reply;
-            const grant={section,count,condition,ammo};
-            if (active.recordLoot) active.recordLoot({id:active.receipt,...grant});
-            else if(viewers.get(active.player)===active.viewer){
-              const items = rewards.get(active.player) ?? [];
-              items.push({seq:active.seq,...grant});
-              rewards.set(active.player,items);
-            }
-          }
-          settle(active,reply?.kind==='item');
+          settleWorkerReply(active, corpses.complete(active.ticket,result,now), now);
         }
-        active = undefined;
-      } else if (now - active.sentAt > 5000) {
-        settle(active,false);
         active = undefined;
       }
     }
+    persistReceipt(now);
     while (!active && pending.length) {
       const item = pending.shift();
       if (now - item.at > 1500) {settle(item,false); continue;}
@@ -162,6 +213,12 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
         continue;
       }
       if (!row || (row.hp === 0) !== !!item.ticket) {settle(item,false); continue;}
+      if (item.verb === 'hit' && trace(item.pose, item.ray, population.view(item.pose, now), item.geometry)?.id !== item.target)
+        continue;
+      if (item.verb === 'claim' && item.recordLoot && receiptWrites.length >= maxReceiptBacklog) {
+        pending.unshift(item);
+        break;
+      }
       const file = join(dir,'commands.txt');
       const next = seq+1;
       try {
@@ -171,7 +228,8 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
             fenced = true;
             return false;
           }
-          writeFileSync(file+'.tmp',[next,item.verb,item.target,item.weapon,...(item.ray ?? []),...(item.key?[item.key]:[])].join(' ')+'\n');
+          const direction = item.ray?.slice(3).map((value) => value.toFixed(6)) ?? [];
+          writeFileSync(file+'.tmp',[next,item.verb,item.target,item.weapon,...direction,...(item.key?[item.key]:[])].join(' ')+'\n');
           renameSync(file+'.tmp',file);
           return true;
         };
@@ -216,7 +274,7 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
       const entry=targets.get(pose.id) ?? {key:randomUUID().replaceAll('-',''),strikes:[]};
       entry.pose=pose;
       entry.at=now;
-      entry.strikes=entry.strikes.filter(s=>now-s.at<2000 && !(Number.isSafeInteger(ack) && s.seq<=ack && ack<=lastStrike));
+      entry.strikes=entry.strikes.filter(s=>now-s.at<strikeLifetimeMs && !(Number.isSafeInteger(ack) && s.seq<=ack && ack<=lastStrike));
       targets.set(pose.id,entry);
       return entry.strikes.map(({at,...hit})=>hit);
     },
@@ -226,7 +284,7 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
       if (!target) return;
       const row = registry && population.get(target.id, now);
       if (registry && !row) return;
-      pending.push({verb:'hit',key:targets.get(pose.id)?.key,weapon:action.id,ray:action.ray.slice(3).map(v=>v.toFixed(6)),target:target.id,player:pose.id,at:now,
+      pending.push({verb:'hit',key:targets.get(pose.id)?.key,weapon:action.id,ray:[...action.ray],pose:{...pose},geometry,target:target.id,player:pose.id,at:now,
         ...(row && { authority: authorityOf(row) })});
     },
     inspectState(pose,now,down,geometry,inventory) {
