@@ -86,6 +86,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 
 - [x] Smooth NPC and mutant movement between distinct poses. [Replay and real-client walk](docs/npc-cadence.md) cover jitter, turns, stops and scene polling.
 - [x] Measure [scene bandwidth](docs/scene-load.md) with 64 synthetic clients and 160 NPCs. Test negotiated NPC rows on the development branch.
+- [x] Verify [compact scene recovery](docs/network-timing.md) after delayed and irregular transport with two real bridges and generated actor reports.
 - [ ] Verify movement and combat timing over the internet and validate compact updates with real clients.
 
 - [x] Pin Monolith MT 2026.12.26 and independently load the Cordon graph and static collision files on the server. Keep game data outside source and release archives.
@@ -128,6 +129,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Compare [independent Cordon populations](docs/world-diff.md#independent-cordon-captures) by verified story identity and report ambiguous claims without pairing ordinary NPCs by local ID.
 - [x] Suppress conflicting [native and scripted story aliases](docs/world-reference.md) and stale references in the same worker frame. Verify recovery on a clean frame.
 - [x] Invalidate stale hits and corpse inspections on a story character returning after withdrawal. [Authenticated handoff tests](test/migration-live.test.mjs) use simulated workers.
+- [x] Compare [stock portal coverage](docs/portal-coverage.md) with production routing and the initial 24 surface meshes. The stock game has 124 cross-map changers. Keep unverified routes gated.
 - [ ] Unify the underlying ALife worlds before relying on cross-map NPC identity, squad migration, story state or durable corpses. Extend portal coverage and geometry checks to the remaining maps.
 - [x] Trace the pinned engine startup and [check native build prerequisites and graphics imports](docs/engine.md).
 - [x] Compile a [pinned Monolith DX11 baseline and measure live graphics dependencies](docs/native-engine.md).
@@ -150,6 +152,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Verify both Anomaly backpack placement paths, native menu transfers and matching object IDs on a [disposable live client](docs/stash-probe.md).
 - [x] Verify [stash placement and recovery](docs/stash-world.md) using a live worker and two simulated player identities. Replaying placement after a cold restart preserves the same stash and spends one backpack in total. Player interactions remain open.
 - [x] Recover a [confirmed loot transfer](docs/transfer-reference.md) after a long SQLite write lock and claimant disconnect. Replay the original receipt once. Process loss remains open.
+- [x] Verify [crash recovery](docs/transfer-recovery.md) for contested pickup, direct transfer and consumption before and after SQLite commit.
 - [ ] Exercise lethal player damage and interrupted contested transfers. Synchronize existing camps and stashes through native interactions.
 
 - [x] Queue confirmed NPC loot for the authenticated character in SQLite and deduplicate completed deliveries. [Receipts and boundaries](docs/loot.md) and [reconnect tests](test/limits.test.mjs).
