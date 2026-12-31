@@ -82,3 +82,7 @@ To repeat, place the worker build and its license in a disposable copy, then run
 ## Travel on the patched workers
 
 Two disposable Windows clients and the packaged server from 5b7b9e8 ran with separate patched Cordon and Garbage workers. The paired harness used --worker, --garbage, --simultaneous and --duplicate. Both clients entered the cold destination before the first transfer reply and saw each other there. One returned to Cordon while its teammate stayed in Garbage. Both reunited on their original connections. One process ran per map and each logged the drawing and presentation cut. A duplicate login failed without displacing either authenticated client. The engines still need DX11 to load.
+
+## Distant combat experiment
+
+The patched worker can test [native multiplayer object updates](active-objects.md) when both ZONEM_WORKER_MODE and ZONEM_WORKER_ACTIVE_OBJECTS are exactly 1. The normal server only sets the first flag. The experimental path leaves inactive ALife objects offline. Record the engine log marker before attributing results to that option.

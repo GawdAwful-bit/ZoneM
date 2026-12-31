@@ -48,6 +48,7 @@ const { values } = parseArgs({
     firing: {type:'boolean',default:false},
     combat: { type: 'boolean', default: false },
     worker: { type: 'string' },
+    patrols: { type: 'string' },
     garbage: { type: 'string' },
     duplicate: { type: 'boolean', default: false },
     simultaneous: { type: 'boolean', default: false },
@@ -65,6 +66,10 @@ if (values.simultaneous && (!values.garbage || values.returning))
   throw Error('Use --simultaneous with --worker and --garbage for a cold map load');
 if (values.garbage && (!values.worker || values.combat || values.mutant || values.internet))
   throw Error('Use --garbage with --worker and private test identities');
+if (values.patrols) {
+  if(!values.dual || !values.native || !values.worker || values.internet || values.mutant || values.ballistic)
+    throw Error('Use --patrols STOPPED_CHECKPOINT with private --native --dual --worker GAME --geometry DIR');
+}
 if(values.dual){
   if(!values.geometry || (values.mutant && values.ballistic) || values.bandit || values.family || values.contest || values.retaliate || values.reactions || values.rejoin || values.death || values.garbage)
     throw Error('Use --dual with --native, --worker and --geometry in Cordon');
@@ -208,6 +213,15 @@ const both = () => matches(a, b) && matches(b, a);
 const result = { ok: false, checks, stats: [] };
 let host, worker, simulation, motionTimer, relay, storyWorld;
 const initialPositions = new Map();
+const bodies = () =>
+  readFileSync(join(worker.dir, 'population-out.txt'), 'utf8')
+    .split('\n')
+    .filter((l) => l.startsWith('n '))
+    .map((l) => {
+      const [, id, x, y, z, yaw, hp, kind, section, , enemy] = l.split(' ');
+      return { id, x: +x, y: +y, z: +z, yaw: +yaw, hp: +hp, kind, section, engaged:!!enemy && enemy!=='-', held:/:wpn_[a-z0-9_]+(?: |$)/i.test(l) };
+    });
+
 const separation = (p, q) => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z);
 
 // Compare actual attachment transforms on both PCs to one host identity at
@@ -280,7 +294,14 @@ try {
     const { database } = loadConfig(root);
     mkdirSync(dirname(database), {recursive:true});
     storyWorld = openStoryWorld(database);
-    worker = await startWorker(values.worker);
+    let workerGame = values.worker;
+    if (values.patrols) {
+      const { provisionWorker } = await load(join(values.server,'worker.mjs'));
+      const { copyFixture } = await import('./native-duel.mjs');
+      workerGame = provisionWorker(values.worker,join(report,'patrol-worker'));
+      result.fixture = copyFixture(values.patrols,workerGame);
+    }
+    worker = await startWorker(workerGame,{persist:!!values.patrols});
     simulation = connectSimulation(worker.dir,'l01_escape',{npcCombat:values.incoming,registry:storyWorld.registry});
     console.log('Host simulation PID', worker.child.pid);
     if (values.native)
@@ -302,6 +323,15 @@ try {
       },
       85000,
     );
+  }
+  if (values.dual && values.ballistic) {
+    // Avoid launching both clients into a fresh world with only one bandit camp.
+    const {canStageGunmen}=await import('./encounters.mjs');
+    await check('separate stock bandit groups available before launching clients',()=>{
+      if (worker.child.exitCode!==null) throw Error('Worker exited');
+      try {return canStageGunmen(bodies(),true)}
+      catch(error){if(!['EBUSY','EPERM','EACCES','ENOENT'].includes(error.code))throw error;return false}
+    },20000);
   }
   host = await run(root, { simulation });
   if (values.lag) {
@@ -894,14 +924,6 @@ try {
           throw Error('Local AI detected on ' + c.id);
         return frame?.rows.find((n) => n.id === id);
       };
-      const bodies = () =>
-        readFileSync(join(worker.dir, 'population-out.txt'), 'utf8')
-          .split('\n')
-          .filter((l) => l.startsWith('n '))
-          .map((l) => {
-            const [, id, x, y, z, yaw, hp, kind, section] = l.split(' ');
-            return { id, x: +x, y: +y, z: +z, hp: +hp, kind, section, held:/:wpn_[a-z0-9_]+(?: |$)/i.test(l) };
-          });
       const graph=values.geometry && (await import('../src/geometry.mjs')).loadGeometry(values.geometry);
       async function stage(target, label) {
         let entry;
@@ -945,8 +967,9 @@ try {
       }
       const startHP=clients.map(c=>c.native.inventory.hp);
       if(values.dual){
-        const { planEncounters, verifyStrikes }=await import('./encounters.mjs');
-        const plan=planEncounters(bodies(),graph,values.mutant?'mutants':values.ballistic?'gunmen':'mixed');
+        const { planEncounters, verifyStrikes, canStageGunmen }=await import('./encounters.mjs');
+        if (values.ballistic) await check('two armed groups at least 200 metres apart',()=>canStageGunmen(bodies()),30000);
+        const plan=planEncounters(bodies(),graph,values.patrols?'patrols':values.mutant?'mutants':values.ballistic?'gunmen':'mixed');
         result.dual={plan,before:startHP};
         const joins=clients.map(c=>c.welcomes);
         await stop();

@@ -46,6 +46,8 @@ In the first mixed run both games connected to the same hidden Cordon worker. A 
 
 A second live run used --dual --mutant. A dog_normal_red and boar_normal attacked players at separate locations. Both native games acknowledged their own melee events, lost health, and exited cleanly. The capsule audit observed 453 checks with no proposed rejections.
 
+See [the controlled patrol test](active-objects.md) for the checkpoint-based bandit and military comparison. In separate two-bandit trials one run recorded return fire on only one player and one recorded none on either player. Two other worlds had no qualifying pair. These are unresolved cases. The harness now prefers a clear approach in front of an unengaged stalker and can reject a single clustered spawn before launching two clients.
+
 ## Remaining live scenarios
 
 - Put two clients at separate same-map encounters, with one close shooter and one distant shooter. Capture the native engine source, struck handle, and client acknowledgement for both in an overlapping interval. Confirm each hit affects its intended actor and that a replacement handle receives no retired proxy hits after reconnect or travel.

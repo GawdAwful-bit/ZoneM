@@ -1,0 +1,24 @@
+# Active-object scheduling and distant combat
+
+At the [pinned Monolith revision](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/Level.cpp#L1064-L1067), multiplayer sets `rsDisableObjectsAsCrows` during level updates. The [object list](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrEngine/xr_object_list.cpp#L227-L236) then selects the full active list. Single-player normally uses a smaller update list. [Object updates](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrEngine/xr_object.cpp#L394-L419) take camera distance and recent visibility into account, along with explicit and scheduled requests. A distant NPC can still update and fight in single-player.
+
+ZoneM can opt a patched hidden worker into the multiplayer list. The flag is off by default. This only changes the active object update workload. It leaves the ALife game type, level registry, AI scheduling and gameplay scripts in place. It does not enable [stock multiplayer packet broadcast](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/xrServer.cpp#L375-L398) or bring every offline squad online.
+
+## Repeatable native comparison
+
+Use a disposable Game with the patched worker binary, a closed test worker with a committed Cordon checkpoint, and stock Cordon geometry. Choose two unused output paths outside both inputs.
+
+~~~powershell
+node harness/native-duel.mjs --live --source GAME --checkpoint STOPPED_WORKER --root NEW_CONTROL --geometry CORDON
+node harness/native-duel.mjs --live --source GAME --checkpoint STOPPED_WORKER --root NEW_ACTIVE --geometry CORDON --active
+~~~
+
+Both runs provision their own worker. The harness verifies hashes for the selected native world and its script state. It copies only that generation, leaving the stopped source unchanged. It looks for an armed stock bandit and an armed stock military patrol at least 200 metres apart. Two simulated participants use normal combat targets and server-validated PM rays from nearby visible graph nodes. The 35-second observation records each attempted ray, minimum observed NPC health and native return hits. A run needs acknowledged routing from both groups, no crossed or duplicated hits, and the expected worker log evidence. Check the world and script fingerprints, actors, positions and first-hit times in each duel.json. Random AI decisions can still differ after load. The simulated participants stay alive throughout. Hits here are routing evidence only.
+
+For real player health and acknowledgment, use the [paired playtest](playtest.md) with --native --dual --patrols STOPPED_WORKER --worker GAME --geometry CORDON. The worker is provisioned under the private report folder. The two-bandit test remains separate and uses --dual --ballistic. It checks for two clusters before starting clients and requires at least 200 metres between the actual encounters. Actors can move or decline to engage. Inspect the report before drawing conclusions about missed or misrouted attacks.
+
+## Baseline observations
+
+A hidden worker with the original update path observed a bandit group and a military patrol about 403 metres apart. Over 35 seconds the two simulated players received seven and 39 native strikes respectively, with both encounters producing hits in overlapping time intervals. These probes stay alive, so the counts do not represent a normal player's survival time.
+
+On a two-client run using the same checkpoint, both games spent real rounds and both host NPCs lost health. Only the bandit encounter produced confirmed player damage. The soldier started this encounter on a different floor from the earlier trial. The paired test failed its return-fire requirement. Starting from the same save does not keep patrol timing, positions or AI decisions identical.

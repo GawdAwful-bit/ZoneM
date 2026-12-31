@@ -1,0 +1,49 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { copyFixture } from '../harness/native-duel.mjs';
+import { planEncounters } from '../harness/encounters.mjs';
+
+test('two distant armed patrols must be distinct and have separate lines of sight',()=>{
+  const bandit={kind:'s',id:'e1_1',section:'sim_default_bandit_0',held:'wpn_pm',x:1,y:0,z:0,hp:1};
+  const soldier={...bandit,id:'e2_1',section:'sim_default_military_2',x:345};
+  const map={nearestNode:p=>p,clearShot:()=>true};
+  assert.deepEqual(planEncounters([bandit,soldier],map,'patrols').map(group=>group.sources),[[1],[2]]);
+  for (const invalid of [{x:130},{held:undefined},{section:'esc_3_16_military_trader'},{hp:0}])
+    assert.throws(()=>planEncounters([bandit,{...soldier,...invalid}],map,'patrols'),/No separated/);
+});
+
+test('duel copies only a verified checkpoint pair into a fresh worker', t=>{
+  const root=mkdtempSync(join(tmpdir(),'zonem-duel-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const source=join(root,'stock'), folder=join('appdata','zonem_saves'), saves=join(source,folder);
+  const worker=join(root,'worker'), target=join(worker,folder);
+  mkdirSync(saves,{recursive:true});
+  mkdirSync(worker);
+  const bytes=Buffer.from('test data');
+  const fingerprint={size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};
+  const name='zonem-l01_escape.json', stem='zonem_l01_escape_'+'3'.repeat(32);
+  const data={version:1,level:'l01_escape',stem,...fingerprint,companion:fingerprint,previous:{old:true}};
+  const manifest=join(saves,name);
+  writeFileSync(manifest,JSON.stringify({...data,stem:'../invalid'}));
+  assert.throws(()=>copyFixture(source,worker),/checkpoint/);
+  assert.equal(existsSync(target),false);
+  writeFileSync(manifest,JSON.stringify(data));
+  for (const ext of ['.scop','.scoc']) writeFileSync(join(saves,stem+ext),bytes);
+  writeFileSync(join(saves,'other.scop'),bytes);
+  copyFixture(source,worker);
+  assert.equal(JSON.parse(readFileSync(join(target,name))).previous,undefined);
+  assert.equal(readdirSync(target).length,3);
+  assert.deepEqual(JSON.parse(readFileSync(manifest)),data);
+  assert.throws(()=>copyFixture(source,worker),/EEXIST/);
+  const other=join(root,'other');
+  mkdirSync(other);
+  writeFileSync(join(saves,stem+'.scoc'),'different data');
+  assert.throws(()=>copyFixture(source,other),/checksum/);
+  assert.equal(existsSync(join(other,folder,name)),false);
+  writeFileSync(join(source,'.zonem-host.lock'),'busy');
+  assert.throws(()=>copyFixture(source,other),/stopped/);
+});

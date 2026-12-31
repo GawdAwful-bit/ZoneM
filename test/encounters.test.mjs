@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {planEncounters,verifyStrikes} from '../harness/encounters.mjs';
+import {planEncounters,verifyStrikes,canStageGunmen} from '../harness/encounters.mjs';
 
 const stock = [
   {id:'e53_100',section:'sim_default_bandit_1',held:true,kind:'s',hp:1,x:0,y:0,z:0},
@@ -42,4 +42,24 @@ test('same-family pairs still need separate source groups and matching damage ty
     assert.equal(verifyStrikes(pair,frames,[1,1]),false);
     assert.throws(()=>verifyStrikes(pair,frames.reverse(),[1,1]),/wrong player/);
   }
+});
+
+test('gunmen prefer visible approaches in front of unengaged actors',()=>{
+  const plan=planEncounters([{...stock[0],engaged:true},{...stock[1],yaw:-Math.PI/2},
+    {...stock[1],x:301,id:'e88_100',yaw:0}],graph,'gunmen');
+  assert.equal(plan[0].actor.id,stock[1].id);
+  assert.ok(Math.abs(plan[0].entry.x-10)<1e-6);
+  assert.ok(Math.abs(plan[1].entry.z-8)<1e-6);
+});
+
+test('preflight excludes a distant mutant, a dead gunman and an unarmed stalker',()=>{
+  assert.equal(canStageGunmen(stock),false);
+  const far={...stock[0],id:'e89_100',x:260};
+  assert.equal(canStageGunmen([...stock,{...far,hp:0}]),false);
+  assert.equal(canStageGunmen([...stock,{...far,held:false}]),false);
+  assert.equal(canStageGunmen([...stock,far]),true);
+  const patrol=[...stock,{...far,x:145}];
+  assert.equal(canStageGunmen(patrol,true),true);
+  assert.equal(canStageGunmen(patrol),false);
+  assert.throws(()=>planEncounters(patrol,graph,'gunmen'),/No separated/);
 });

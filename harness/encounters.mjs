@@ -1,8 +1,18 @@
 // Choose two existing, separated groups. Only the test characters will be moved.
 const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
+const groupRadius=45;
+const minSeparation=200;
+const isGunman=p=>p.hp>0.9 && p.kind==='s' && p.held && p.section?.includes('bandit');
+// Patrols can separate while the clients load. Exclude a single cluster early.
+export function canStageGunmen(population,preflight=false){
+  const actors=population.filter(isGunman);
+  return actors.some((left,i)=>actors.some((right,j)=>j>i && distance(left,right)>=(preflight?2*groupRadius:minSeparation)));
+}
 function entryFor(actor,geometry,range) {
   for(let i=0;i<24;i++){
-    const angle=i*Math.PI/12;
+    // Approach in view first. Monolith heading zero faces +Z.
+    const offset=(i%2?1:-1)*Math.ceil(i/2)*Math.PI/12;
+    const angle=Math.PI/2+(actor.yaw??0)+offset;
     const node=geometry.nearestNode({x:actor.x+range*Math.cos(angle),y:actor.y,z:actor.z+range*Math.sin(angle)},
       {radius:0.75,maxVertical:0.9});
     if(node && geometry.clearShot({...node,y:node.y+1.5},{...actor,y:actor.y+(actor.kind==='m'?0.45:1.25)}))
@@ -10,19 +20,21 @@ function entryFor(actor,geometry,range) {
   }
 }
 export function planEncounters(population,geometry,mode="mixed"){
-  const gunmen=population.filter(p=>p.hp>0.9 && p.kind==='s' && p.held && p.section.includes('bandit'));
+  const gunmen=population.filter(isGunman)
+    .sort((a,b)=>Number(!!a.engaged)-Number(!!b.engaged));
   const mutants=population.filter(p=>p.hp>0.8 && p.kind==='m' && /^(dog|boar|pseudodog|cat|flesh)_/.test(p.section))
     .sort((a,b)=>Number(!a.section.startsWith('dog'))-Number(!b.section.startsWith('dog')));
   const group=(actor,entry)=>({actor,entry,sources:population.filter(p=>p.hp>0 && p.kind===actor.kind &&
-    distance(p,actor)<45).map(p=>Number(/^e(\d+)_/.exec(p.id)?.[1])).filter(Number.isSafeInteger)});
-  if(!["mixed","mutants","gunmen"].includes(mode))throw Error("Unknown encounter pair");
+    distance(p,actor)<groupRadius).map(p=>Number(/^e(\d+)_/.exec(p.id)?.[1])).filter(Number.isSafeInteger)});
+  const military=population.filter(p=>p.hp>0.9 && p.kind==='s' && p.held && /^sim_default_military_[0-4]$/.test(p.section));
+  if(!["mixed","mutants","gunmen","patrols"].includes(mode))throw Error("Unknown encounter pair");
   const first=mode==="mutants"?mutants:gunmen;
-  const second=mode==="gunmen"?gunmen:mutants;
+  const second=mode==="patrols"?military:mode==="gunmen"?gunmen:mutants;
   for(const left of first){
     const a=entryFor(left,geometry,left.kind==="m"?2:8);
     if(!a)continue;
     for(const right of second){
-      if(distance(left,right)<200)continue;
+      if(distance(left,right)<minSeparation)continue;
       const b=entryFor(right,geometry,right.kind==="m"?2:8);
       if(b)return [group(left,a),group(right,b)];
     }
