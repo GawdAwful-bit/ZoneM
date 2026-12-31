@@ -90,7 +90,10 @@ export function move(player, m, now, geometry) {
   const p = player.pose;
   const distance = Math.hypot(p.x - m.x, p.y - m.y, p.z - m.z);
   if (distance > available) return 'TOO_FAST';
-  if (distance > 0 && geometry && !geometry.allows(p, m)) return 'OBSTRUCTED';
+  if (distance > 0 && geometry) {
+    const clear = geometry.allowsMovement ? geometry.allowsMovement(p, m) : geometry.allows(p, m);
+    if (!clear) return 'OBSTRUCTED';
+  }
   if (geometry?.allowsPlayerMove) {
     const crouched = (p.flags ?? 0) & 1;
     const nextCrouched = (m.flags ?? p.flags ?? 0) & 1;

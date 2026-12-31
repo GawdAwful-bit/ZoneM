@@ -8,6 +8,9 @@ const CFORM_HEADER = 36;
 const CFORM_VERTEX = 12;
 const CFORM_TRIANGLE = 16;
 const TILE_SIZE = 4;
+// Stock Anomaly 1.5.3 raw CFORM IDs (before Level_load remapping).
+// Both foliage materials have flPassable. Tree trunks (39) are solid.
+const bushMaterials = Object.freeze([37, 95]);
 const WAIST_HEIGHT = 0.85;
 const MAX_MOVE = 16;
 const ENDPOINT_GRACE = 0.015;
@@ -230,7 +233,7 @@ function parseCollision(bytes, level) {
     return fraction > grace && fraction < 1 - grace;
   }
 
-  function lineClear(from, to, range, lift, shot) {
+  function lineClear(from, to, range, lift, shot, walking = false) {
     if (!inBounds(from) || !inBounds(to)) return false;
     const dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
     const distance = Math.hypot(dx, dy, dz);
@@ -260,6 +263,7 @@ function parseCollision(bytes, level) {
         const end = shot ? offsets[tile + 1] : offsets[tile] + counts[tile];
         for (let index = offsets[tile]; index < end; index++) {
           const at = triangles[index];
+          if (walking && bushMaterials.includes(bytes.readUInt16LE(at + 12) & 0x3fff)) continue;
           if (intersects(at, from.x, y, from.z, dx, dy, dz, grace)) return false;
         }
       }
@@ -269,6 +273,7 @@ function parseCollision(bytes, level) {
 
   return {
     allows: (a,b,range=MAX_MOVE,lift=WAIST_HEIGHT) => lineClear(a,b,range,lift,false),
+    allowsMovement: (a,b) => lineClear(a,b,MAX_MOVE,WAIST_HEIGHT,false,true),
     clearShot: (a,b) => lineClear(a,b,120,0,true),
     stats: { vertexCount, triangleCount, wallTriangles }
   };
@@ -281,8 +286,9 @@ export function loadGeometry(folder, level = 'l01_escape', { createPlayerMoveChe
   const collision = parseCollision(mesh, level);
   return {
     allows: collision.allows,
+    allowsMovement: collision.allowsMovement,
     clearShot: collision.clearShot,
-    ...(createPlayerMoveCheck && { allowsPlayerMove: createPlayerMoveCheck(mesh, level) }),
+    ...(createPlayerMoveCheck && { allowsPlayerMove: createPlayerMoveCheck(mesh, level, { passableMaterials: bushMaterials }) }),
     nearestNode: graph.nearest,
     stats: {
       nodes: graph.count, cellSize: graph.cellSize, directedLinks: graph.directedLinks,

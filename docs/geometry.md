@@ -21,7 +21,7 @@ $output = ".\zone-geometry\$level"
 
 The loader checks that `level` is a canonical lowercase engine map label and validates the geometry file formats. The binary inputs do not identify their map by name, so the operator must pair each folder with its source level.
 
-Call `allows` on the last accepted pose and the proposed pose. It accepts segments up to the current 16 m movement-budget ceiling and rejects positions outside the collision bounds, with a small boundary tolerance and 2 m of overhead clearance. The indexed check traces a waist-height segment against steep static triangles. It gives both ends a small contact margin and permits in-bounds stationary or nearly vertical movement. It does not require a player position on the AI graph. Keep the existing movement speed and sequence checks, and use the last accepted pose for corrections.
+Call `allowsMovement` on the last accepted pose and the proposed pose. It accepts segments up to the current 16 m movement-budget ceiling and rejects positions outside the collision bounds, with a small boundary tolerance and 2 m of overhead clearance. The indexed check traces a waist-height segment against steep static triangles. It gives both ends a small contact margin and permits in-bounds stationary or nearly vertical movement. It does not require a player position on the AI graph. Keep the existing movement speed and sequence checks, and use the last accepted pose for corrections.
 
 `clearShot` uses the supplied endpoint heights and a range limit of 120 m. Shots test every nondegenerate static triangle, including floors, roofs and slopes. An intermediate surface blocks fire in either direction. Contact limited to the origin or destination is permitted. Vertical shots use the same intersection check. Movement and fire share level and endpoint validation. Each spatial tile stores wall candidates first, so movement skips the additional surfaces. The ray visits the portion of each tile column between its entry and exit points.
 
@@ -30,3 +30,11 @@ The stock loader indexed all 24 surface maps in the local catalogue. A vertical 
 The graph preserves stacked height layers and directed adjacency. Its reader excludes links whose target is outside the adjacent cell. The collision check does not simulate actor volume, materials, doors, or dynamic obstacles. Narrow gaps, crouching and fast vertical moves can differ from engine collision. Use gameplay traces to evaluate false rejections before relying on this check beyond the Cordon playtest.
 
 Run `node --test test/geometry.test.mjs` for tests built from synthetic files.
+
+## Bush collision
+
+Both [original PvP](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrPhysics/PHCharacter.cpp#L192) and [xrRazom](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrPhysics/PHCharacter.cpp#L184) skip passable material contacts in character physics. [Monolith](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/Level_load.cpp#L223) translates raw static surface IDs at load time. Stock Anomaly 1.5.3 gamemtl.xr from files.db0 marks ID 37 (bush) and 95 (bush_sux) passable and 39 (tree_trunk) solid. The server uses raw IDs before remapping. This assumes stock materials.
+
+Use `allowsMovement` for player motion. It excludes those two foliage surfaces, as does the dedicated server's capsule check. Sight, interactions, speed limits and shots keep their previous rules. Clearance audit mode can record a warning without rejecting movement. The separate waist-height test previously blocked the same bush even in audit mode.
+
+With `ZONEM_CORDON_GEOMETRY` set to the extracted Cordon geometry folder, run `node --test test/geometry.test.mjs`. A grid near Rookie Village produced 227 blocked half-metre segments with the original rule. The movement check now accepts 99 of them in both directions. All 99 continue to block the corresponding static shot trace. This map test reproduces the collision mechanism without recording the player's precise path.

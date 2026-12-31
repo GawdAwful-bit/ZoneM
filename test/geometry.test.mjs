@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { move } from '../src/world.mjs';
+import { createClearance } from '../src/clearance.mjs';
 import { trace } from '../src/simulation.mjs';
 import { loadGeometry } from '../src/geometry.mjs';
 
@@ -177,4 +179,49 @@ test('the authoritative shot query discards a body behind another storey',t=>{
   assert.equal(trace(shooter,ray,[target],g),undefined);
   const sameFloor={...target,y:0};
   assert.equal(trace(shooter,[1,1.5,-1,0,0,1],[sameFloor],g),sameFloor);
+});
+
+test('stock bush surfaces allow movement in both directions without opening trunk, shot or interaction checks', t => {
+  for (const id of [37,95,39,0]) {
+    const collision=makeCollision();
+    const surface=36+collision.readUInt32LE(4)*12;
+    for (let i=0;i<2;i++) collision.writeUInt16LE(id|0xc000,surface+i*16+12);
+    const geometry=loadGeometry(makeFixture(t,makeGraph(),collision),'l01_escape',{
+      createPlayerMoveCheck(mesh,level,options) {
+        const {sweep}=createClearance(mesh,level,options);
+        return (a,b,stance)=>sweep(a,b,stance).clear;
+      },
+    });
+    const bush=id===37||id===95;
+    for(const sign of [-1,1]){
+      const from=pose(-sign), to=pose(sign);
+      const player={pose:from,ack:0,credit:2,movedAt:0};
+      assert.equal(move(player,{...to,seq:1},100,geometry),bush?undefined:'OBSTRUCTED');
+      assert.equal(player.ack,bush?1:0);
+      assert.equal(geometry.allows(from,to),false);
+      assert.equal(geometry.clearShot(pose(-sign,1),pose(sign,1)),false);
+    }
+  }
+});
+
+test('stock Rookie Village half-metre movement crossings preserve solid cover', {
+  skip: !process.env.ZONEM_CORDON_GEOMETRY,
+}, () => {
+  const g=loadGeometry(process.env.ZONEM_CORDON_GEOMETRY);
+  let blocked=0, passable=0;
+  for(let x=-234;x<-212;x+=0.25) for(let z=-178;z<-145;z+=0.25) {
+    const node=g.nearestNode({x,y:-20,z},{radius:0.6,maxVertical:2});
+    if (!node) continue;
+    const a=pose(x,node.y,z), b=pose(x+0.5,node.y,z);
+    if (g.allows(a,b)) continue;
+    blocked++;
+    if (!g.allowsMovement(a,b)) continue;
+    passable++;
+    for (const [from,to] of [[a,b],[b,a]]) {
+      const player={pose:from,ack:0,credit:1,movedAt:0};
+      assert.equal(move(player,{...to,seq:1},100,g),undefined);
+      assert.equal(g.clearShot({...from,y:from.y+0.85},{...to,y:to.y+0.85}),false);
+    }
+  }
+  assert.deepEqual({blocked,passable},{blocked:227,passable:99});
 });

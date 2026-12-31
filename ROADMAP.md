@@ -76,6 +76,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Check installed Monolith, binaries and stock content in the launcher, support revocation, and save character IDs and accepted poses across server restarts. [Persistence tests](test/persistence.test.mjs)
 - [x] Load local Cordon geometry for optional server-side checks against static walls. [Geometry](docs/geometry.md) covers the limits of a waist-height line test.
 - [x] Exercise standing and crouched [capsule collision](docs/clearance.md), including in-place posture changes and optional server audit and enforcement. Verify static obstruction samples on 24 surface maps.
+- [x] Match stock [bush collision](docs/geometry.md#bush-collision) in the movement and capsule checks and verify both directions against Rookie Village geometry.
 - [ ] Expand server authority beyond Cordon spawn and speed checks to collision, level portals and movement prediction. Handle predictions, teleports, death, respawn and reconnect without duplicate actors.
 - [x] [Replay identical traces](docs/replay.md) under latency, jitter, disconnects and slow receivers. Bound simulated queues and measure recovery and correction error. Extend these measurements to external players.
 

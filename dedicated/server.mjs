@@ -306,8 +306,8 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     const { createClearance } = await import('../src/clearance.mjs');
     const enforce = config.playerClearance === 'enforce';
     return loadGeometry(dir, level, {
-      createPlayerMoveCheck(mesh) {
-        const { sweep } = createClearance(mesh, level);
+      createPlayerMoveCheck(mesh, level, materials) {
+        const { sweep } = createClearance(mesh, level, materials);
         const counts = { checks: 0, wouldReject: 0, rejected: 0 };
         clearanceCounters.set(level, counts);
         return (from, to, options) => {
