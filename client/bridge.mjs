@@ -45,7 +45,7 @@ function readScene(data, connection) {
   if (JSON.stringify(message).length <= 3900) return message;
 }
 
-function writeScene(frame, connection, pending, loot, vitals, pm, kits) {
+function writeScene(frame, connection, pending, loot, vitals, pm, kits, stashRows) {
   const lines = [
     [connection, frame?.ack ?? 0, frame?.down ? 1 : 0, frame?.revives ?? 0, frame?.recover ?? 0].join(' '),
   ];
@@ -134,6 +134,7 @@ function writeScene(frame, connection, pending, loot, vitals, pm, kits) {
   }
   for (const p of loot.values()) lines.push(['r', p.id ?? p.seq, p.section, p.count, p.condition, p.ammo,p.scope ?? '-'].join(' '));
   for (const [id, count] of pending) lines.push(['w', id, count].join(' '));
+  if (stashRows) lines.push(...stashRows);
   return lines.join('\n') + '\nEND\n';
 }
 
@@ -167,7 +168,13 @@ export function parseActor(text) {
   return pose;
 }
 
-export function startBridge(directory, config, { onEvent = () => {}, onError = console.error } = {}) {
+export function startBridge(directory, config, { onEvent = () => {}, onError = console.error, stash } = {}) {
+  const controlled = config.build === PLAYTEST;
+  if (stash && (!controlled || !(config.secure || config.ca || config.caPem) ||
+      !(config.identity || /^[a-f0-9]{64}$/.test(config.token ?? ''))))
+    throw Error('Stash transport requires an authenticated playtest over TLS');
+  if (stash && !['reset', 'session', 'rows', 'attach', 'receive'].every((key) => typeof stash[key] === 'function'))
+    throw Error('Invalid optional stash bridge');
   mkdirSync(directory, { recursive: true });
   // This cache only deduplicates delivery to this live Anomaly process.
   // A new game always receives the server's current holdings.
@@ -184,12 +191,12 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     failures = 0,
     correction,
     stopped = false;
-  const controlled = config.build === PLAYTEST;
   let connection,
     scene,
     lastScene,
     nativeSeq = -1;
   let receiptScope;
+  let stashScope;
   let serverLevel,
     levels = ['l01_escape'],
     pendingTravel,
@@ -244,6 +251,7 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     stopUI();
     clearMod();
     connection = randomUUID();
+    stash?.reset();
     scene = lastScene = state = undefined;
     nativeSeq = -1;
     grants.clear();
@@ -260,12 +268,15 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     if (!controlled || !ready || !connection) return;
     pollMod();
     const now = performance.now();
+    const activeStash = stashScope && actor.level === serverLevel && stash;
+    if (activeStash) stash.session({ ...stashScope, level: serverLevel, generation: connection });
     if (localUI && (!uiBeat || now-uiBeat >= 500)) {
       writeFileSync(uiReady,connection.replaceAll('-','')+'\n');
       uiBeat = now;
     }
     const pending=new Map([...loot].filter(([id,r])=>!r.id || !applied.has(receiptScope+id)));
-    const text = writeScene(scene, connection, grants, pending, vitals, pm, kits);
+    const text = writeScene(scene, connection, grants, pending, vitals, pm, kits,
+      activeStash ? stash.rows() : undefined);
     if (text !== lastScene) {
       const path = join(directory, 'scene.txt');
       writeFileSync(path + '.tmp', text);
@@ -294,6 +305,7 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
         if(!message.received.includes(id) && message.received.length<8)message.received.push(id);
       }
     }
+    if (activeStash) stash.attach(input, message, now, scene?.down === false);
     session.send(message);
     onEvent({ ...message, type: 'native' });
   }
@@ -348,6 +360,8 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     clearMod();
     if (loading) rmSync(transferFile, { force: true });
     serverLevel = loading = pendingTravel = undefined;
+    stashScope = undefined;
+    stash?.reset();
     scene = connection = lastScene = undefined;
     nativeSeq = -1;
     grants.clear();
@@ -359,6 +373,11 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     publish([]);
   }
   function receive(msg) {
+    if (msg.type === 'stash-result') {
+      const result = stash?.receive(msg);
+      if (result) onEvent(result);
+      return;
+    }
     if (controlled && msg.type === 'playtest') return applyMod(msg);
     if (msg.type === 'welcome' && controlled && msg.build !== PLAYTEST) throw Error('INCOMPATIBLE');
     if (controlled && msg.type === 'welcome')
@@ -439,6 +458,10 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
           typeof vitals.down!=='boolean')) throw Error('Invalid character health');
       receiptScope = /^[0-9a-f]{32}$/.test(msg.worldId) && /^[0-9a-f-]{36}$/.test(msg.characterId)
         ? msg.worldId+'-'+msg.characterId : undefined;
+      stashScope = stash && msg.id === config.id && typeof msg.worldId === 'string' &&
+        typeof msg.characterId === 'string' && /^[a-f0-9]{32}$/.test(msg.worldId) &&
+        /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(msg.characterId)
+        ? { worldId: msg.worldId, characterId: msg.characterId } : undefined;
       failures = 0;
       retryAt = 0;
       ready = true;

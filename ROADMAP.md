@@ -174,7 +174,8 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Inspect real corpse contents and contest one selected stock item in two games with a single acknowledged receipt. [Loot checks](docs/loot.md)
 - [x] Share the stock panel across corpse types, show the bound Search body prompt and stabilize small corpse movements for viewers and loot checks. [Evidence and limits](docs/loot.md#search-prompt-and-corpse-position)
 - [x] Exercise transactional storage and withdrawal of owned items against an [isolated container ledger](docs/containers.md). Native stash interactions remain unwired.
-- [x] Test the [stash request adapter](docs/stash-world.md) with trusted sessions and a verified backpack. The player menu and server wiring remain open.
+- [x] Test the [stash request adapter](docs/stash-world.md) with trusted sessions and a verified backpack.
+- [x] Connect the [opt-in server handler](docs/stash-network.md) and [client bridge](docs/stash-bridge.md) over TLS. Verify a lost response and a reconnect create only one stash in SQLite. This test uses simulated game and worker mailboxes. Native custody and projection are still required before enabling the feature.
 - [x] Exercise an isolated [pending receipt journal](docs/receipt-journal.md) across process exit and commit retries. Worker recovery and native save coordination remain open.
 - [x] Exercise an opt-in [receipt journal in the simulation mailbox](docs/receipt-journal.md). Managed startup recovery and definitive negative replies remain open.
 - [ ] Implement the remaining native inventory integration for equipment, containers, pickups, drops and transfers. Race two clients for the same item and test disconnects mid-transfer.

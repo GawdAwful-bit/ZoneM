@@ -8,6 +8,8 @@ import { indexWorld, validPosition, validYaw, move, PLAYTEST, cordonSpawn } from
 import { openStore } from './store.mjs';
 import { verifyProfile, matchesPassword } from './identity.mjs';
 import { snapshot, scenePacket } from './replication.mjs';
+import { resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 const validId = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(id);
 const validToken = (token) => typeof token === 'string' && /^[a-f0-9]{64}$/.test(token);
@@ -85,7 +87,7 @@ export async function startServer({
   onAudit = () => {},
   geometry,garbageGeometry,extraGeometry={},portals,packs,
   simulation,
-  zones, rotation, adminItems,
+  zones, rotation, adminItems, stashPlacement,
 } = {}) {
   if (typeof name !== 'string' || !name.trim() || name.length > 80 || /[\x00-\x1f]/.test(name))
     throw Error('Invalid server name');
@@ -118,8 +120,20 @@ export async function startServer({
   ])
     if (!Number.isInteger(value) || value < min || value > max)
       throw Error('Invalid server simulation setting');
+  let stashAccounts, stashDbPath;
+  if (stashPlacement !== undefined && stashPlacement?.enabled !== false) {
+    const policy = stashPlacement;
+    if (policy?.enabled !== true || playtest !== true || persistCharacters !== true ||
+        typeof dbPath !== 'string' || !dbPath || dbPath === ':memory:' || dbPath.startsWith('file:') ||
+        !Array.isArray(policy.playerIds) || !policy.playerIds.length ||
+        ![...policy.playerIds].every(validId) ||
+        !['openAuthority', 'placement', 'reachable', 'canSpend', 'workerFor'].every((key) => typeof policy[key] === 'function'))
+      throw Error('Stash placement requires a persistent playtest, an account allowlist and trusted authority policies');
+    stashAccounts = new Set(policy.playerIds);
+    stashDbPath = resolve(dbPath);
+  }
   const interval = 1000 / tickRate;
-  const store = openStore(dbPath, enabled, playtest, moduleRegistry, moduleSettings);
+  const store = openStore(stashDbPath ?? dbPath, enabled, playtest, moduleRegistry, moduleSettings);
   const world = store.world;
   const available=zones?.levels??(zones?['l01_escape','l02_garbage']:['l01_escape']);
   const geometryFor = (level)=>level==='l01_escape'?geometry:level==='l02_garbage'?garbageGeometry:extraGeometry[level];
@@ -143,6 +157,17 @@ export async function startServer({
   const scene = playtest ? createScene(geometryFor, zones?.simulation ?? simulation,persistVitals,persistCharacters?world?.ground:undefined,treatment) : undefined;
   const players = new Map(),
     connections = new Set();
+  let closing, stashDb, stashScene;
+  const stashSessions = new WeakMap();
+
+  function stashSession(handle) {
+    const player = stashSessions.get(handle);
+    if (!player || closing || player.stashHandle !== handle || player.transfer || player.awaitVitals ||
+        player.socket.destroyed || player.socket.writableEnded || !player.characterId) return;
+    const { id } = player.pose;
+    if (players.get(id) !== player || banned.has(id) || scene.down(id)) return;
+    return { active: true, id, characterId: player.characterId, pose: { ...player.pose } };
+  }
   const controls = ownerControls(players, playtest && adminItems, id => scene.down(id));
   const resumes = new Map();
   function audit(type, id) {
@@ -150,6 +175,28 @@ export async function startServer({
       onAudit({ type, id });
     } catch {
       console.error('Audit handler failed');
+    }
+  }
+  if (stashAccounts) {
+    try {
+      // The optional adapter is outside the default dedicated package.
+      const { createStashScene } = await import('./stash-scene.mjs');
+      stashDb = new DatabaseSync(stashDbPath);
+      const { openAuthority, placement, reachable, canSpend, workerFor } = stashPlacement;
+      const policy = { enabled: true, worldId: world.worldId, liveSession: stashSession };
+      const stashes = openAuthority(stashDb, { ...policy, placement, reachable, canSpend, workerFor });
+      stashScene = createStashScene({ ...policy, stashes, onError: () => audit('stash-error') });
+    } catch (error) {
+      try { stashDb?.close(); } finally { store.close(); }
+      throw error;
+    }
+  }
+
+  async function closeStores() {
+    try {
+      await stashScene?.close();
+    } finally {
+      try { stashDb?.close(); } finally { store.close(); }
     }
   }
   const manifest = {
@@ -384,6 +431,7 @@ export async function startServer({
         } else {
           const releaseTarget=zones.retain?.(target.level);
           player.transfer = true;
+          player.stashHandle = undefined;
           scene.transfer(player.pose.id);
           player.god = player.noclip = player.sceneReady = false;
           player.pendingPower = player.powerResult = undefined;
@@ -472,6 +520,20 @@ export async function startServer({
             delete frame.strikes;
           }
           send(scenePacket(player,frame));
+          if (stashScene) {
+            if (frame.down) player.stashHandle = undefined;
+            else if (Object.hasOwn(m, 'stash') && stashAccounts.has(player.pose.id)) {
+              if (!player.stashHandle) {
+                player.stashHandle = {};
+                stashSessions.set(player.stashHandle, player);
+              }
+              const handle = player.stashHandle;
+              stashScene.dispatch(handle,m,frame)?.then((result) => {
+                if (result && !ended && stashSession(handle) && !socket.writableNeedDrain)
+                  send(result);
+              }).catch(() => audit('stash-error', player.pose.id));
+            }
+          }
         }
       } else if (m.type === 'command') {
         const result = store.execute(player.pose.id, m);
@@ -549,7 +611,7 @@ export async function startServer({
     server.listen({ host, port, backlog: 1024 });
     await once(server, 'listening');
   } catch (error) {
-    store.close();
+    await closeStores();
     throw error;
   }
   notify('server.start');
@@ -601,7 +663,6 @@ export async function startServer({
     if (target <= now) target = now + interval;
     timer = setTimeout(tick, Math.max(1, Math.ceil(target - now)));
   }, interval);
-  let closing;
   return {
     port: server.address().port,
     onPlaytest: controls.queue,
@@ -621,9 +682,10 @@ export async function startServer({
         for (const player of players.values()) depart(player);
         notify('server.stop');
         server.close(() => {
-          store.close();
-          if (saveError) reject(saveError);
-          else resolve();
+          closeStores().then(() => {
+            if (saveError) reject(saveError);
+            else resolve();
+          }, reject);
         });
         for (const socket of connections) socket.destroy();
       }));
