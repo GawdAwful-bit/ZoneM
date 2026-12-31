@@ -46,6 +46,7 @@ For every task and follow-up, trace the [original PvP and xrRazom paths](docs/re
 The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable baseline. Development of the [host-owned simulation](docs/simulation.md) runs separately. Focus on shared NPCs, damage and ordinary inventory before optional gameplay modules. A friend connecting over the internet is still needed to verify external reachability.
 
 - [x] Build a [Windows dedicated server ZIP](docs/dedicated.md) with a bundled runtime, start script, validated `server.cfg`, account and TLS settings, module list, persistent database, logs and a generated private loopback invite. [Startup tests](test/dedicated.test.mjs)
+- [x] Package an [opt-in Monolith client](docs/client-engine-package.md) separately from the standard feed. Verify replacement and rollback hashes in a disposable folder and distinguish a running managed game from separate dedicated workers.
 - [x] Build a [Windows launcher](docs/launcher.md) with drag and drop for a verified Anomaly 1.5.3 installation or the official full archive. Stage the game, Monolith MT and ZoneM inside its directory. [Installer tests](test/installer.test.mjs)
 - [x] List saved private invitations with ping and population and keep game files out of the launcher ZIP.
 - [x] Generate TLS certificates and private invites for local and forwarded addresses, with a separate optional Windows Firewall helper. [Provisioning tests](test/provision.test.mjs)

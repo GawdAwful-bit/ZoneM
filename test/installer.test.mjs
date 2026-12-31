@@ -190,6 +190,26 @@ async function existingFixture(t) {
   return { root, source, base, ignored, options, deps };
 }
 
+test('a custom payload replaces only the extracted Monolith EXE before publishing a copied Game', async (t) => {
+  const { root, source, options, deps } = await existingFixture(t);
+  const launcher = path.join(root, 'payload/launcher');
+  const custom = 'MZ custom installer fixture';
+  const pin = (text) => ({ size: Buffer.byteLength(text), sha256: createHash('sha256').update(text).digest('hex') });
+  await mkdir(launcher);
+  await writeFile(path.join(launcher, 'content.mjs'),
+    `export const customClientEngine = ${JSON.stringify(pin(custom))};\n` +
+    `export const upstreamClientEngine = ${JSON.stringify(pin('verified executable'))};\n`);
+  await writeFile(path.join(launcher, 'client-engine.exe'), custom);
+  await writeFile(path.join(launcher, 'client-engine.mjs'),
+    `import { withClientEngine as install } from ${JSON.stringify(new URL('../launcher/client-engine.mjs', import.meta.url).href)};\n` +
+    `export const withClientEngine = (...args) => install(...args, { assertIdle: async () => {} });\n`);
+  await install(options, deps);
+  assert.equal(await readFile(path.join(root, 'Game/bin/AnomalyDX11.exe'), 'utf8'), custom);
+  assert.equal(await readFile(path.join(root, 'Game/bin/AnomalyDX11.zonem-stock.bak'), 'utf8'), 'verified executable');
+  assert.equal(await readFile(path.join(root, 'Game/db/mods/00_modded_exes_gamedata.db0'), 'utf8'), 'verified overlay');
+  assert.equal(await readFile(path.join(source, 'bin/AnomalyDX11.exe'), 'utf8'), 'source executable');
+});
+
 test('retry after abrupt termination ignores stale staging and never merges partial content', async (t) => {
   const { root, options, deps } = await existingFixture(t);
   const interrupted = path.join(root, '.zonem-install-ABC123', 'Game', 'bin');

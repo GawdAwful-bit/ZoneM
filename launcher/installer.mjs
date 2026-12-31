@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const STOCK_SIZE = 9742156148;
 export const STOCK_MD5 = 'd6bce51a4e6d98f9610ef0aa967ba964';
@@ -333,6 +333,15 @@ export async function install(options, overrides = {}) {
         path.join(root, 'payload', 'client', 'gamedata', 'scripts', name),
         path.join(scripts, name),
       );
+    const contentPath = path.resolve(root, 'payload/launcher/content.mjs');
+    if (await exists(contentPath)) {
+      const content = await import(pathToFileURL(contentPath));
+      if (content.customClientEngine) {
+        const { withClientEngine } = await import(pathToFileURL(path.resolve(root, 'payload/launcher/client-engine.mjs')));
+        await withClientEngine(root, work, { upstream: content.upstreamClientEngine, custom: content.customClientEngine },
+          () => {});
+      }
+    }
     if (await deps.exists(game))
       throw new Error(`Game appeared during installation: ${game}. Refusing to overwrite it.`);
     console.log('Finalizing installation...');

@@ -390,9 +390,20 @@ export function verifyGameScripts() {
   }
 }
 
-export async function play(
+export async function play(file, options) {
+  const content = await import('./payload/launcher/content.mjs');
+  if (!content.customClientEngine) return playSession(file, options, content.verifyContent);
+  const { withClientEngine } = await import('./payload/launcher/client-engine.mjs');
+  return playSession(file, options, content.verifyContent, (launch) => withClientEngine(home, home, {
+    custom: content.customClientEngine, upstream: content.upstreamClientEngine,
+  }, launch, { verifyStock: () => content.verifyContent(home, { stockEngine: true }) }));
+}
+
+async function playSession(
   file,
   { onStart, onEvent, signal, password, getPassword, profileDir, catalogRoot } = {},
+  verifyContent,
+  withEngine = (launch) => launch(),
 ) {
   const { PLAYTEST } = await import('./payload/src/world.mjs');
   const { startBridge } = await import('./payload/client/bridge.mjs');
@@ -411,7 +422,11 @@ export async function play(
     if (!config.password) throw Error('A server password is required.');
   }
   console.log('Verifying Monolith and game files. The first check can take several minutes…');
-  const { verifyContent } = await import('./payload/launcher/content.mjs');
+  signal?.throwIfAborted();
+  return withEngine(() => launchSession(config, file, { personal, signal, onStart, onEvent, verifyContent, PLAYTEST, startBridge }));
+}
+
+async function launchSession(config, file, { personal, signal, onStart, onEvent, verifyContent, PLAYTEST, startBridge }) {
   await verifyContent(home);
   const packManifest = await query(config, PLAYTEST, true);
   const packTools = packManifest === undefined ? null : await loadPacks();

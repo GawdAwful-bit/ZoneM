@@ -213,6 +213,10 @@ async function writeCache(path, files) {
   }
 }
 
+// The optional client pin is populated only in a newly built launcher payload.
+export const customClientEngine = null;
+export const upstreamClientEngine = manifest.find(({ file }) => file === 'bin/AnomalyDX11.exe');
+
 export function contentVerifier(assets, { cacheThreshold = LARGE_DB } = {}) {
   const expected = new Set(assets.map(({ file }) => file.toLowerCase()));
   return async (root, { cache = true } = {}) => {
@@ -246,4 +250,10 @@ export function contentVerifier(assets, { cacheThreshold = LARGE_DB } = {}) {
   };
 }
 
-export const verifyContent = contentVerifier(manifest);
+const verifyStock = contentVerifier(manifest);
+const verifyCustom = customClientEngine && contentVerifier(manifest.map((asset) => asset === upstreamClientEngine
+  ? { ...asset, ...customClientEngine } : asset));
+
+export function verifyContent(root, { stockEngine = false, ...options } = {}) {
+  return (stockEngine || !verifyCustom ? verifyStock : verifyCustom)(root, options);
+}
