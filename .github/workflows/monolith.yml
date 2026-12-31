@@ -42,6 +42,9 @@ jobs:
       - name: Instrument the temporary DX11 probe in the experimental worker
         if: matrix.mode == 'worker'
         run: node native/worker-dx11-probe.mjs engine --apply
+      - name: Compare intermediate precache draws on the experimental worker
+        if: matrix.mode == 'worker'
+        run: node native/worker-precache.mjs engine --apply
       - name: Add opt-in startup markers to the diagnostic worker only
         if: matrix.mode == 'traced'
         run: node native/renderer-worker.mjs engine worker --apply
