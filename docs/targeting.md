@@ -53,4 +53,17 @@ See [the controlled patrol test](active-objects.md) for the checkpoint-based ban
 - Put two clients at separate same-map encounters, with one close shooter and one distant shooter. Capture the native engine source, struck handle, and client acknowledgement for both in an overlapping interval. Confirm each hit affects its intended actor and that a replacement handle receives no retired proxy hits after reconnect or travel.
 - Take a live snapshot with both targets active. Confirm temporary targets and gear are absent on cold restore, while the original running worker reacquires both players and resumes sending increasing hit sequences after the save.
 
-The worker has one private actor viewpoint per map. Native activation distance, patrols, occlusion, and enemy memory can prevent overlapping distant engagements from progressing at the same rate. The proxy spawn still supplies the worker actor's same-map game vertex to the existing unregistered creation path. Cross-cell placement and targeting in additional supported maps remain live checks.
+The worker has one private actor viewpoint per map. Native activation distance, patrols, occlusion, and enemy memory can prevent overlapping distant engagements from progressing at the same rate. A single-map worker without portal data still uses the private actor’s game vertex for its initial proxy spawn. Cross-cell placement and targeting in additional supported maps remain live checks.
+
+## Checking native navigation and enemy selection
+
+[Original PvP](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/Level_network_spawn.cpp#L205-L208) and [pinned Monolith](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/Level_network_spawn.cpp#L234-L238) map level vertices to game vertices through the cross table. [xrRazom](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom/player/xrr_peer_proxy.cpp#L485-L505) places the avatar at a host-checked position and supplies both IDs. Its join path takes the game vertex from the peer. ZoneM derives it from pinned stock all.spawn on servers with portal data, then uses the existing tracked ALife spawn path. Each worker reads only its own level table. No map data is shipped.
+
+The [duel harness](../harness/native-duel.mjs) accepts `--spawn PATH_TO_ALL_SPAWN`. A private diagnostic samples the actor position, both targets' native level and game vertices, and each chosen gunman's online status, enemy selection, native sight query and equipped section. No target keys enter the player feed. The two trials used a common checkpoint without either experimental scheduler.
+
+| Run | Paired samples | Level vertices | Game vertices | Selected own target by sample | Group hits |
+| --- | ---: | --- | --- | --- | --- |
+| Actor vertex | 135 | 430480 / 121319 | 454 / 454 | 0 / 0 | 0 / 0 |
+| Stock cross table | 137 | 430480 / 121319 | 444 / 451 | 47 / 0 | 8 / 0 |
+
+Both chosen NPCs were live throughout the recorded samples. Their sight queries were always false. Hits can come from other gunmen in each group. The native placement correction is verified for these starting positions. Return fire, movement between graph cells, multiple floors and cold restore still require testing.

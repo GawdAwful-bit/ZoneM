@@ -1,0 +1,71 @@
+local run = "__PROGRESSION_RUN__"
+local id = "task_fanat_training_1"
+local epoch, seq, tick, last = 0, 0, nil, nil
+local broken = false
+
+local function first_update()
+    epoch = epoch + 1
+    tick, last = nil, nil
+end
+
+local function state_name(actor)
+    local value = actor:get_task_state(id)
+    assert(type(value) == "number")
+    if value == task.task_dummy then
+        -- The state getter searches active entries only. The unfiltered getter has no state accessor.
+        return actor:get_task(id, false) and "inactive" or "missing"
+    end
+    if value == task.in_progress then return "in_progress" end
+    error("unknown task state")
+end
+
+local function bit(flag)
+    return has_alife_info(flag) and "1" or "0"
+end
+
+local function sample()
+    local map = level.name()
+    assert(type(map) == "string" and map:match("^[a-z0-9_]+$") and #map <= 64)
+    local native = state_name(db.actor)
+    -- The binder has already updated this instance before it dispatches actor_on_update.
+    local entry = task_manager.get_task_manager().task_info[id]
+    local stage, status = "-", "-"
+    if entry then
+        if entry.stage ~= nil then
+            assert(type(entry.stage) == "number" and entry.stage % 1 == 0 and entry.stage >= 0 and entry.stage <= 255)
+            stage = tostring(entry.stage)
+        end
+        if entry.status ~= nil then
+            status = entry.status
+            assert(status == "normal" or status == "selected" or status == "completed" or status == "fail")
+        end
+    end
+    return table.concat({map, native, stage, status, bit("fanat_training_start_done"),
+        bit("fanat_training_artefact_taken_done"), bit("fanat_training_back_to_village_done"),
+        bit("esc_2_12_stalker_fanat_death")}, " ")
+end
+
+local function update()
+    if epoch == 0 or broken or seq >= 512 or not db.actor or device().precache_frame > 0 then return end
+    local now = time_global()
+    if tick and now >= tick and now - tick < 250 then return end
+    tick = now
+    local ok, row = pcall(sample)
+    if not ok then
+        broken = true
+        printf("ZONEM_PROGRESSION_V1 %s ERROR", run)
+        return
+    end
+    if row ~= last then
+        last = row
+        seq = seq + 1
+        printf("ZONEM_PROGRESSION_V1 %s %d %d %s", run, epoch, seq, row)
+    end
+end
+
+function on_game_start()
+    epoch, seq, tick, last, broken = 0, 0, nil, nil, false
+    RegisterScriptCallback("actor_on_first_update", first_update)
+    RegisterScriptCallback("actor_on_update", update)
+    printf("ZONEM_PROGRESSION_V1 %s BEGIN", run)
+end

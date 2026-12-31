@@ -101,6 +101,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Compare [multiplayer active-object updates](docs/active-objects.md#multiplayer-workload-comparison) against the original list in the same native build. Neither setting reliably fixed return fire.
 - [x] Pass [92 paired checks](docs/active-objects.md#two-client-patrol-result) with two real games in separate bandit and military firefights about 394 metres apart on the experimental worker.
 - [x] Compare [native PvP and xrRazom targeting](docs/ai-reference.md) and [actor proxies](docs/peer-actors.md). Feed accepted, expiring player positions to an opt-in [worker scheduler](docs/references.md#scheduling-distant-fights) with a separate engine log check in the [duel harness](harness/native-duel.mjs). Live validation pending.
+- [x] Verify [stock navigation vertex placement](docs/targeting.md#checking-native-navigation-and-enemy-selection) at two separate player locations in a real Cordon worker. Servers with pinned portal data derive both IDs on the host.
 - [ ] Resolve inconsistent return fire across distant engagements and verify it repeatedly with real clients.
 - [ ] Expand individual player targeting to the full host population. Verify independent targeting, return fire, mutant attacks and damage received by the correct player. Preserve Anomaly's loot menu, tool requirements and item metadata.
 - [x] Preserve a native stalker corpse and its identity through a clean, full process restart using automatic [server world snapshots](docs/worker-saves.md). Reproduce with the [restart harness](harness/native-save.mjs).
@@ -165,6 +166,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Check [static shot obstruction](docs/geometry.md) through floors, roofs and slopes in both directions, and preserve the movement checks. Validate indexing on all 24 surface maps.
 - [x] Preserve the original server contact through magazine confirmation and delayed dispatch. Check a moving target and nine rejection cases with the [shot timing harness](docs/shot-timing.md).
 - [ ] Validate weapon use, ammunition, damage, hazards, healing, death and corpse state on the server. Test simultaneous hits and latency compensation.
+- [x] Add a [read-only task probe](docs/progression.md) for Fanatic’s tutorial with Lua and log tests. Native validation remains open.
 - [ ] Synchronize world interactions, dialogue and baseline progression. Test conflicts and resynchronization after a client reload.
 
 ## 5. Persistence, operations and mod contracts · active
