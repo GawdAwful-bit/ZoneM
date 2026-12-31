@@ -38,10 +38,17 @@ In a local DX11 run the expected dead stalker returned with its original ID afte
 
 Live snapshots use the same cleanup gate. They wait for temporary targets, items, and binders to disappear before saving. The worker creates fresh targets from current handles after the save and retains its advancing attack sequence. [Live worker snapshots](worker-saves.md)
 
+## Simultaneous engagements
+
+The paired test accepts `--native --worker <game> --geometry <Cordon geometry> --dual`. Add `--mutant` for two mutant groups or `--ballistic` for two groups of armed stalkers. The default picks one of each. It finds real groups more than 200 metres apart with nearby graph nodes and open sight lines. Only the two disposable character positions change. The harness checks the two participants cannot see the other encounter, watches for hits by native source ID, checks strike type, and requires separate acknowledgments and native health loss. Crossed or duplicated strike IDs fail the test. An empty map or a group that never engages cannot pass it.
+
+In the first mixed run both games connected to the same hidden Cordon worker. A sim_default_bandit_2 caused two ballistic hits to Alpha, reducing health from 1 to 0.16543. The other encounter was over 450 metres away. A dog_weak_bulterier in Bravo's pack caused a melee hit, reducing health from 1 to 0.71937. Each client acknowledged only the strikes from its own encounter. These outcomes depend on the stock population and are evidence for two participants only.
+
+A second live run used --dual --mutant. A dog_normal_red and boar_normal attacked players at separate locations. Both native games acknowledged their own melee events, lost health, and exited cleanly. The capsule audit observed 453 checks with no proposed rejections.
+
 ## Remaining live scenarios
 
 - Put two clients at separate same-map encounters, with one close shooter and one distant shooter. Capture the native engine source, struck handle, and client acknowledgement for both in an overlapping interval. Confirm each hit affects its intended actor and that a replacement handle receives no retired proxy hits after reconnect or travel.
-- Repeat with two independent mutant groups and record a native hit from each group to the correct player. The earlier single-pack run verified one exposed player and a distant control.
 - Take a live snapshot with both targets active. Confirm temporary targets and gear are absent on cold restore, while the original running worker reacquires both players and resumes sending increasing hit sequences after the save.
 
 The worker has one private actor viewpoint per map. Native activation distance, patrols, occlusion, and enemy memory can prevent overlapping distant engagements from progressing at the same rate. The proxy spawn still supplies the worker actor's same-map game vertex to the existing unregistered creation path. Cross-cell placement and targeting in additional supported maps remain live checks.

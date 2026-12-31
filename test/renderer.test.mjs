@@ -196,7 +196,10 @@ async function withRenderer(checks) {
         return make_root(name,model)
       end
       local function enable_visual_roots(reject)
+        local warmed={}
+        game={prefetch_model=function(asset) warmed[asset]=true end, model_prefetched=function(asset) return warmed[asset] end}
         level.add_visual_attachment=function(name,model)
+          assert(warmed[model], 'cold carrier must enter the model pool first')
           visual_roots=visual_roots+1
           local failure=reject and reject[name]
           if failure=='raise' then error('visual constructor failed') end

@@ -1,5 +1,6 @@
 import {
   readdirSync,
+  lstatSync,
   readFileSync,
   writeFileSync,
   mkdirSync,
@@ -254,6 +255,37 @@ const updater = () =>
     ? import('./payload/launcher/updater.mjs')
     : import('./updater.mjs');
 
+// In the stock 1.5.3 DX11 weapon-dot shader, p_flat already supplies
+// TEXCOORD0. Some variations fail compilation with X3536 on a cold cache.
+// Derive the loose file locally from the operator's verified archive.
+export function stageWeaponShader(root) {
+  const nothing = () => {};
+  const stock = join(root, 'db', 'shaders.db0');
+  const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+  if (!existsSync(stock) || lstatSync(stock).size !== 935729) return nothing;
+  const archive = readFileSync(stock);
+  if (hash(archive) !== 'f18413b82890ea43bc55ec50df2c6477d451c8dabfe09cc4b5c040f0ee8de669') return nothing;
+  const source = archive.subarray(687701,687701+633);
+  if (hash(source) !== 'edff489264b46590e0fb546a3a755ed47a7cc20b3d0896221c313550a61dd5bb')
+    throw Error('Unexpected Anomaly shader layout');
+  const bytes = Buffer.from(source.toString('latin1').replace(', float2 tc0: TEXCOORD0',''), 'latin1');
+  let directory = root;
+  for (const folder of ['gamedata','shaders','r3']) {
+    directory = join(directory,folder);
+    if (!existsSync(directory)) mkdirSync(directory);
+    if (!lstatSync(directory).isDirectory()) throw Error('Expected a local shader directory');
+  }
+  const file = join(directory,'models_lfo_light_dot_weapons.ps');
+  if (existsSync(file)) return nothing;
+  writeFileSync(file,bytes,{flag:'wx'});
+  const original = lstatSync(file,{bigint:true});
+  return () => {
+    const current = lstatSync(file,{throwIfNoEntry:false,bigint:true});
+    if (current?.isFile() && current.ino===original.ino && current.dev===original.dev &&
+        current.size===original.size && readFileSync(file).equals(bytes)) unlinkSync(file);
+  };
+}
+
 export function prepareGame(root) {
   const app = join(root, 'appdata');
   mkdirSync(join(app, 'zonem_saves'), { recursive: true });
@@ -280,11 +312,14 @@ export function prepareGame(root) {
       'A previous session left axr_options.ltx.zonem-backup in gamedata/configs. Restore it before joining.',
     );
   if (existsSync(settings)) renameSync(settings, backup);
+  let restoreShader;
   const restore = () => {
     if (existsSync(settings)) unlinkSync(settings);
     if (existsSync(backup)) renameSync(backup, settings);
+    restoreShader?.();
   };
   try {
+    restoreShader=stageWeaponShader(root);
     writeFileSync(
       settings,
       [
@@ -302,6 +337,7 @@ export function prepareGame(root) {
     );
   } catch (e) {
     if (existsSync(backup)) renameSync(backup, settings);
+    restoreShader?.();
     throw e;
   }
   return {

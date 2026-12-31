@@ -64,6 +64,9 @@ end
 local function start(now)
     assert(type(level.add_visual_attachment) == 'function', 'patched constructor unavailable')
     assert(level.get_attachment(name) == nil, 'probe name already in use')
+    -- This binding accepts only models already present in the native pool.
+    game.prefetch_model(carrier)
+    game.prefetch_model(stalker)
     root = assert(level.add_visual_attachment(name, carrier), 'carrier creation failed')
     exercise_setters(root, 'root')
     assert(level.get_attachment(name), 'root left the level registry')

@@ -109,6 +109,15 @@ local function remove_held(body)
     if body:get_attachment(gun_child) then body:remove_attachment(gun_child) end
 end
 
+-- The opt-in constructor requires an existing model-pool entry. Only
+-- prefetch after the local allowlist and asset validation have succeeded.
+local function prepare_visual(model)
+    if type(level.add_visual_attachment) ~= 'function' then return true end
+    if not game or type(game.prefetch_model) ~= 'function' then return false end
+    if game.model_prefetched and game.model_prefetched(model) then return true end
+    return pcall(game.prefetch_model, model)
+end
+
 local function sync_held(track, body, section)
     local state = track.held
     if state and state.section == section and (state.disabled or body:get_attachment(gun_child)) then return end
@@ -124,6 +133,7 @@ local function sync_held(track, body, section)
         local anchor = body:bone_id("bip01_r_finger1")
         local tip = body:bone_id("bip01_r_finger11")
         if not valid_grip_bone(anchor) or not valid_grip_bone(tip) then return end
+        if not prepare_visual(spec.model) then return end
         local gun = body:add_attachment(gun_child, spec.model)
         if not gun then return end
         gun:set_visible(false)
@@ -273,7 +283,7 @@ local function create_root(name)
     local model = [[dynamics\devices\dev_bolt\dev_bolt]]
     local add_visual = level.add_visual_attachment
     if add_visual ~= nil then
-        if type(add_visual) ~= "function" then return end
+        if type(add_visual) ~= "function" or not prepare_visual(model) then return end
         local ok, root = pcall(add_visual, name, model)
         if ok and root then return root, true end
         return
@@ -294,12 +304,13 @@ end
 
 local function player_body(object, p, previous)
     local fallback, asset = default_model_for(p), outfit_model(p.id)
-    if asset and asset ~= fallback then
+    if asset and asset ~= fallback and prepare_visual(asset) then
         local ok, body = pcall(object.add_attachment, object, "body", asset)
         if ok and body then return body, asset end
         outfit_assets[asset] = false
     end
     if previous == fallback then return object:get_attachment("body"), fallback end
+    if not prepare_visual(fallback) then return end
     return object:add_attachment("body", fallback), fallback
 end
 
@@ -794,6 +805,7 @@ local function place_population(object, t, p)
 end
 
 local function create_population(p, path, asset, now)
+    if not prepare_visual(path) then return end
     local object, visual_only = create_root(population_key(p.id))
     if not object then return end
     local t = {target=p, at=now, asset=asset, path=path, kind=p.kind, dead=p.hp<=0,

@@ -80,8 +80,7 @@ node --test test/visual-only.test.mjs
 The tests check the pinned reference and apply the patch to a disposable
 CRLF worktree. They cover missing arguments, wrong pins, modified source,
 linked directories and refusal to write the reference. They also check
-the patch applies without staging and can be reverse-checked. The engine
-was not compiled or launched for this milestone.
+the patch applies without staging and can be reverse-checked. The separate live results appear below.
 
 ## Live probe
 
@@ -123,3 +122,11 @@ node --test test/visual-live.test.mjs test/visual-only.test.mjs
 
 These tests use a fake game runner and a mocked Lua engine for the live
 probe. They do not start Anomaly.
+
+## Native DX11 result
+
+The [experimental client](https://github.com/GawdAwful-bit/ZoneM/actions/runs/52901045895) compiled from pinned Monolith with the opt-in binding. Its first launch exposed a cold-cache failure. The native model-pool existence check with no_prefetch enabled checks loaded resources only. The probe now preloads the locally verified bolt and stock bandit assets. The renderer does the same for the approved root, body and held model when the binding exists.
+
+The live probe measured a 0.411 m head drop during a 1,367 ms death cycle. Root and child remained shell-free after attempts to set collision, camera collision, physics shapes, obstacle flags and parent. The test verified removal, name reuse and a clean exit. The 0.6 public launcher continues to use the unmodified Monolith client.
+
+Two fresh experimental clients then passed all 19 paired checks, including mutual transforms, motion and removal on exit. The launcher and worker now derive a temporary DX11 weapon-dot shader only from the pinned local 1.5.3 archive. The duplicate unused TEXCOORD0 parameter caused X3536 and stalled one client on startup. The original archive stays unchanged, preexisting overrides are preserved, and both loose corrections were removed after the verified pair exited. No stock shader source is distributed with ZoneM.

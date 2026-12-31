@@ -24,6 +24,8 @@ Update this file in the same change as each milestone. Link the test or report t
 - [x] Drive remote PM firing from confirmed shots, sample hand displacement and restore the preceding gait. [Live checks](docs/simulation.md#remote-firing)
 - [x] Observe a native PM reload and verify remote hand motion, magazine increase, reserve consumption and return to idle. [Equipment](docs/simulation.md#native-reload)
 - [x] Exercise remote [per-shell reload animations](docs/player-visuals.md) for stock slots 9 and 10 using renderer tests. Live coverage remains limited to selected weapons.
+- [x] Exercise [render-only attachments](docs/visual-only.md#native-dx11-result) in a separate experimental client. Test motion, physics isolation, teardown and reuse.
+- [x] Run two [patched Monolith clients](docs/visual-only.md#native-dx11-result) from fresh directories. Verify independent render transforms and fix an intermittent stock DX11 shader compile failure on cold startup.
 - [ ] Match additional outfits, aiming, other reload styles and held weapons. Confirm remote representations cannot independently fight, talk, loot, alter saves or block simulation. Test large crowds and define visual budgets.
 
 ## 1B. Installation and server browser · playtest
@@ -96,6 +98,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Trace native [offline squad movement](docs/alife-audit.md) and [visual replication](docs/proxy-audit.md) through Monolith. Native ALife tracks offscreen groups in one world. Each map process currently has its own registry.
 - [x] Track an existing [three-member stalker squad](docs/squad-world.md#live-result) through a live save and cold worker restart. Confirm the same members, commander and persistent tag.
 - [x] Follow an existing [offscreen squad](docs/squad-world.md#native-actor-travel) while one real actor changes maps and returns in a single saved ALife world. Verify its tag, roster and offline state.
+- [x] Verify [squad inventory](docs/squad-inventory.md#live-result) through a native checkpoint and restart for two stock stalkers with loaded weapons.
 - [ ] Unify the underlying ALife worlds before relying on cross-map NPC identity, squad migration, story state or durable corpses. Extend portal coverage and geometry checks to the remaining maps.
 - [x] Trace the pinned engine startup and [check native build prerequisites and graphics imports](docs/engine.md).
 - [x] Compile a [pinned Monolith DX11 baseline and measure live graphics dependencies](docs/native-engine.md).
@@ -103,7 +106,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Exercise [patched Monolith](docs/worker-mode.md) on Windows. Verify the engine reports steady-state scene drawing and presentation disabled, native combat, two live saves and the same corpse after process interruption.
 - [x] Verify a hidden worker driving a real bandit firing cycle, injury to the exposed player and no damage to the distant teammate. Replay delayed hit rays, stale strikes and interrupted loot writes. [Combat replay](docs/combat-replay.md)
 - [x] Verify simultaneous Cordon to Garbage travel and independent return in two live games with hidden workers. Confirm one process per map, duplicate login rejection and reuse of both original sessions. [Worker results](docs/worker-mode.md)
-- [ ] Verify overlapping independent combat targets on a hidden worker. Loading still initializes DX11.
+- [x] Verify [simultaneous engagements](docs/targeting.md#simultaneous-engagements) with a hidden worker. A bandit shot Alpha twice while a distant dog injured Bravo. A second run verified separate dog and boar attacks. Each client acknowledged only its own strikes. Loading still initializes DX11.
 - [ ] Move the host simulation into a renderer-free runtime and support additional levels. The current host still runs a separate DX11 process.
 - [x] Distinguish [new actor lifetimes](docs/migration.md#dynamic-identity-across-worker-starts) across simultaneous worker starts and retain verified saved IDs after interruption.
 - [ ] Assign stable IDs and authoritative lifetimes to objects, NPCs, mutants, anomalies and interactables. Synchronize level transitions and verify extended clock drift, emissions and sleeping.

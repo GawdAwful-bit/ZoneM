@@ -13,6 +13,7 @@ import {
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { stageWeaponShader } from '../launcher/controller.mjs';
 import { scenario } from './scenario.mjs';
 
 export function parseGameArgs(extra = {}) {
@@ -87,13 +88,14 @@ export async function runGame(values, task = scenario, output, parent) {
   const installed = [];
   const settings = join(root, 'gamedata', 'configs', 'axr_options.ltx');
   const original = existsSync(settings) ? readFileSync(settings) : undefined;
-  let stagedSettings = false;
+  let stagedSettings = false, restoreShader;
   const controller = new AbortController();
   const cancel = () => controller.abort(Error('Interrupted'));
   let game, exit, outcome, exitCode;
   process.on('SIGINT', cancel);
   process.on('SIGTERM', cancel);
   try {
+    restoreShader=stageWeaponShader(root);
     for (const addon of addons) {
       if (existsSync(addon.target)) continue;
       writeFileSync(addon.target, addon.data, { flag: 'wx' });
@@ -182,6 +184,7 @@ export async function runGame(values, task = scenario, output, parent) {
       if (original) writeFileSync(settings, original);
       else if (existsSync(settings)) unlinkSync(settings);
     }
+    restoreShader?.();
     collect('logs', /\.log$/i);
     writeFileSync(join(report, 'report.json'), JSON.stringify({ ok: false, ...outcome, events }, null, 2));
     console.error('Artifacts', report);
@@ -189,6 +192,15 @@ export async function runGame(values, task = scenario, output, parent) {
       if (existsSync(target) && readFileSync(target).equals(data)) unlinkSync(target);
     }
     if (existsSync(config)) unlinkSync(config);
+    // Preserve the final renderer observations in the private report. Only
+    // remove the known files in this run's newly created mailbox.
+    for (const name of ['animations.txt', 'held.txt', 'outfits.txt', 'sky.txt', 'native-test.txt']) {
+      const file = join(directory, name);
+      if (existsSync(file)) {
+        copyFileSync(file, join(report, name));
+        unlinkSync(file);
+      }
+    }
     for (const name of ['actor.txt', 'world.txt', 'world.txt.tmp', 'test.flag', 'rendered.txt']) {
       const file = join(directory, name);
       if (existsSync(file)) unlinkSync(file);

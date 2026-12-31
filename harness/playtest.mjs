@@ -36,6 +36,7 @@ const { values } = parseArgs({
     rejoin: {type:'boolean',default:false},
     lag: {type:'boolean',default:false},
     held: {type:'boolean',default:false},
+    dual: {type:'boolean',default:false},
     ballistic: {type:'boolean',default:false},
     incoming: {type:'boolean',default:false},
     reactions: {type:'boolean',default:false},
@@ -64,6 +65,11 @@ if (values.simultaneous && (!values.garbage || values.returning))
   throw Error('Use --simultaneous with --worker and --garbage for a cold map load');
 if (values.garbage && (!values.worker || values.combat || values.mutant || values.internet))
   throw Error('Use --garbage with --worker and private test identities');
+if(values.dual){
+  if(!values.geometry || (values.mutant && values.ballistic) || values.bandit || values.family || values.contest || values.retaliate || values.reactions || values.rejoin || values.death || values.garbage)
+    throw Error('Use --dual with --native, --worker and --geometry in Cordon');
+  values.incoming=true;
+}
 if(values.family){
   if(!/^(dog|cat|boar|flesh|tushkano|bloodsucker|snork|pseudodog|chimera|burer|controller|gigant|zombie)$/.test(values.family))throw Error('Invalid mutant family');
   values.mutant=true;
@@ -406,6 +412,7 @@ try {
           if (m.type === 'scene') {
             c.scene = m;
             if(m.strikes?.length) c.strike=m.strikes.at(-1);
+            if(c.hits)for(const hit of m.strikes??[]) c.hits.set(hit.seq,hit);
           }
           if (m.type === 'state') c.state = m;
           if (m.type === 'actor') {
@@ -937,6 +944,41 @@ try {
         );
       }
       const startHP=clients.map(c=>c.native.inventory.hp);
+      if(values.dual){
+        const { planEncounters, verifyStrikes }=await import('./encounters.mjs');
+        const plan=planEncounters(bodies(),graph,values.mutant?'mutants':values.ballistic?'gunmen':'mixed');
+        result.dual={plan,before:startHP};
+        const joins=clients.map(c=>c.welcomes);
+        await stop();
+        const db=new DatabaseSync(join(root,'data/world.sqlite'));
+        try {
+          const place=db.prepare('UPDATE characters SET x=?,y=?,z=?,yaw=? WHERE player=?');
+          clients.forEach((c,i)=>{
+            const {x,y,z}=plan[i].entry;
+            if(place.run(x,y,z,0,c.id).changes!==1)throw Error('Missing test character');
+            c.hits=new Map();
+          });
+        } finally {db.close()}
+        host=await run(root,{simulation});
+        await check('two separated players see only their own local encounter',()=>clients.every((c,i)=>
+          c.welcomes>joins[i] && live(c,plan[i].actor.id) && !live(c,plan[1-i].actor.id)),18000);
+        await Promise.all(clients.map(async(c,i)=>{
+          const target=plan[i].actor.id;
+          writeFileSync(join(c.dir,'aim.txt'),target);
+          await sleep(850);
+          for(let j=0;j<3 && !c.hits.size && at(c,target)?.hp>0;j++){
+            await issue(c,'aimnpc');
+            await sleep(130);
+            await issue(c,'testweapon');
+            await sleep(1200);
+          }
+        }));
+        await check('each native attacker injured only the correctly routed player',()=>{
+          const frames=clients.map(c=>({hits:[...c.hits.values()],ack:c.native.strikeAck,hp:c.native.inventory.hp}));
+          result.dual.frames=frames;
+          return verifyStrikes(plan,frames,startHP);
+        },35000);
+      } else {
       const mutant = bodies()
         .filter((n) => n.kind === 'm' && n.hp > 0 && (values.family?n.section.startsWith(values.family):/^(dog|cat|boar|flesh|tushkano)/.test(n.section)))
         .sort(
@@ -1101,6 +1143,7 @@ try {
             rows[0].section===result.combat.loot.section && rows[0].acknowledged===1;
         },4000);
       } finally { ledger.close(); }
+      }
       }
       }
       }

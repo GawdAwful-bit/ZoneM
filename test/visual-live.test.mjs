@@ -190,7 +190,10 @@ for (const mode of ['pass', 'flags', 'motion', 'stock']) {
           remove_attachment=function(key) assert(roots[key]); roots[key] = nil end,
         }
         if mode ~= 'stock' then
+          local heated={}
+          game={prefetch_model=function(path) heated[path]=true end}
           level.add_visual_attachment = function(key, model)
+            assert(heated[model] and heated[ [[actors\stalker_bandit\stalker_bandit1a]] ])
             assert(model == [[dynamics\devices\dev_bolt\dev_bolt]] and roots[key] == nil)
             created = created + 1; roots[key] = attachment(); return roots[key]
           end
