@@ -88,7 +88,8 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Smooth NPC and mutant movement between distinct poses. [Replay and real-client walk](docs/npc-cadence.md) cover jitter, turns, stops and scene polling.
 - [x] Measure [scene bandwidth](docs/scene-load.md) with 64 synthetic clients and 160 NPCs. Test negotiated NPC rows on the development branch.
 - [x] Verify [compact scene recovery](docs/network-timing.md) after delayed and irregular transport with two real bridges and generated actor reports.
-- [ ] Verify movement and combat timing over the internet and validate compact updates with real clients.
+- [x] Validate [compact NPC updates on both real clients](docs/network-timing.md#two-native-clients-on-065) across ten TLS sessions with forced transport loss, server restart, movement, a shared death, both search prompts and a single loot winner.
+- [ ] Verify movement and combat timing over the internet, including visible frame pacing.
 
 - [x] Pin Monolith MT 2026.12.26 and independently load the Cordon graph and static collision files on the server. Keep game data outside source and release archives.
 - [x] Persist a world epoch and send time-of-day and weather targets. Read both values back from the two real games. Local scripted effects can temporarily interrupt synchronization.

@@ -34,6 +34,7 @@ const { values } = parseArgs({
     stash: {type:'boolean',default:false},
     gear: {type:'boolean',default:false},
     rejoin: {type:'boolean',default:false},
+    compact: {type:'boolean',default:false},
     lag: {type:'boolean',default:false},
     held: {type:'boolean',default:false},
     dual: {type:'boolean',default:false},
@@ -89,6 +90,7 @@ if(values.death)values.combat=true;
 if(values.retaliate)values.ballistic=true;
 if(values.contest&&(values.rejoin||values.reactions||values.incoming||values.mutant))throw Error('Use contest with a human victim and two looters');
 if(values.rejoin||values.contest) values.combat=true;
+if(values.compact && (!values.lag || !values.native)) throw Error('Use --compact with --native --lag');
 if(values.lag && (values.internet||values.garbage)) throw Error('Use --lag with the private Cordon fixture');
 if(values.ballistic) values.incoming=true;
 if(values.incoming && !values.mutant) values.bandit=true;
@@ -213,6 +215,7 @@ async function issue(c, cmd) {
 const [a, b] = clients;
 const both = () => matches(a, b) && matches(b, a);
 const result = { ok: false, checks, stats: [] };
+let compactWatch;
 let host, worker, simulation, motionTimer, relay, storyWorld;
 const initialPositions = new Map();
 const bodies = () =>
@@ -248,6 +251,15 @@ function sampleMotion() {
       return;
     }
   }
+}
+async function readyForInterruption() {
+  if (!compactWatch) return;
+  await check('both current TLS sessions received a complete baseline and a delta before interruption', () =>
+    clients.every(c => {
+      const frames=result.compact.filter(s=>s.id===c.id);
+      const latest=frames.at(-1);
+      return frames.length===c.welcomes && latest?.full>0 && latest.deltas>0 && !latest.errors;
+    }));
 }
 async function stop() {
   if (host) {
@@ -340,6 +352,11 @@ try {
     const {startNetworkProxy}=await import('./network-proxy.mjs');
     result.relay={latencyMs:60,bytesPerSecond:128*1024};
     relay=await startNetworkProxy({targetPort:port,...result.relay});
+    if(values.compact) {
+      const {watchCompact}=await import('./compact-watch.mjs');
+      compactWatch=watchCompact(relay.port,clients.map(c=>c.id));
+      result.compact=compactWatch.sessions;
+    }
   }
   if (values.garbage) {
     const { DatabaseSync } = await import('node:sqlite');
@@ -830,6 +847,7 @@ try {
       result.transferred={amount,original,other};
       if(values.gear){
         const key=a.scene.drops[0].id, before=clients.map(c=>c.welcomes);
+        await readyForInterruption();
         await stop();
         await check('both games lose their peer while the box remains unclaimed',()=>
           clients.every(c=>!c.actor.peers && c.render?.objects.length===0));
@@ -890,12 +908,14 @@ try {
     await sleep(350);
     if(relay){
       const before=clients.map(c=>c.welcomes);
+      await readyForInterruption();
       await relay.disconnectFor(450);
       await check('both TLS clients restore their own identities after an interrupted connection',()=>
         clients.every((c,i)=>c.welcomes>before[i] && c.welcome.characterId===c.firstWelcome.characterId) && both());
     }
     const savedX = a.actor.x;
     const beforeRestart=clients.map(c=>c.welcomes);
+    await readyForInterruption();
     await stop();
     await check('offline peers removed', () =>
       clients.every((c) => !c.actor.peers && c.render?.objects.length === 0),
@@ -943,6 +963,7 @@ try {
           if(!entry) throw Error('No visible navigation node at test range');
         }
         const joins = clients.map((c) => c.welcomes);
+        await readyForInterruption();
         await stop();
         const db = new DatabaseSync(join(root, 'data/world.sqlite'));
         try {
@@ -974,6 +995,7 @@ try {
         const plan=planEncounters(bodies(),graph,values.patrols?'patrols':values.mutant?'mutants':values.ballistic?'gunmen':'mixed');
         result.dual={plan,before:startHP,encounters:plan.map(({actor})=>({minHealth:actor.hp,attackEvents:0}))};
         const joins=clients.map(c=>c.welcomes);
+        await readyForInterruption();
         await stop();
         const db=new DatabaseSync(join(root,'data/world.sqlite'));
         try {
@@ -1129,7 +1151,16 @@ try {
         const file=join(c.dir,'loot-status.txt');
         return existsSync(file)?readFileSync(file,'utf8').trim():'';
       };
-      if(values.contest)for(const c of clients)writeFileSync(join(c.dir,'loot-wait.txt'),'hold');
+      if(values.contest) {
+        await check('both players see the stock corpse search action before opening',()=>{
+          result.lootPrompts=searchers.map(c=>{
+            const path=join(c.dir,'aid-hint.txt');
+            return existsSync(path)?readFileSync(path,'utf8').trim():'';
+          });
+          return result.lootPrompts.every(text=>/^Search body \([^)]+\)/i.test(text) && !text.includes('ACTION_USE'));
+        },4500);
+        for(const c of clients)writeFileSync(join(c.dir,'loot-wait.txt'),'hold');
+      }
       await Promise.all(searchers.map(c=>issue(c,'lootbody')));
       let winner;
       await check('stock loot dialog returned a selection',()=>{
@@ -1253,6 +1284,11 @@ try {
     result.stash=await runStashProbe(a.dir,{signal:control.signal});
     await check('native stash placement and bandage round trip',()=>!!result.stash);
   }
+  if(compactWatch) {
+    const {verifiedCompact}=await import('./compact-watch.mjs');
+    await check('both clients receive compact NPC poses and fresh baselines across reconnects',
+      ()=>verifiedCompact(result.compact,clients));
+  }
   for (const c of [b, a]) {
     c.quitting = true;
     await issue(c, 'quit');
@@ -1276,6 +1312,7 @@ try {
   console.error(e.message);
   process.exitCode = 1;
 } finally {
+  compactWatch?.close();
   clearTimeout(deadline);
   clearInterval(motionTimer);
   control.abort();
@@ -1305,6 +1342,7 @@ try {
     if (c.owned) {
       for (const name of [
         'actor.txt',
+        'sync-status.txt',
         'world.txt',
         'world.txt.tmp',
         'link.txt',
