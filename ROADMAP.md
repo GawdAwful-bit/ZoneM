@@ -162,6 +162,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Add an opt-in [worker startup trace](docs/renderer-worker.md) that distinguishes initialization, level resource uploads, frame updates and steady rendering. Check the trace against synthetic logs and pinned engine sources.
 - [x] [Trace a native worker through startup and shutdown](docs/renderer-worker.md#verification). Recovered a saved death on retry. The first recovery crashed after loading the level and needs further reproduction.
 - [x] Add an opt-in [DX11 capability probe comparison](docs/worker-dx11-probe.md) and a separate [scene dispatch comparison](docs/renderer-skip.md). Control and bypass passed live combat and checkpoint restore. Bypass removed one 62 ms device check. Full device creation is still required.
+- [x] Add an opt-in [DX11 software worker build](docs/worker-software.md). Test the transform and startup evidence separately. WARP still uses a renderer and needs a native comparison.
 - [x] Add an opt-in [worker precache comparison](docs/worker-precache.md) that retains the final device cleanup and counts intermediate draws. Live verification pending.
 - [ ] Move the host simulation into a renderer-free runtime and support additional levels. The current host still runs a separate DX11 process.
 - [x] Distinguish [new actor lifetimes](docs/migration.md#dynamic-identity-across-worker-starts) across simultaneous worker starts and retain verified saved IDs after interruption.
