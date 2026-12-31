@@ -85,7 +85,7 @@ export async function startServer({
   maxVisible = 47,
   banned = new Set(),
   onAudit = () => {},
-  geometry,garbageGeometry,extraGeometry={},portals,packs,
+  geometry,garbageGeometry,extraGeometry={},portals,packs,settleArrival = target => target,
   simulation,
   zones, rotation, adminItems, stashPlacement, training,
 } = {}) {
@@ -445,7 +445,8 @@ export async function startServer({
             .ensure(target.level)
             .then(() => {
               if (!active()) {releaseTarget?.();return;}
-              const pose = { ...player.pose, ...target };
+              // Only a server-selected portal may settle on its supporting floor.
+              const pose = { ...player.pose, ...(portals ? settleArrival(target) : target) };
               const next = { ...player, pose };
               // Keep the original checkpoint if loading or persistence fails.
               world?.checkpoint([next]);

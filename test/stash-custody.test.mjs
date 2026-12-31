@@ -116,6 +116,7 @@ test('ambiguous retirement and mismatched process evidence stay fenced without a
   f.foreignProof(true);
   assert.equal(await f.custody.resolveCustody(f.intent),undefined);
   assert.equal(f.custody.holds(f.first),true);
+  assert.equal(f.custody.unsubmittedPlacement(f.projection),undefined);
   assert.equal(f.custody.canSpend(f.live,f.first),false);
   assert.equal(f.releases(),1);
   assert.equal(f.snapshots(),0);
@@ -123,6 +124,24 @@ test('ambiguous retirement and mismatched process evidence stay fenced without a
   f.foreignProof(false);
   assert.equal((await resumed.resolveCustody(f.intent)).backpackId,f.first);
   assert.equal(f.releases(),1);
+});
+
+test('automatic placement recovery requires a single retired request with current lot evidence', async (t) => {
+  const f = fixture(t);
+  f.db.prepare('INSERT INTO projected_items VALUES (?, ?, ?)').run(f.second,f.projection.characterId,f.projection.run);
+  const other = { ...f.projection,backpackId: f.second,bagNativeId: 22,nativeName: 'itm_backpack0022' };
+  assert(f.custody.registerProjection(f.projection));
+  assert(f.custody.registerProjection(other));
+  assert.equal((await f.custody.resolveCustody(f.intent)).backpackId,f.first);
+  assert.deepEqual(f.custody.unsubmittedPlacement(f.projection),
+    { request: f.intent.request,backpackId: f.first,revision: f.projection.revision });
+  const otherIntent = { ...f.intent,bagNativeId: other.bagNativeId,nativeName: other.nativeName,request: 'other-stash' };
+  assert.equal((await f.custody.resolveCustody(otherIntent)).backpackId,f.second);
+  assert.equal(f.custody.unsubmittedPlacement(f.projection),undefined);
+  f.db.prepare('INSERT INTO inventory_consumption (item_id,units) VALUES (?,1)').run(f.second);
+  f.reproject();
+  assert.equal(f.custody.unsubmittedPlacement(f.projection),undefined);
+  assert.equal(f.releases(),2);
 });
 
 test('cancellation after the durable latch preserves the fence and permits only observation on retry', async (t) => {

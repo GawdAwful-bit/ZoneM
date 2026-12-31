@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { destination } from '../src/travel.mjs';
+import { destination, enteringChanger } from '../src/travel.mjs';
 import { startServer } from '../src/server.mjs';
 import { connect } from '../client/session.mjs';
 import { openWorld } from '../src/persistence.mjs';
@@ -48,7 +48,16 @@ test(
         return { simulation: { ready: () => true, leave() {} }, stop: async () => {} };
       },
     });
-    const host = await startServer({ playtest: true, port: 0, dbPath, zones, accounts: { scout: token } });
+    let settled=0;
+    const host = await startServer({ playtest: true, port: 0, dbPath, zones, accounts: { scout: token },
+      portals:{destination,enteringChanger},
+      settleArrival(target) {
+        assert.equal(attempts,2);
+        assert.deepEqual(target,destination(gate,garbage));
+        settled++;
+        return {...target,y:target.y+0.06};
+      },
+    });
     let session;
     t.after(async () => {
       session?.close();
@@ -86,6 +95,9 @@ test(
     const transfer = await next('zone');
     assert.equal(transfer.accepted, true);
     assert.equal(transfer.spawn.x, destination(gate, garbage).x);
+    assert.equal(settled,1);
+    assert.equal(transfer.spawn.y,destination(gate,garbage).y+0.06);
+    assert.equal(world.character(id).spawn.y,transfer.spawn.y);
     assert.equal(world.character(id).spawn.level, garbage);
     assert.equal((await next('state')).players[0].level, garbage);
     session.close();
@@ -93,6 +105,7 @@ test(
     login();
     const restored = await next('welcome');
     assert.equal(restored.spawn.level, garbage);
+    assert.equal(restored.spawn.y,transfer.spawn.y);
     assert.equal(restored.characterId, characterId);
     assert.equal(attempts, 2);
   },

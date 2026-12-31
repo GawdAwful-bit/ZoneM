@@ -63,6 +63,7 @@ export function openStashPlacement(db, {
     },
     holds: custody.holds,
     resolveCustody: custody.resolveCustody,
+    unsubmittedPlacement: custody.unsubmittedPlacement,
     canSpend: custody.canSpend,
     openAuthority(connection,policy) {
       if (policy?.worldId !== worldId || (connection !== db && (!file || mainFile(connection) !== file)))
@@ -80,10 +81,10 @@ export function openStashPlacement(db, {
   };
 }
 
-// As soon as proven retirement returns, retain the exact request independently
-// of whether the game is still present to echo the bridge's arm row.
-export function openStashPlacementBridge({ disposable, journalPath, resolveCustody, onError } = {}) {
-  if (disposable !== true || typeof resolveCustody !== 'function')
+// Commit the same request to the bridge before publishing an arm or a resume.
+export function openStashPlacementBridge({ disposable, journalPath, resolveCustody, unsubmittedPlacement, onError } = {}) {
+  if (disposable !== true || typeof resolveCustody !== 'function' ||
+      (unsubmittedPlacement !== undefined && typeof unsubmittedPlacement !== 'function'))
     throw Error('Use a private placement journal and trusted custody resolver');
   const journal = openStashBridgeJournal(journalPath);
   const pending = new Set();
@@ -93,6 +94,14 @@ export function openStashPlacementBridge({ disposable, journalPath, resolveCusto
     const stored = journal.pending(scope);
     if (stored) return stored.level === scope.level && exact(payloadKeys,stored.payload,payload);
     return journal.arm(scope,payload);
+  }
+
+  function pendingForSession(scope) {
+    const stored = journal.pending(scope);
+    if (stored || closing) return stored;
+    const recovered = unsubmittedPlacement?.(scope);
+    if (!recovered || journal.seenRequest(scope,recovered.request) || journal.seenLot(scope,recovered.backpackId)) return;
+    if (arm(scope,recovered)) return journal.pending(scope);
   }
 
   function resolve(evidence,options) {
@@ -114,6 +123,7 @@ export function openStashPlacementBridge({ disposable, journalPath, resolveCusto
       journal: {
         ...journal,
         arm,
+        pending: pendingForSession,
         seenLot(scope,backpackId) {
           const stored = journal.pending(scope);
           // The resolver just pre-armed this offer. Finished receipts and

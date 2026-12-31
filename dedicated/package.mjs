@@ -92,6 +92,7 @@ for (const file of [
   'corpses.mjs',
   'geometry.mjs',
   'clearance.mjs',
+  'movement-placement.mjs',
 ])
   cpSync(resolve(root, 'src', file), resolve(out, 'src', file));
 mkdirSync(resolve(out, 'master'), { recursive: true });

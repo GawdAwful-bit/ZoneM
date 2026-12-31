@@ -9,6 +9,7 @@ import { Lua } from 'wasmoon-lua5.1';
 import { openStashPlacement, openStashPlacementBridge, stashPlacementOverlay } from '../harness/stash-placement.mjs';
 import { openInventory } from '../src/inventory.mjs';
 import { openWorld } from '../src/persistence.mjs';
+import { createStashScene } from '../src/stash-scene.mjs';
 import { cordonSpawn } from '../src/world.mjs';
 
 const pose = cordonSpawn(0);
@@ -17,8 +18,8 @@ const runPrefix = 'b'.repeat(32);
 const request = runPrefix + '-1';
 const stockAvailable = existsSync(new URL('../.local/unpacker/scripts/scripts/item_backpack.script',import.meta.url));
 
-function worldFixture() {
-  const db = new DatabaseSync(':memory:');
+function worldFixture(filename = ':memory:') {
+  const db = new DatabaseSync(filename);
   const world = openWorld(db);
   const characterId = world.character('alpha').id;
   const live = { active: true,characterId,pose: { ...pose,id: 'alpha' } };
@@ -287,6 +288,84 @@ test('a proved retirement survives loss of the first native arm and resumes from
     await newBridge?.close();
     await bridge?.close();
     db.close();
+    rmSync(root,{ recursive: true,force: true,maxRetries: 3 });
+  }
+});
+
+test('an admitted bridge recovers a retired backpack from SQLite after the first bridge journal write is lost', async () => {
+  const root = mkdtempSync(join(resolve('.'),'.zonem-stash-placement-outbox-'));
+  const filename = join(root,'world.sqlite');
+  const journalPath = join(root,'bridge.sqlite');
+  const f = worldFixture(filename);
+  let db = f.db,bridge,scene,releases=0,saves=0,exclusive=true;
+  try {
+    const binding = { ...f.scope,actorNativeId: 0,bagNativeId: 21,nativeName: 'stock_backpack_21',
+      backpackId: f.backpackId,revision: 0 };
+    const intent = { ...binding,request };
+    const payload = { request,backpackId: f.backpackId,revision: 0 };
+    let placement;
+    const owner = {
+      async retire() { releases++; return 'pending'; },
+      async observe(command) { return { ...command,status: 'retired' }; },
+      async checkpoint() { return { stem: 'actor_' + ++saves }; },
+    };
+    const runtime = { enabled: true,disposable: true,worldId: f.scope.worldId,
+      ownerFor: () => owner,exclusive: () => exclusive };
+    placement = openStashPlacement(db,runtime);
+    f.inventory.grant(f.scope.characterId,f.backpackId,lotShape);
+    const delivery = f.world.liveInventory(f.scope.characterId,f.scope.run);
+    assert.equal(delivery.next()[0].id,f.backpackId);
+    delivery.acknowledge([f.backpackId]);
+    assert(placement.registerProjection(owner,binding));
+    assert.equal(placement.unsubmittedPlacement(f.scope),undefined);
+    assert.equal((await placement.resolveCustody(intent)).backpackId,f.backpackId);
+    assert.equal(existsSync(journalPath),false);
+    db.close();
+    db = new DatabaseSync(filename);
+    placement = openStashPlacement(db,runtime);
+
+    const host = worker();
+    const handle = {};
+    const liveSession = (candidate) => candidate === handle ? f.live : undefined;
+    const policy = { enabled: true,worldId: f.scope.worldId,liveSession,placement: () => pose,
+      reachable: () => true,workerFor: () => host };
+    scene = createStashScene({ ...policy,stashes: placement.openAuthority(db,policy) });
+    bridge = openStashPlacementBridge({ disposable: true,journalPath,
+      resolveCustody: () => { throw Error('Recovery cannot request another retirement'); },
+      unsubmittedPlacement: placement.unsubmittedPlacement });
+    const { stash } = bridge;
+    function admit(scope = f.scope) {
+      stash.reset();
+      stash.session({ ...scope,generation: randomUUID() });
+      return stash.rows().find(row => row.startsWith('stash-resume '));
+    }
+
+    exclusive = false;
+    assert.equal(admit(),undefined);
+    exclusive = true;
+    assert.equal(admit({ ...f.scope,worldId: '0'.repeat(32) }),undefined);
+    assert.equal(admit({ ...f.scope,characterId: randomUUID() }),undefined);
+    assert.equal(admit({ ...f.scope,level: 'l02_garbage' }),undefined);
+    assert.equal(admit(),`stash-resume ${request} ${f.backpackId} 0`);
+    const outgoing = { type: 'scene',seq: 1 };
+    stash.attach(`header\nstash-payload ${request} ${f.backpackId} 0\nEND\n`,outgoing,10000,true);
+    assert.deepEqual(outgoing.stash,payload);
+    const accepted = { type: 'scene',down: false };
+    assert.equal(scene.dispatch({},outgoing,accepted),undefined);
+    const result = await scene.dispatch(handle,outgoing,accepted);
+    assert.equal(result.ok,true);
+    assert(stash.receive(result));
+    assert.deepEqual(await scene.dispatch(handle,outgoing,accepted),result);
+    assert.equal(placement.unsubmittedPlacement(f.scope),undefined);
+    assert.equal(releases,1);
+    assert.equal(saves,2);
+    assert.equal(host.creates(),1);
+    assert.equal(db.prepare('SELECT units FROM inventory_consumption WHERE item_id=?').get(f.backpackId).units,1);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM test_native_stashes').get().n,1);
+  } finally {
+    await bridge?.close();
+    await scene?.close();
+    if (db.isOpen) db.close();
     rmSync(root,{ recursive: true,force: true,maxRetries: 3 });
   }
 });

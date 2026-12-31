@@ -69,6 +69,10 @@ export function openStashCustody(db, {
   const byLot = db.prepare('SELECT * FROM test_stash_native_custody WHERE worldId=? AND backpackId=?');
   const byIntent = db.prepare(`SELECT * FROM test_stash_native_custody WHERE
     worldId=? AND characterId=? AND level=? AND generation=? AND actorNativeId=? AND bagNativeId=? AND nativeName=?`);
+  const unsubmitted = db.prepare(`SELECT c.* FROM test_stash_native_custody c
+    WHERE worldId=? AND characterId=? AND level=? AND phase='retired'
+    AND NOT EXISTS(SELECT 1 FROM inventory_consumption i WHERE i.item_id=c.backpackId)
+    LIMIT 2`);
   const bind = db.prepare(`INSERT INTO test_stash_native_custody
     VALUES (?,?,?,?,?,?,?,?,?,?,?,'bound',NULL,NULL,NULL) ON CONFLICT DO NOTHING`);
   const latch = db.prepare(`UPDATE test_stash_native_custody SET phase='dispatching',request=?,operationId=?
@@ -189,6 +193,19 @@ export function openStashCustody(db, {
     return !!row && row.request === input.request && row.revision === input.revision;
   }
 
-  return { registerProjection, resolveCustody, holds, authorization, permitRequest,
+  // Called only for an authenticated bridge scope, never a game or peer row.
+  // A placement journal and its lot spend commit together, so spent rows
+  // already belong to the normal bridge receipt/replay path.
+  function unsubmittedPlacement(scope) {
+    if (scope?.worldId !== worldId || !matches(uuid,scope.characterId) || !matches(map,scope.level) ||
+        !matches(uuid,scope.generation)) return;
+    const rows = unsubmitted.all(worldId,scope.characterId,scope.level);
+    if (rows.length !== 1) return;
+    const [row] = rows;
+    if (!tracked(row) || exclusive(commandFor(row)) !== true) return;
+    return select(['request','backpackId','revision'],row);
+  }
+
+  return { registerProjection, resolveCustody, holds, authorization, permitRequest, unsubmittedPlacement,
     canSpend: (live,backpackId) => Boolean(available(live,backpackId,false)) };
 }

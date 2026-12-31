@@ -303,14 +303,17 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
   const clearanceLevels = new Set(manageSimulation && config.garbageGame ? enabled :
     zones?.levels ?? (zones ? ['l01_escape', 'l02_garbage'] : ['l01_escape']));
   const clearanceCounters = new Map();
+  const arrivalResolvers = new Map();
   async function loadZoneGeometry(dir, level) {
     const { loadGeometry } = await import('../src/geometry.mjs');
     if (config.playerClearance === 'off' || !clearanceLevels.has(level)) return loadGeometry(dir, level);
     const { createClearance } = await import('../src/clearance.mjs');
+    const { createPortalPlacement } = await import('../src/movement-placement.mjs');
     const enforce = config.playerClearance === 'enforce';
     return loadGeometry(dir, level, {
       createPlayerMoveCheck(mesh, level, materials) {
         const { sweep } = createClearance(mesh, level, materials);
+        if (enforce) arrivalResolvers.set(level,createPortalPlacement(mesh,level,sweep));
         const counts = { checks: 0, wouldReject: 0, rejected: 0 };
         clearanceCounters.set(level, counts);
         return (from, to, options) => {
@@ -506,6 +509,10 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     zones,
     ...(rotation && { rotation }),
     geometry,garbageGeometry,extraGeometry,portals,packs,
+    settleArrival(target) {
+      const result=arrivalResolvers.get(target.level)?.(target);
+      return result?.kind==='settled' ? result.pose : target;
+    },
     playtest: true,
     profiles: config.allowProfiles,
     metadata,

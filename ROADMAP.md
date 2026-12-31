@@ -80,6 +80,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Check a shared build identifier and map, assign starting positions, reject impossible movement and resume the same character after a short network interruption. [Session checks](test/playtest.test.mjs)
 - [x] Check installed Monolith, binaries and stock content in the launcher, support revocation, and save character IDs and accepted poses across server restarts. [Persistence tests](test/persistence.test.mjs)
 - [x] Load local Cordon geometry for optional server-side checks against static walls. [Geometry](docs/geometry.md) covers the limits of a waist-height line test.
+- [x] [Correct shallow portal spawns](docs/movement-placement.md) before checkpointing in enforce mode. Verify departure on stock collision geometry and preserve the adjusted height on reconnect.
 - [x] Exercise standing and crouched [capsule collision](docs/clearance.md), including in-place posture changes and optional server audit and enforcement. Verify static obstruction samples on 24 surface maps.
 - [x] [Replay movement corrections and wall contact](docs/movement-clearance.md). Check 198 foliage crossing directions in Rookie Village and eight portal departures. Keep enforcement optional while native settling is under review.
 - [x] Match stock [bush collision](docs/geometry.md#bush-collision) in the movement and capsule checks and verify both directions against Rookie Village geometry.
@@ -184,6 +185,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Verify [crash recovery](docs/transfer-recovery.md) for contested pickup, direct transfer and consumption before and after SQLite commit.
 - [x] [Retire one tracked native backpack and reopen its stash](docs/custody-live.md) with one total spend after retry on a trusted worker actor. Exercise the [stock dialog and transport](docs/stash-client-transport.md) with simulated native state. Separate player actors still require authoritative lot tracking.
 - [x] Verify [one native stash visual](docs/stash-projection.md) in two experimental games, including Use, withdrawal, missing model and no local pickup.
+- [x] [Recover a retired backpack](docs/stash-placement.md) when a process stops before the placement journal commits. Verified in the isolated bridge with simulated worker replies.
 - [x] Route the [stock backpack placement dialog](docs/stash-placement.md) through the private test adapter and check denial and replay. Live custody remains open.
 - [ ] Exercise lethal player damage and interrupted contested transfers. Synchronize existing camps and stashes through native interactions.
 
