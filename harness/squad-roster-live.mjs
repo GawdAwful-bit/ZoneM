@@ -186,6 +186,8 @@ async function casualtyView(node, owner, baseline, gate, previous, signal) {
   const { roster, native } = baseline;
   const dir = node.host.dir;
   const results = join(dir, 'results.txt');
+  if (native.ids) writeFileSync(join(dir, 'squad-casualty-watch.txt'),
+    [roster.id, ...native.ids].join(' ') + '\n');
   const input = join(dir, 'commands.txt');
   const deadline = performance.now() + deadlineMs;
   let marker = previous?.id, seq = 0, detail, lastShot = -Infinity, hitCount = 0;
@@ -222,7 +224,8 @@ async function casualtyView(node, owner, baseline, gate, previous, signal) {
       lastShot = now;
       hitCount++;
     }
-    throw Error('Timed out checking native commander loss ' + detail);
+    throw Error('Timed out checking native commander loss ' + detail + ' ' +
+      (read(join(dir,'squad-casualty-sample.txt')) ?? ''));
   } finally {
     source.close();
   }
@@ -246,7 +249,9 @@ export function enrolledSquad(raw, population, now, authority, owner, prefix) {
     if (!roster || roster.members.length !== 3 || !roster.members.every(tag => members.has(tag)) ||
         authority.revision(id, owner) !== 1) continue;
     const leader = Number(/^e(\d+)_/.exec(members.get(roster.commander))?.[1]);
-    if (leader > 0 && leader < 65535) return { roster, native: { leader } };
+    const ids = roster.members.map(tag => Number(/^e(\d+)_/.exec(members.get(tag))?.[1]));
+    if (ids.every(id => id > 0 && id < 65535) && new Set(ids).size === 3 && ids.includes(leader))
+      return { roster, native: { leader, ids } };
   }
 }
 
@@ -276,6 +281,12 @@ async function runEnrollment({source, root, signal, casualty}) {
   }
   try {
     provisionWorker(source, directory);
+    if (casualty) {
+      const scripts = join(directory,'gamedata','scripts');
+      mkdirSync(scripts,{recursive:true});
+      copyFileSync(new URL('./squad-casualty-live.script',import.meta.url),
+        join(scripts,'zonem_squad_casualty_live.script'),constants.COPYFILE_EXCL);
+    }
     const initial = await boot();
     view = attachSquadPopulation(initial.gate, initial.scope);
     const deadline = performance.now() + deadlineMs;

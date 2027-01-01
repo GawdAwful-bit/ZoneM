@@ -42,6 +42,12 @@ The existing registry accepts a new roster only when every distinct member appea
 
 CoP's `xrServer_process_spawn.cpp` uses `PerformIDgen` for match object IDs. xrRazom's `xrr_squad_sync.cpp` upserts squad rows from one host. Both depend on a single authority. ZoneM preserves Monolith's `CSE_ALifeOnlineOfflineGroup::register_member`, membership and commander selection and adds persistent identity at the managed worker boundary. Sixty-three focused tests passed including Lua enrollment, duplicate authority, stale boot, worker restart and server configuration. For the native Windows check run `node harness/squad-roster-live.mjs --live --enroll --casualty --source STOPPED_WORKER --root NEW_DIRECTORY`. This mode does not install squad selection or tag assignment fixtures.
 
+### Native cold restore
+
+The Windows Cordon enrollment run with `--casualty` selected three existing `sim_default_stalker_0` NPCs. Three PM hit commands killed the registered leader. After a clean shutdown, reopening SQLite and loading the save with a fresh boot prefix restored the same body lifetime, both surviving tags and a revision of two. A read-only ALife sample showed a detached body and both living members online under the same native group with one survivor as commander. This is a worker test and uses no player game.
+
+An earlier military squad yielded only the detached body in the restored worker frame. That trial failed. The extra `squad-casualty-sample.txt` now records each CSE's map, life, online and live-object state, native group and commander independently of the exported frame to distinguish future offline transitions from a lost binding.
+
 ## Member deaths
 
 Stock Anomaly's `sim_squad_scripted:remove_npc` and Monolith's `CSE_ALifeOnlineOfflineGroup::unregister_member` can unlink a body and release an empty squad. The PvP server handles `GE_DIE` separately from ownership rejection in `xrServer_process_event.cpp`. xrRazom maintains host membership with `unlist` and `set_wanted` in `xrr_squad_rows.cpp`. Removing an ID from the active list is insufficient when a previous native save can still load that member alive.
