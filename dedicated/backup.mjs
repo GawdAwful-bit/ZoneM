@@ -28,6 +28,24 @@ const restoreLock = '.restore-lock';
 const workerLock = '.zonem-host.lock';
 const requiredWorkerSaves = new Set(['l01_escape', 'l02_garbage']);
 const maxWorkerSaveBytes = 512 * 1024 * 1024;
+const receiptPaths = (world) => [world, `${world}.native-receipts.sqlite`, `${world}.native-receipt-boots.sqlite`];
+const receiptProof = { 'worker-level.txt': 65, 'worker-epoch.txt': 30, 'quit.txt': 96, 'worker-saved.txt': 96 };
+const receiptCommand = { 'commands.txt': 256, 'results.txt': 16384 };
+const receiptSnapshotMarker = 'managed_receipt_backup';
+
+function hasReceiptState(world) {
+  return receiptPaths(world).slice(1).some((path) => ['', ...sidecars].some((suffix) => entry(path + suffix)));
+}
+
+function requireOrdinaryBackup(config, input) {
+  if (config.nativeLootReceipts || hasReceiptState(config.database) || (input && hasReceiptState(input)))
+    throw Error('Managed receipt state requires --with-managed-receipts.');
+}
+
+function managedSnapshot(db) {
+  return db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='world_meta'").get() &&
+    db.prepare('SELECT 1 FROM world_meta WHERE key=?').get(receiptSnapshotMarker);
+}
 
 function entry(path) {
   return lstatSync(path, { throwIfNoEntry: false });
@@ -115,7 +133,7 @@ function requireStandalone(path) {
     throw Error(`SQLite sidecar files are present for ${path}. Use a standalone ZoneM snapshot.`);
 }
 
-async function publishSnapshot(source, destination) {
+async function publishSnapshot(source, destination, validate = validateWorld) {
   if (entry(destination)) throw Error(`Destination already exists: ${destination}`);
   requireStandalone(destination);
   const parent = dirname(destination);
@@ -129,7 +147,7 @@ async function publishSnapshot(source, destination) {
     try {
       const { journal_mode: mode } = check.prepare('PRAGMA journal_mode = DELETE').get();
       if (mode !== 'delete') throw Error('Could not create a standalone SQLite snapshot.');
-      validateWorld(check);
+      validate(check);
     } finally {
       check.close();
     }
@@ -144,6 +162,7 @@ async function publishSnapshot(source, destination) {
 
 export async function backupWorld(directory, output) {
   const config = loadConfig(directory);
+  requireOrdinaryBackup(config);
   const destination = output ? resolve(output) : snapshotPath(directory, 'backup');
   if (protectedPath(destination, [
     ...privateFiles(directory, config), config.database,
@@ -154,6 +173,7 @@ export async function backupWorld(directory, output) {
     throw Error(`World database does not exist: ${config.database}`);
   const source = openDatabase(config.database);
   try {
+    if (managedSnapshot(source)) throw Error('Managed receipt state requires --with-managed-receipts.');
     await publishSnapshot(source, destination);
     return destination;
   } finally {
@@ -189,6 +209,7 @@ export async function restoreWorld(directory, input) {
   const config = loadConfig(directory);
   const database = canonical(config.database);
   const inputPath = resolve(input);
+  requireOrdinaryBackup(config, inputPath);
   if (protectedPath(database, privateFiles(directory, config)))
     throw Error('The configured database overlaps another server file.');
   if (!statSync(inputPath, { throwIfNoEntry: false })?.isFile())
@@ -205,6 +226,7 @@ export async function restoreWorld(directory, input) {
     // Pin the exact version we validate for the entire copy.
     source.exec('BEGIN');
     validateWorld(source);
+    if (managedSnapshot(source)) throw Error('Managed receipt state requires --with-managed-receipts.');
     const guard = await reserveListener(config);
     try {
       mkdirSync(dirname(database), { recursive: true });
@@ -229,6 +251,7 @@ export async function restoreWorld(directory, input) {
         const safetyBackup = snapshotPath(directory, 'before-restore');
         const previous = lockWorld(database);
         try {
+          if (managedSnapshot(previous)) throw Error('Managed receipt state requires --with-managed-receipts.');
           await publishSnapshot(previous, safetyBackup);
         } finally {
           previous.close();
@@ -258,9 +281,9 @@ function checkedDirectory(path) {
   return path;
 }
 
-function readManifest(path) {
+function readManifest(path, limit = 4096) {
   const info = entry(path);
-  if (!info?.isFile() || info.size > 4096) throw Error(`Missing or invalid manifest: ${path}`);
+  if (!info?.isFile() || info.size > limit) throw Error(`Missing or invalid manifest: ${path}`);
   try {
     return JSON.parse(readFileSync(path, 'utf8'));
   } catch (error) {
@@ -399,6 +422,7 @@ function bundledWorker(root, level) {
 export async function backupWorkerBundle(directory, destination) {
   if (!destination) throw Error('Specify the path to a new worker bundle folder.');
   const config = loadConfig(directory);
+  requireOrdinaryBackup(config);
   const workers = configuredWorkers(config).map(([level, root]) => [level, canonical(root)]);
   if (!workers.length) throw Error('Configure a dedicated simulation worker before backing up worker saves.');
   if (workers.some(([,path],i)=>protectedPath(path,workers.filter((_,j)=>j!==i).map(([,dir])=>dir))))
@@ -422,6 +446,7 @@ export async function backupWorkerBundle(directory, destination) {
     }
     const source = lockWorld(config.database);
     try {
+      if (managedSnapshot(source)) throw Error('Managed receipt state requires --with-managed-receipts.');
       return await createBundle(destination, protectivePaths(directory, config), async (output) => {
         const snapshot = join(output, 'world.sqlite');
         await publishSnapshot(source, snapshot);
@@ -462,6 +487,7 @@ export async function backupWorkerBundle(directory, destination) {
 export async function restoreWorkerBundle(directory, input, destination) {
   if (!input || !destination) throw Error('Specify a worker bundle and a new private destination folder.');
   const config = loadConfig(directory);
+  requireOrdinaryBackup(config, join(resolve(input), 'world.sqlite'));
   const bundle = canonical(resolve(input));
   checkedDirectory(bundle);
   const manifest = readManifest(join(bundle, 'bundle.json'));
@@ -486,6 +512,7 @@ export async function restoreWorkerBundle(directory, input, destination) {
       const restored = openDatabase(database);
       try {
         validateWorld(restored);
+        if (managedSnapshot(restored)) throw Error('Managed receipt state requires --with-managed-receipts.');
       } finally {
         restored.close();
       }
@@ -508,12 +535,246 @@ function reportOmittedWorkers(output) {
   if (omittedWorkers?.length) console.log(`No committed save for unused maps: ${omittedWorkers.join(', ')}`);
 }
 
+function managedData([world, journal, boots]) {
+  validateWorld(world);
+  for (const db of [journal, boots])
+    if (db.prepare('PRAGMA integrity_check(1)').get()?.integrity_check !== 'ok')
+      throw Error('Managed receipt database failed SQLite integrity checking.');
+  const schema = (db) => db.prepare("SELECT name FROM sqlite_schema WHERE type IN ('table','view') AND name NOT GLOB 'sqlite_*' ORDER BY name")
+    .all().map(({ name }) => name).join(',');
+  if (schema(journal) !== 'receipt_intents,receipt_journal,receipt_worker_cursors,receipt_worker_rejections' ||
+      schema(boots) !== 'receipt_boot_world,receipt_worker_boots') throw Error('Unrecognized managed receipt database schema.');
+  const worldId = world.prepare("SELECT value FROM world_meta WHERE key='world_id'").get()?.value;
+  if (!/^[a-f0-9]{32}$/.test(worldId) ||
+      !journal.prepare('SELECT 1 FROM receipt_journal WHERE slot=1 AND version=1 AND world_id=?').get(worldId) ||
+      !boots.prepare('SELECT 1 FROM receipt_boot_world WHERE slot=1 AND world_id=?').get(worldId))
+    throw Error('Managed receipt databases belong to different worlds.');
+  if (world.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='squad_workers'").get() &&
+      world.prepare('SELECT 1 FROM squad_workers LIMIT 1').get())
+    throw Error('Managed receipt restore does not yet support directory-bound squad identities.');
+  const workers = new Map();
+  for (const row of boots.prepare('SELECT level, root, epoch, shutdown_hash FROM receipt_worker_boots').all()) {
+    if (!surfaceLevels.includes(row.level) || typeof row.root !== 'string' || !isAbsolute(row.root) ||
+        !/^[0-9]{29}$/.test(row.epoch) || !/^[a-f0-9]{64}$/.test(row.shutdown_hash))
+      throw Error('Managed receipt backup requires sealed worker shutdowns.');
+    workers.set(row.level, row);
+  }
+  if (!workers.has('l01_escape')) throw Error('Managed receipt backup requires a sealed Cordon worker.');
+  const character = world.prepare('SELECT 1 FROM characters WHERE character_id=?');
+  const credit = world.prepare('SELECT character_id,section,count,condition,ammo FROM loot_receipts WHERE id=?');
+  const cursor = journal.prepare('SELECT last_seq FROM receipt_worker_cursors WHERE level=? AND epoch=?');
+  const intents = new Map();
+  for (const row of journal.prepare('SELECT * FROM receipt_intents ORDER BY ordinal').all()) {
+    const grant = JSON.parse(row.grant);
+    const result = credit.get(row.id);
+    if (workers.get(row.level)?.epoch !== row.epoch || !character.get(row.character_id) ||
+        !Number.isSafeInteger(row.command_seq) || row.command_seq < 1 || !(cursor.get(row.level, row.epoch)?.last_seq >= row.command_seq) ||
+        !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(row.id) ||
+        !/^[A-Za-z0-9_-]{1,64}$/.test(row.target) || row.target === '-' ||
+        !/^[A-Za-z0-9_-]{1,96}$/.test(row.token) || row.token === '-' ||
+        ![0, 1].includes(row.confirmed) || grant?.id !== row.id || !/^[A-Za-z0-9_.-]{1,96}$/.test(grant.section) || grant.section === '-' ||
+        !Number.isInteger(grant.count) || grant.count < 1 || grant.count > 16 ||
+        !Number.isFinite(grant.condition) || grant.condition < 0 || grant.condition > 1 ||
+        !Number.isInteger(grant.ammo) || grant.ammo < 0 || grant.ammo > 100 ||
+        (result && (!row.confirmed || result.character_id !== row.character_id || !sameItem(result, grant))))
+      throw Error('Managed receipt journal is inconsistent with the sealed world.');
+    if (!row.confirmed) {
+      if (intents.has(row.level)) throw Error('Multiple unresolved receipts for a sealed worker.');
+      intents.set(row.level, { ...row, grant });
+    }
+  }
+  return { worldId, workers, intents };
+}
+
+const sameItem = (first, second) => first && ['section', 'count', 'condition', 'ammo'].every((key) => first[key] === second[key]);
+
+function readManagedFile(path, max) {
+  const info = entry(path);
+  if (!info?.isFile() || info.nlink !== 1 || info.size > max)
+    throw Error(`Missing or invalid managed receipt evidence: ${path}`);
+  const contents = readFileSync(path);
+  if (contents.length !== info.size) throw Error('Managed receipt evidence changed while reading.');
+  return contents;
+}
+
+async function receiptWorkerFiles(source, target, worker, intent, expected) {
+  const { level, epoch, shutdown_hash } = worker;
+  const sourceSaves = workerSaves(source);
+  const sourceIo = checkedDirectory(join(source, 'appdata', 'zonem'));
+  const targetSaves = bundledWorker(target, level);
+  const targetIo = join(target, 'workers', level, 'appdata', 'zonem');
+  const name = `zonem-${level}.json`;
+  readManagedFile(join(sourceSaves, name), 4096);
+  const manifest = await digest(join(sourceSaves, name));
+  if (manifest.sha256 !== shutdown_hash || (expected &&
+      (manifest.size !== expected.manifest.size || manifest.sha256 !== expected.manifest.sha256)))
+    throw Error(`Managed receipt worker ${level} does not match its shutdown seal.`);
+  await copyWorkerSave(sourceSaves, targetSaves, level, manifest);
+  const saved = readManifest(join(targetSaves, name));
+  if (!saved.companion) throw Error(`Managed receipt worker ${level} requires its Marshal save.`);
+  if (saved.previous !== undefined) {
+    const previous = saved.previous;
+    if (previous?.version !== 1 || previous.level !== level || previous.stem === saved.stem ||
+        typeof previous.stem !== 'string' || previous.stem.length !== `zonem_${level}_`.length + 32 ||
+        !new RegExp(`^zonem_${level}_[a-f0-9]{32}$`).test(previous.stem) || !validWorkerDigest(previous) ||
+        (previous.companion !== null && !validWorkerDigest(previous.companion)))
+      throw Error('Invalid previous sealed worker save.');
+    await copyChecked(join(sourceSaves, previous.stem + '.scop'), join(targetSaves, previous.stem + '.scop'), previous);
+    if (previous.companion)
+      await copyChecked(join(sourceSaves, previous.stem + '.scoc'), join(targetSaves, previous.stem + '.scoc'), previous.companion);
+  }
+  mkdirSync(targetIo, { recursive: true, mode: 0o700 });
+  const proof = {};
+  const evidence = {};
+  const wanted = { ...receiptProof, ...(intent && receiptCommand) };
+  if (expected && (Object.keys(expected.proof).length !== Object.keys(wanted).length ||
+      Object.keys(wanted).some((file) => !validDigest(expected.proof[file]))))
+    throw Error('Invalid managed receipt proof manifest.');
+  for (const [file, limit] of Object.entries(wanted)) {
+    const data = readManagedFile(join(sourceIo, file), limit);
+    proof[file] = { size: data.length, sha256: createHash('sha256').update(data).digest('hex') };
+    if (expected && (proof[file].size !== expected.proof[file].size || proof[file].sha256 !== expected.proof[file].sha256))
+      throw Error(`Managed receipt proof checksum mismatch: ${file}`);
+    writeFileSync(join(targetIo, file), data, { flag: 'wx', mode: 0o600, flush: true });
+    evidence[file] = data.toString('utf8');
+  }
+  if (evidence['worker-level.txt'] !== `${level}\n` || evidence['worker-epoch.txt'] !== `${epoch}\n` ||
+      evidence['quit.txt'] !== `save ${saved.stem}\n` || evidence['worker-saved.txt'] !== `${saved.stem} marshal\n`)
+    throw Error(`Managed receipt worker ${level} has invalid shutdown proof.`);
+  if (intent) {
+    const { parseWorkerResult } = await import('../src/corpses.mjs');
+    const legacy = `${intent.command_seq} claim ${intent.target} ${intent.token}\n`;
+    const bound = legacy.trimEnd() + ` receipt-v1 ${epoch}\n`;
+    const command = evidence['commands.txt'];
+    const reply = parseWorkerResult('claim', evidence['results.txt']);
+    const matches = reply?.seq === intent.command_seq && (command === legacy || command === bound) &&
+      (!reply.epoch || (command === bound && reply.epoch === epoch && reply.target === intent.target && reply.token === intent.token));
+    if (!matches || !(reply.kind === 'rejected' || (reply.kind === 'item' && sameItem(reply.item, intent.grant))))
+      throw Error(`Managed receipt worker ${level} has no definitive retained claim reply.`);
+  }
+  return { manifest, proof };
+}
+
+export async function backupManagedReceiptBundle(directory, destination) {
+  const config = loadConfig(directory);
+  if (!config.nativeLootReceipts || !destination) throw Error('Configure nativeLootReceipts and specify a new bundle folder.');
+  if (config.squadTracking) throw Error('Managed receipt restore does not yet support directory-bound squad identities.');
+  const roots = new Map(configuredWorkers(config).map(([level, root]) => [level, canonical(root)]));
+  const paths = [...roots.values()];
+  if (paths.some((root, index) => paths.some((other, otherIndex) => {
+    if (index === otherIndex) return false;
+    const suffix = relative(root, other);
+    return !suffix || (!isAbsolute(suffix) && suffix !== '..' && !suffix.startsWith('..' + sep));
+  }))) throw Error('Managed workers must use separate, non-nested directories.');
+  const locks = [], databases = [];
+  const sources = receiptPaths(config.database);
+  try {
+    for (const root of roots.values()) {
+      checkedDirectory(root);
+      if (!entry(join(root, '.zonem-host'))?.isFile()) throw Error('Expected a provisioned managed worker.');
+      const lock = join(root, workerLock);
+      try { locks.push([lock, openSync(lock, 'wx', 0o600)]); }
+      catch (error) {
+        if (error.code === 'EEXIST') throw Error('Managed worker is locked. Stop the server and every worker before backing up.');
+        throw error;
+      }
+    }
+    for (const path of sources) {
+      const file = entry(path);
+      if (!file?.isFile() || file.nlink !== 1) throw Error('Managed receipt backup requires three regular SQLite files.');
+      databases.push(lockWorld(path));
+    }
+    const managed = managedData(databases);
+    if ([...managed.workers].some(([level, worker]) => roots.get(level) !== worker.root))
+      throw Error('Configured managed workers do not match the sealed directory identities.');
+    const unusedWorkers = [...roots.keys()].filter((level) => !managed.workers.has(level));
+    if (unusedWorkers.some((level) => entry(join(roots.get(level), 'appdata'))))
+      throw Error('Unsealed managed worker contains appdata.');
+    return await createBundle(destination, [...protectivePaths(directory, config), ...sources], async (output) => {
+      const files = receiptPaths(join(output, 'world.sqlite'));
+      const sqlite = [];
+      for (const [index, file] of files.entries()) {
+        await publishSnapshot(databases[index], file, index === 0 ? (snapshot) => {
+          validateWorld(snapshot);
+          snapshot.prepare('INSERT OR IGNORE INTO world_meta VALUES (?, ?)').run(receiptSnapshotMarker, '1');
+        } : () => {});
+        sqlite.push(await digest(file));
+      }
+      const workers = {};
+      for (const [level, worker] of managed.workers)
+        workers[level] = await receiptWorkerFiles(roots.get(level), output, worker, managed.intents.get(level));
+      writeManifest(join(output, 'bundle.json'), { version: 2, kind: 'managed-receipts', worldId: managed.worldId,
+        sqlite, workers, unusedWorkers });
+    });
+  } finally {
+    const errors = [];
+    for (const db of databases.reverse()) { try { db.close(); } catch (error) { errors.push(error); } }
+    for (const [lock, fd] of locks.reverse()) {
+      try { closeSync(fd); rmSync(lock); } catch (error) { errors.push(error); }
+    }
+    if (errors.length) throw new AggregateError(errors, 'Could not release managed receipt backup locks.');
+  }
+}
+
+export async function restoreManagedReceiptBundle(directory, input, destination, sourceGame) {
+  if (!input || !destination || !sourceGame) throw Error('Specify a managed receipt bundle, a new destination, and a closed source Game.');
+  const config = loadConfig(directory);
+  const bundle = checkedDirectory(canonical(resolve(input)));
+  const game = checkedDirectory(canonical(resolve(sourceGame)));
+  if (entry(join(game, workerLock))) throw Error('Use a closed source Game for managed receipt restore.');
+  const manifest = readManifest(join(bundle, 'bundle.json'), 65536);
+  const levels = Object.keys(manifest?.workers ?? {});
+  const unused = manifest?.unusedWorkers;
+  if (manifest?.version !== 2 || manifest.kind !== 'managed-receipts' || !/^[a-f0-9]{32}$/.test(manifest.worldId) ||
+      !Array.isArray(manifest.sqlite) || manifest.sqlite.length !== 3 || !manifest.sqlite.every(validDigest) ||
+      !levels.includes('l01_escape') || !Array.isArray(unused) ||
+      new Set([...levels, ...unused]).size !== levels.length + unused.length ||
+      [...levels, ...unused].some((level) => !surfaceLevels.includes(level)) ||
+      levels.some((level) => !validDigest(manifest.workers[level]?.manifest) || !manifest.workers[level]?.proof))
+    throw Error('Invalid managed receipt bundle manifest.');
+  const inputs = receiptPaths(join(bundle, 'world.sqlite'));
+  for (const file of inputs) requireStandalone(file);
+  const { provisionWorker } = await import('./worker.mjs');
+  return createBundle(destination, [...protectivePaths(directory, config), bundle, game], async (output) => {
+    const files = receiptPaths(join(output, 'world.sqlite'));
+    const databases = [];
+    try {
+      for (const [index, file] of files.entries()) {
+        await copyChecked(inputs[index], file, manifest.sqlite[index]);
+        databases.push(openDatabase(file, index !== 2));
+      }
+      const managed = managedData(databases);
+      if (!managedSnapshot(databases[0]) || managed.worldId !== manifest.worldId || managed.workers.size !== levels.length ||
+          levels.some((level) => !managed.workers.has(level))) throw Error('Managed receipt bundle identity does not match its databases.');
+      const rebind = databases[2].prepare('UPDATE receipt_worker_boots SET root=? WHERE level=? AND root=?');
+      const sourceWorkers = checkedDirectory(join(bundle, 'workers'));
+      if (unused.some((level) => entry(join(sourceWorkers, level)))) throw Error('Unused managed map contains bundled state.');
+      for (const level of [...levels, ...unused]) {
+        const worker = managed.workers.get(level);
+        const root = provisionWorker(game, join(output, 'workers', level));
+        if (!worker) continue;
+        await receiptWorkerFiles(checkedDirectory(join(sourceWorkers, level)), output, worker, managed.intents.get(level),
+          manifest.workers[level]);
+        if (rebind.run(realpathSync(root), level, worker.root).changes !== 1)
+          throw Error('Could not rebind the sealed worker to its fresh destination.');
+      }
+    } finally {
+      for (const db of databases.reverse()) db.close();
+    }
+    writeManifest(join(output, 'managed-receipts-restored.json'), { version: 1, worldId: manifest.worldId, levels, unusedWorkers: unused });
+  });
+}
+
 const script = fileURLToPath(import.meta.url);
 if (process.argv[1] && resolve(process.argv[1]) === script) {
   const [command, path, ...extra] = process.argv.slice(2);
   try {
     const directory = dirname(script);
-    if (path === '--with-worker-saves' && command === 'backup' && extra.length === 1) {
+    if (path === '--with-managed-receipts' && command === 'backup' && extra.length === 1) {
+      console.log(`Sealed managed receipt bundle saved to ${await backupManagedReceiptBundle(directory, extra[0])}`);
+    } else if (path === '--with-managed-receipts' && command === 'restore' && extra.length === 3) {
+      console.log(`Sealed managed receipt bundle restored to ${await restoreManagedReceiptBundle(directory, ...extra)}`);
+    } else if (path === '--with-worker-saves' && command === 'backup' && extra.length === 1) {
       const output = await backupWorkerBundle(directory, extra[0]);
       console.log(`World and worker saves backed up to ${output}`);
       reportOmittedWorkers(output);
@@ -521,12 +782,14 @@ if (process.argv[1] && resolve(process.argv[1]) === script) {
       const output = await restoreWorkerBundle(directory, ...extra);
       console.log(`World and worker saves restored to ${output}`);
       reportOmittedWorkers(output);
-    } else if (path === '--with-worker-saves' || extra.length ||
+    } else if (path === '--with-worker-saves' || path === '--with-managed-receipts' || extra.length ||
       !['backup', 'restore'].includes(command) || (command === 'restore' && !path)) {
       throw Error([
         'Usage: backup.mjs backup [snapshot-path] | backup.mjs restore <snapshot-path>',
         '       backup.mjs backup --with-worker-saves <new-bundle-folder>',
         '       backup.mjs restore --with-worker-saves <bundle-folder> <new-private-folder>',
+        '       backup.mjs backup --with-managed-receipts <new-bundle-folder>',
+        '       backup.mjs restore --with-managed-receipts <bundle-folder> <new-private-folder> <closed-source-Game>',
       ].join('\n'));
     } else if (command === 'backup') {
       console.log(`Snapshot saved to ${await backupWorld(directory, path)}`);

@@ -233,6 +233,8 @@ test(
     });
     assert.equal(build.status, 0, 'package.mjs failed');
     assert.ok(existsSync(join(output, 'setup.bat')));
+    assert.ok(read(join(output,'backup.mjs')).includes("import('./src/corpses.mjs')"));
+    assert.ok(existsSync(join(output,'src','corpses.mjs')));
     const packagedConfig = read(join(output, 'server.cfg'));
     const setup = spawnSync('cmd.exe', ['/d', '/c', 'setup.bat'], {
       cwd: output,

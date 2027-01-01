@@ -1,0 +1,26 @@
+# Back up and restore a sealed managed receipt world
+
+Stop the managed dedicated server cleanly before backing up. The managed receipt option must be enabled and Cordon must have a sealed shutdown generation. The operator supplies a separate closed stock Game and a new private output directory for restore. The same verified Anomaly and Monolith build is required to use the restored saves.
+
+```powershell
+node backup.mjs backup --with-managed-receipts E:/Private/receipt-bundle
+node backup.mjs restore --with-managed-receipts E:/Private/receipt-bundle E:/Private/receipt-restored E:/Private/ClosedGame
+```
+
+The ordinary backup, restore and `--with-worker-saves` paths refuse recognized managed receipt state. Bundled world snapshots carry a marker so an individually copied SQLite file cannot be fed to ordinary restore. The managed backup takes every configured worker lock and holds exclusive SQLite locks across all three copies. It refuses an existing worker lock, an unsealed or mismatched worker, a receipt from another epoch, or an unresolved claim without a definitive retained result. A configured worker that has never opened can be included as an unused map if it has no appdata. Directory-bound squad identities require a separate restore design and are excluded.
+
+The bundle contains standalone world, native receipt and boot SQLite databases with the same world ID. Each sealed worker has its original save manifest bytes, current save pair, any previous generation listed by the manifest, and the level, epoch, shutdown request and Marshal acknowledgement. It retains the exact command and result for each unresolved-but-definitive claim. The validator checks the original character, sequence, item, receipt identity, and world credit if one already exists. The receipt is left for the existing guarded startup path to settle. No native command runs during backup or restore.
+
+Restore verifies hashes and identity before recording completion. It provisions fresh workers from the supplied Game and rebinds the boot database to their new canonical directories. The native manifest and shutdown proof stay byte-for-byte intact. The result contains `world.sqlite`, the two adjacent receipt databases, `workers`, and `managed-receipts-restored.json`. It contains no account files, credentials or server configuration. For a disposable server configured at that restored root, use `database=world.sqlite`, `nativeLootReceipts=true`, `persistSimulation=true`, `persistCharacters=true`, and `simulationGame=workers/l01_escape`. Configure other restored levels and their stock geometry and portal settings as applicable. Keep the original world and the restored copy separate, with one authoritative instance when using the restored data.
+
+The bundle carries the clean shutdown evidence that the existing runtime requires. It cannot recover a worker whose clean shutdown seal was lost. Native item depletion and the three SQLite files still have separate commit boundaries during live operation. This command validates the quiescent generation after shutdown.
+
+## Reference decisions and verification
+
+- CoP PvP commits ownership before sending the event. Its separate ALife save loader re-registers the saved native object IDs. Matching SQLite credit alone cannot establish the native contents after restoring a different checkpoint. [Ownership event](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/xrServer_process_event_ownership.cpp) · [ALife loader](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/alife_storage_manager.cpp#L104-L124)
+- xrRazom's `xrr_on_alife_save` writes the peer database alongside the named host save. ZoneM follows that generation pairing with a stopped-world bundle, since it commits the original claimant and the native objects in separate stores. [xrRazom save hook](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom/net/xrr_net_level_change.cpp#L998-L1012)
+- Pinned Monolith restores the saved ID registry and registers its objects before assigning gameplay ownership. The bundle preserves the native and Marshal files and the exact seal. It does not infer depletion from a previous save. [Monolith load order](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/alife_storage_manager.cpp#L142-L162)
+
+All 12 focused tests passed with `node --test test/managed-receipt-backup.test.mjs test/managed-receipt-runtime.test.mjs test/receipt-recovery.test.mjs`. The restore test reopens the managed runtime in the fresh destination, settles the retained claim to the same character exactly once, and verifies the source journal remains unchanged. The suite also checks busy databases, existing locks, ambiguous outcomes, corrupt proof and the ordinary command guard. No game or listener was launched. Recheck the pinned snapshots for each follow-up. [Repository workflow](../AGENTS.md) · [Pinned references](references.md)
+
+The package builder must rewrite `../src/` imports to `./src/` when it emits `backup.mjs`, matching the rewrite already used for `server.mjs`. The existing `backup.mjs` entry point supplies both new commands.

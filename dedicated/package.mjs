@@ -33,6 +33,8 @@ writeFileSync(
 writeFileSync(resolve(out,'worker.mjs'),readFileSync(resolve(root,'dedicated/worker.mjs'),'utf8')
   .replaceAll("'../src/", "'./src/")
   .replace("'../launcher/controller.mjs'", "'./controller.mjs'"));
+writeFileSync(resolve(out,'backup.mjs'),readFileSync(resolve(root,'dedicated/backup.mjs'),'utf8')
+  .replaceAll("'../src/", "'./src/"));
 writeFileSync(resolve(out,'receipt-runtime.mjs'),readFileSync(resolve(root,'dedicated/receipt-runtime.mjs'),'utf8')
   .replaceAll("'../src/", "'./src/"));
 writeFileSync(resolve(out,'provision-zones.mjs'),readFileSync(resolve(root,'dedicated/provision-zones.mjs'),'utf8')
@@ -46,7 +48,6 @@ for (const file of [
   'start.bat',
   'supervisor.mjs',
   'setup.bat',
-  'backup.mjs',
   'admin.mjs',
   'admin-items.json',
   'owner-ui.mjs',
