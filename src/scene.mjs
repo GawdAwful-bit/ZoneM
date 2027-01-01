@@ -1,3 +1,4 @@
+import { nearest } from './world.mjs';
 import { createShotPolicy } from './shot-policy.mjs';
 import { randomUUID } from 'node:crypto';
 
@@ -7,7 +8,9 @@ const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 
 // Native observations belong to one running game. A restarted Anomaly game
 // generates its own ALife IDs, so these must never be written as character gear.
-export function createScene(cordonGeometry, simulation, saveVitals, ground, treatment) {
+export function createScene(cordonGeometry, simulation, saveVitals, ground, treatment,
+  { visibilityRadius = 150, maxVisible = 47 } = {}) {
+  const peerRadiusSquared = Math.min(100, visibilityRadius) ** 2;
   const drops = new Map((ground?.list()??[]).map(row=>[row.id,{...row,source:'-'}]));
   const sessions = new Map();
 
@@ -137,12 +140,21 @@ export function createScene(cordonGeometry, simulation, saveVitals, ground, trea
       saveVitals?.(id,inventory.hp,null);
     }
     sessions.set(id, player);
-    const peers = [];
+    const candidates = [];
     for (const [peer, remote] of sessions) {
-      if (id !== peer && remote.pose?.level === pose.level && now - remote.at <= 3000 && distance(pose, remote.pose) <= 100)
-        peers.push({ id: peer, ...(!remote.down && remote.addons && {addons:remote.addons}), ...(remote.outfit && {outfit:remote.outfit}), hp: remote.down ? 0 : remote.hp, shots: remote.shots, ...(remote.aim && {aim:true}), ...(remote.reload && !remote.down && {reload:true}), weapon: remote.down ? undefined : remote.weapon });
-      if (peers.length >= 47) break;
+      if (peer === id || remote.pose?.level !== pose.level || now - remote.at > 3000) continue;
+      const p = remote.pose;
+      const d = (pose.x - p.x) ** 2 + (pose.y - p.y) ** 2 + (pose.z - p.z) ** 2;
+      if (d <= peerRadiusSquared) candidates.push({ p, d, remote });
     }
+    // Late arrivals, including wounded players, compete by the same distance
+    // and identity ordering as the movement stream, never by connection order.
+    const peers = nearest(candidates, maxVisible).map(({ p, remote }) => ({
+      id: p.id, ...(!remote.down && remote.addons && { addons:remote.addons }),
+      ...(remote.outfit && { outfit:remote.outfit }), hp: remote.down ? 0 : remote.hp,
+      shots: remote.shots, ...(remote.aim && { aim:true }),
+      ...(remote.reload && !remote.down && { reload:true }), weapon: remote.down ? undefined : remote.weapon,
+    }));
     const nearby = [], own = [];
     for (const drop of drops.values()) {
       if (drop.level !== pose.level || (drop.owner !== id && distance(pose, drop) > 25)) continue;

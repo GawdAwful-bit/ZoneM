@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { startServer } from '../src/server.mjs';
-import { indexWorld, move, validYaw } from '../src/world.mjs';
+import { indexWorld, move, validYaw, PLAYTEST } from '../src/world.mjs';
 import { snapshot, decoder } from '../src/replication.mjs';
 
 const accounts = Object.fromEntries(['a', 'b', 'c'].map((id) => [id, randomBytes(32).toString('hex')]));
@@ -44,6 +44,27 @@ async function open(t, server, id, extras = {}) {
   }
   return { socket, send, next, command };
 }
+
+test('the configured nearest peer cap reaches both movement and scene packets', async (t) => {
+  const server = await serve(t, { playtest: true, maxVisible: 1 });
+  const connect = async id => {
+    const client = await open(t, server, id, { build: PLAYTEST });
+    await client.next('welcome');
+    await client.next('clock');
+    return client;
+  };
+  const a = await connect('a');
+  const b = await connect('b');
+  const c = await connect('c');
+  const report = { type:'scene', inventory:{ hp:1, weapon:'wpn_pm', loaded:7, reserve:16 }, rows:[], actions:[] };
+  for (const client of [b, c, a]) {
+    client.send(report);
+    const { peers } = await client.next('scene');
+    if (client === a) assert.deepEqual(peers.map(p => p.id), ['c']);
+  }
+  const { players } = await a.next('state');
+  assert.deepEqual(players.map(p => p.id), ['a', 'c']);
+});
 
 test('accounts, protocol, admission limit and disabled modules', { timeout: 5000 }, async (t) => {
   const server = await serve(t, { maxPlayers: 1 });

@@ -20,7 +20,7 @@ const compare = (a, b) => a.d - b.d || (a.p.id < b.p.id ? -1 : a.p.id === b.p.id
 
 // Partition large crowds around the visibility cutoff. Only the near side
 // needs ordering. Bound partition work for pathological input orders.
-function nearest(candidates, count) {
+export function nearest(candidates, count) {
   let lo = 0,
     hi = candidates.length - 1;
   for (let pass = 0; pass < 20 && hi - lo > 64; pass++) {

@@ -40,6 +40,7 @@ For every task and follow-up, trace the [original PvP and xrRazom paths](docs/re
 - [x] Package [13 stock outfits and 17 AK-74 variant mappings](docs/renderer-loadout.md) and verify accessory bone selection and failed-update recovery in Lua. Live character verification remains open.
 - [x] Pass the [paired stock rifle check](docs/loadout-live.md) in two DX11 games. Verify the native AK-74 has zero upgrades, the peer hides all three addons, the gun follows the hand during walking and the original gear survives cleanup.
 - [x] Relay the [Drought and Predator outfits and three additional shotguns](docs/renderer-loadout.md#additional-stock-outfits-and-shotguns). Match their stock models and reload animations in asset and scene tests. Check hand placement and reload interruption during live play.
+- [x] Choose [nearby equipment and wounded state](docs/crowd.md#nearest-player-selection) with the same distance ordering as movement. Test a late wounded arrival among 121 peers and a one-peer cap over TCP.
 - [ ] Match additional outfits, aiming, other reload styles and held weapons. Confirm remote representations cannot independently fight, talk, loot, alter saves or block simulation. Test large crowds and define visual budgets.
 
 ## 1B. Installation and server browser · playtest

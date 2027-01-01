@@ -161,7 +161,8 @@ export async function startServer({
       return true;
     },
   } : undefined;
-  const scene = playtest ? createScene(geometryFor, zones?.simulation ?? simulation,persistVitals,persistCharacters?world?.ground:undefined,treatment) : undefined;
+  const scene = playtest ? createScene(geometryFor, zones?.simulation ?? simulation,persistVitals,persistCharacters?world?.ground:undefined,treatment,
+    { visibilityRadius, maxVisible }) : undefined;
   const players = new Map(),
     connections = new Set();
   let closing, stashDb, stashScene, validDeliveryRun;
