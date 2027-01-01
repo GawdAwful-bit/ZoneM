@@ -53,6 +53,7 @@ const { values } = parseArgs({
     'mixed-restart': {type:'boolean',default:false},
     'mixed-crash': {type:'boolean',default:false},
     'mixed-protect': {type:'boolean',default:false},
+    'mixed-contacts': {type:'boolean',default:false},
     'mixed-trips': {type:'string'},
     compact: {type:'boolean',default:false},
     lag: {type:'boolean',default:false},
@@ -196,7 +197,7 @@ const mixedSeconds=Number(values['mixed-seconds']??60);
 const mixedHardStop=values['mixed-crash'];
 if(mixedHardStop && (!values.garbage || values['mixed-restart']))
   throw Error('Use --mixed-crash with the private Cordon/Garbage mixed trial and omit --mixed-restart');
-if(values.mixed!==undefined || values['mixed-seconds']!==undefined || values['mixed-restart'] || mixedHardStop || values['mixed-protect']) {
+if(values.mixed!==undefined || values['mixed-seconds']!==undefined || values['mixed-restart'] || mixedHardStop || values['mixed-protect'] || values['mixed-contacts']) {
   if (!values.mixed || !values.native || !values.lag || values.internet || values.returning || values.simultaneous || (values.garbage && values.geometry) || values.dual ||
       values.gear || values.rejoin || values.duplicate || values.combat || values.stash ||
       !Number.isInteger(mixedSeconds) || mixedSeconds<30 || mixedSeconds>28800)
@@ -1004,6 +1005,7 @@ try {
     try {
       mixedWalk?.start();
       result.mixed=await runMixedSoak({plan:mixed,relay,server:host.server,localInvites:local,humans:clients,
+        ...(values['mixed-contacts'] && { contactOutput:join(report,'mixed-contacts.ndjson') }),
         output:mixedLog,disposable:true,protectObservers:values['mixed-protect'],signal,durationMs:mixedSeconds*1000,restartServer,
         ...(mixedWalk?.report.status==='waiting-for-steady' && {churnEveryMs:mixedWalkTraceWindowMs}),
         ...(crashHost && {verifyRestartWelcome:crashHost.verifyWelcome}),

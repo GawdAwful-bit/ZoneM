@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { closeSync, lstatSync, openSync, readFileSync, readSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { connect } from '../client/session.mjs';
 import { cordonSpawn, PLAYTEST } from '../src/world.mjs';
@@ -10,6 +10,7 @@ const loopback = '127.0.0.1';
 const idPattern = /^[A-Za-z0-9_-]{1,40}$/;
 const levelPattern = /^[a-zA-Z0-9_-]{1,64}$/;
 const crowdFrameLimit = 24_576;
+const contactByteLimit = 64 * 1024 * 1024;
 const plans = new WeakSet();
 const round = (value) => Math.round(value * 100) / 100;
 
@@ -249,7 +250,7 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
   churnEveryMs = Math.min(15_000, Math.floor(durationMs / 4)), dropAtMs = [Math.floor(durationMs / 2)],
   outageMs = 450, joinSpacingMs = 75, moveMs = 100, sceneMs = 165, zoneLevels = [], zoneAtMs = [], zoneTimeoutMs = 90_000,
   restartServer, restartAtMs = restartServer ? Math.floor(durationMs * 2 / 3) : undefined,
-  restartTimeoutMs = 30_000, maxHumanRetries = 6, p95Ms, protectObservers=false, verifyRestartWelcome,
+  restartTimeoutMs = 30_000, maxHumanRetries = 6, p95Ms, protectObservers=false, verifyRestartWelcome, contactOutput,
 } = {}) {
   if (disposable !== true || !plans.has(plan) || relay?.host !== loopback ||
       typeof relay.disconnectFor !== 'function' || typeof server?.stats !== 'function' ||
@@ -307,6 +308,23 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
   const bots = plan.botIds.map((id, i) => ({ id, profile: localProfile(inviteDir, id, server.port, relay.port, build),
     facing: i % 2 ? -1 : 1, welcomes: 0, moves: 0, scenes: 0, transfers: 0, maxMoveMs: 0, maxSceneMs: 0, peakNpcRows: 0 }));
 
+  let contactPath, contactTracker, contactHandle, contactSidecar;
+  if (contactOutput !== undefined) {
+    if (typeof contactOutput !== 'string' || !contactOutput)
+      throw Error('Expected a new sibling path for the mixed contact sidecar');
+    const parent = realpathSync(dirname(resolve(output)));
+    const requested = resolve(contactOutput);
+    const sameName = process.platform === 'win32'
+      ? basename(requested).toLowerCase() === basename(output).toLowerCase()
+      : basename(requested) === basename(output);
+    if (sameName || realpathSync(dirname(requested)) !== parent)
+      throw Error('Expected a distinct sibling path for the mixed contact sidecar');
+    contactPath = join(parent, basename(requested));
+    if (lstatSync(contactPath, { throwIfNoEntry: false })) throw Error('Mixed contact sidecar already exists');
+    const { createMixedContactTracker } = await import('./mixed-crowd-health-capture.mjs');
+    contactTracker = createMixedContactTracker({ observers: plan.humanIds, bots: plan.botIds });
+    contactSidecar = { rows: 0, bytes: 0, capped: false };
+  }
   const outputHandle = openSync(output, 'wx', 0o600);
   const observers = [], started = performance.now();
   let allDrops = 0, churns = 0, restarts = 0, serverEpoch = 0;
@@ -361,9 +379,28 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
         throw Error(`${client.id} exceeded the expected network retry budget`);
       if (now - observer.lastFrameAt > timeoutMs || (!awaitingHumans && now - observer.lastStateAt > timeoutMs))
         throw Error(`${client.id} lost renderer or network telemetry`);
+      if (contactTracker && !contactSidecar.capped && phase !== 'cleanup')
+        contactTracker.observe(client, observer.frame, round(now - started), serverEpoch);
     }
     for (const bot of bots) bot.link?.step(now);
-    if (now >= nextSample) { write('sample', report(now)); nextSample = now + sampleMs; }
+    if (now >= nextSample) {
+      if (contactTracker && phase !== 'cleanup') {
+        const elapsedMs = round(now - started);
+        write('sample', { ...report(now), elapsedMs });
+        if (!contactSidecar.capped) {
+          const rows = contactTracker.sample(elapsedMs);
+          const data = rows.map(row => JSON.stringify(row) + '\n').join('');
+          const size = Buffer.byteLength(data);
+          if (contactSidecar.bytes + size > contactByteLimit) contactSidecar.capped = true;
+          else if (rows.length) {
+            writeFileSync(contactHandle, data);
+            contactSidecar.rows += rows.length;
+            contactSidecar.bytes += size;
+          }
+        }
+      } else write('sample', report(now));
+      nextSample = now + sampleMs;
+    }
     return now;
   }
   async function until(label, ready, bound = timeoutMs) {
@@ -507,7 +544,8 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
 
   try {
     write('start', { totalPlayers: plan.totalPlayers, durationMs, churnEveryMs, dropAtMs, zoneLevels, zoneAtMs,
-      restartAtMs: restartAtMs ?? null, restartTimeoutMs, maxHumanRetries });
+      restartAtMs: restartAtMs ?? null, restartTimeoutMs, maxHumanRetries, ...(contactTracker && { captureContacts: true }) });
+    if (contactPath) contactHandle = openSync(contactPath, 'wx', 0o600);
     for (const client of humans) observers.push(markObserver(client));
     await until('frame timing from both human clients', () => observers.every((observer) => observer.samples > 0));
     await protect();
@@ -547,6 +585,7 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
       throw Error('No periodic churn completed during the steady phase');
     await zones();
     summary = report(performance.now());
+    if (contactSidecar) summary.contactSidecar = contactSidecar;
     if (p95Ms !== undefined && summary.humans.some((human) => human.frameTimes.p95MsUpper > p95Ms))
       throw Error(`A human client exceeded the ${p95Ms} ms p95 frame budget`);
     phase = 'cleanup';
@@ -559,7 +598,7 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
     return summary;
   } catch (error) {
     runError = error;
-    write('failure', { message: error.message, ...report(performance.now()) });
+    write('failure', { message: error.message, ...report(performance.now()), ...(contactSidecar && { contactSidecar }) });
     throw error;
   } finally {
     const cleanupErrors = [];
@@ -579,6 +618,9 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
         write('cleanup-failure', { errors: cleanupErrors.map((error) => error.message) });
         throw new AggregateError(runError ? [runError, ...cleanupErrors] : cleanupErrors, 'Mixed soak cleanup failed');
       }
-    } finally { closeSync(outputHandle); }
+    } finally {
+      try { if (contactHandle !== undefined) closeSync(contactHandle); }
+      finally { closeSync(outputHandle); }
+    }
   }
 }

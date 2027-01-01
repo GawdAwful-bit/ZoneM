@@ -125,14 +125,44 @@ const fixture = `
     controller = assert(start(function() return true end, capacity))
 `;
 
-async function scenario(t, script, capacity=8) {
+async function scenario(t, script, capacity=8, workerSource=source) {
   const lua = await Lua.create();
   t.after(() => lua.global.close());
-  lua.ctx.source = source;
+  lua.ctx.source = workerSource;
   lua.ctx.capacity = capacity;
   await lua.doString(fixture);
   await lua.doString(script);
 }
+
+test('range comparisons distinguish vertical settlement from self-collision during horizontal motion', async t => {
+  const { instrumentGunmanPose } = await import('../harness/gunman-range-pose.mjs');
+  const host = readFileSync(new URL('../dedicated/zonem_host.script',import.meta.url),'utf8');
+  const observe = readFileSync(new URL('../harness/gunman-range-pose.script',import.meta.url),'utf8');
+  for (const mode of ['control','settle','reassert']) {
+    const { targets } = instrumentGunmanPose(source,host,observe,'1'.repeat(29),mode==='settle',mode==='reassert');
+    await scenario(t,`
+      controller.update(rows,0)
+      local proxy = assert(controller.object('guest'))
+      local real, calls = proxy.set_npc_position, 0
+      proxy.set_npc_position = function(self, v)
+        calls = calls + 1
+        real(self, {x=v.x + (self.movement_collision and 0.515 or 0),y=v.y,z=v.z})
+      end
+      real(proxy,{x=0,y=-0.0284,z=0})
+      proxy.movement_collision = true
+      controller.update(rows,100)
+      assert(calls == ${mode==='settle' ? 0 : 1})
+      assert(math.abs(proxy:position().x) == ${mode==='control' ? 0.515 : 0})
+      rows[1].x = 1
+      proxy.movement_collision = true
+      controller.update(rows,200)
+      assert(math.abs(proxy:position().x - ${mode==='reassert' ? 1 : 1.515}) < 1e-6)
+      assert(controller.object('guest') == proxy)
+      controller.update(rows,300)
+      assert(calls == ${mode==='reassert' ? 2 : mode==='control' ? 3 : 2})
+    `,8,targets);
+  }
+});
 
 test('two separated proxies route simultaneous near and distant stalker hits and independent mutant attacks', async (t) => {
   await scenario(t, `

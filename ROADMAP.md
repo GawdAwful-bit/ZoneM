@@ -343,6 +343,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [ ] Measure CPU, memory, bandwidth, tick latency and client frame time across spread-out and crowded populations with real world simulation enabled. Establish an initial supported population from measured budgets.
 - [x] Add a [bounded soak harness](docs/soak.md) for simulated movement, churn, stalled readers, mixed replication and telemetry.
 - [x] Complete a [two-hour local host run](docs/soak.md#two-hour-local-host-run) with 64 synthetic connections and one real simulation. Both hours finished with zero stream failures. Investigate 52 tick overruns.
+- [x] Add [per-contact measurements](docs/mixed-crowd-health.md) to the paired runner. Match the network view to rendered transforms and distinguish missing evidence during recovery. The 48-session fixture passed with synthetic observers. Native verification remains pending.
 - [x] Add the opt-in [48-connection loopback tier](docs/mixed-soak.md#opt-in-48-connection-tier) and verify synthetic recovery and refusal beyond capacity. All [48 staging positions and both arrivals](docs/mixed-travel.md) passed stock collision and routing checks. Native crowd and map transition tests at 48 remain open.
 - [x] [Recover 32 connections](docs/mixed-soak.md#short-32-connection-test) from a shared outage and dedicated restart with two real clients in a 90-second run.
 - [x] [Rehearse mixed travel](docs/mixed-travel.md) with 32 connections, two real games, two native maps, a shared outage and a dedicated restart. All 27 checks passed.

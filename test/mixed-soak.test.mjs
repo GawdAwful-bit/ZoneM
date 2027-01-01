@@ -11,6 +11,7 @@ import { connect } from '../client/session.mjs';
 import { provision } from '../dedicated/provision.mjs';
 import { run as runDedicated } from '../dedicated/server.mjs';
 import { readCrowdFrame } from '../harness/crowd.mjs';
+import { analyzeMixedCrowdHealth } from '../harness/mixed-crowd-health.mjs';
 import { planMixedSoak, runMixedSoak } from '../harness/mixed-soak.mjs';
 import { startNetworkProxy } from '../harness/network-proxy.mjs';
 import { decoder, snapshot } from '../src/replication.mjs';
@@ -21,7 +22,7 @@ const host = '127.0.0.1';
 const cordon = 'l01_escape', garbage = 'l02_garbage';
 
 async function makeFixture(t, { frames = true, totalPlayers = 8, dedicated = false, coldMs = 0,
-  allow48Connections = false, shaping = { latencyMs: 8 } } = {}) {
+  allow48Connections = false, shaping = { latencyMs: 8 }, renderReadback = false } = {}) {
   const plan = planMixedSoak(totalPlayers, undefined, { allow48Connections });
   const temp = realpathSync(tmpdir());
   const dir = mkdtempSync(join(temp, 'zonem-mixed-test-'));
@@ -101,8 +102,13 @@ async function makeFixture(t, { frames = true, totalPlayers = 8, dedicated = fal
         inventory: { hp: 1, weapon: 'none', loaded: 0, reserve: 0 }, actions: [] });
       if (!frames || !client.state || !existsSync(join(client.dir, 'crowd-token.txt'))) return;
       const token = readFileSync(join(client.dir, 'crowd-token.txt'), 'utf8').trim();
-      const rows = client.state.players.filter((player) => player.id !== id).map((player) => `p ${player.id} 1 1 1 1`);
+      const peers = client.state.players.filter((player) => player.id !== id);
+      const rows = peers.map((player) => `p ${player.id} 1 1 1 1`);
       const next = ++seq;
+      if (renderReadback) {
+        client.actor = { ...client.actor, seq: next };
+        client.render = { seq: next, objects: peers.map(({ id, x, y, z }) => ({ id, x, y, z })) };
+      }
       writeFileSync(join(client.dir, 'crowd-render.txt'), [`ZMC1 ${token} ${next} ${next * 3} ${next * 52} 0`,
         'dt 17 18 17', ...rows, 'END', ''].join('\n'));
     }, 52);
@@ -254,14 +260,22 @@ test('both observers and 30 moving bots fit the same bounded TLS relay', { timeo
   assert.ok(result.humans.every((human) => human.visibleBots === 30 && human.movingBots === 30));
   assert.ok(result.bots.every((bot) => bot.welcomes === 1 && bot.scenes > 0));
   assert.equal(fixture.server.stats().online, 2);
+  assert.equal(result.contactSidecar, undefined);
+  assert.equal(existsSync(join(dirname(fixture.output), 'mixed-contacts.ndjson')), false);
 });
 
-test('48 opted-in TLS clients refill the same relay after individual churn and a shared outage', { timeout: 24000 }, async (t) => {
-  const fixture = await makeFixture(t, { totalPlayers: 48, allow48Connections: true,
+test('48 opted-in TLS clients refill the relay and capture both contact views through churn and an outage', { timeout: 24000 }, async (t) => {
+  const fixture = await makeFixture(t, { totalPlayers: 48, allow48Connections: true, renderReadback: true,
     shaping: { latencyMs: 60, bytesPerSecond: 128 * 1024 } });
   await assert.rejects(runMixedSoak({ ...fixture, relay: { ...fixture.relay, maxConnections: 32 } }), /requires the explicitly configured 48/);
+  await assert.rejects(runMixedSoak({ ...fixture, contactOutput: fixture.output }), /distinct sibling/);
+  const occupied = join(dirname(fixture.output), 'occupied.ndjson');
+  writeFileSync(occupied, 'preserve existing file');
+  await assert.rejects(runMixedSoak({ ...fixture, contactOutput: occupied }), /already exists/);
+  assert.equal(readFileSync(occupied, 'utf8'), 'preserve existing file');
   assert.equal(existsSync(fixture.output), false);
-  const result = await runMixedSoak({ ...fixture, durationMs: 2400, timeoutMs: 4000, joinSpacingMs: 30,
+  const contactOutput = join(dirname(fixture.output), 'mixed-contacts.ndjson');
+  const result = await runMixedSoak({ ...fixture, contactOutput, durationMs: 2400, timeoutMs: 4000, joinSpacingMs: 30,
     churnEveryMs: 500, dropAtMs: [1300], outageMs: 150, sampleMs: 100, p95Ms: 30 });
   assert.equal(result.server.online, 48);
   assert.equal(result.drops, 1);
@@ -274,6 +288,19 @@ test('48 opted-in TLS clients refill the same relay after individual churn and a
   const records = readFileSync(fixture.output, 'utf8').trim().split('\n').map(line => JSON.parse(line));
   assert.ok(records.some(row => row.type === 'drop-end' && row.server.online === 48));
   assert.equal(records.at(-1).after.server.online, 2);
+  const content = readFileSync(contactOutput, 'utf8');
+  const rows = content.trim().split('\n').map(line => JSON.parse(line));
+  const samples = new Set(records.filter(row => row.type === 'sample').map(row => row.elapsedMs));
+  assert.ok(rows.every(row => samples.has(row.elapsedMs) && row.peers.length === 47));
+  for (const observer of fixture.plan.humanIds) {
+    for (const welcome of [1, 2]) assert.ok(rows.some(row => row.observer === observer && row.welcome === welcome &&
+      row.peers.some(peer => peer.renderMoved === true)));
+  }
+  assert.deepEqual(result.contactSidecar, { rows: rows.length, bytes: Buffer.byteLength(content), capped: false });
+  assert.doesNotMatch(content, /"token"|"caPem"|"x"|"y"|"z"/);
+  const analyzed = await analyzeMixedCrowdHealth(fixture.output, { contacts: contactOutput });
+  assert.equal(analyzed.contactEvidence.coverage, 'sampled-both-observers');
+  assert.ok(Object.values(analyzed.contactEvidence.observers).every(observer => observer.freshTransformFrames > 1));
 });
 
 test('dedicated restart restores existing TLS identities and fresh scenes and motion on the same relay', { timeout: 14000 }, async (t) => {
