@@ -62,6 +62,7 @@ const { values } = parseArgs({
     firing: {type:'boolean',default:false},
     combat: { type: 'boolean', default: false },
     'lethal-pair': { type: 'boolean', default: false },
+    'shot-revisions': { type: 'boolean', default: false },
     worker: { type: 'string' },
     darkscape: { type: 'string' },
     'portal-dir': { type: 'string' },
@@ -105,8 +106,9 @@ if (values['peer-light']) {
   if(!values.patrols) throw Error('Use --peer-light with --patrols and a compatible worker');
 }
 const lethalPair = values['lethal-pair'];
+if (values['shot-revisions'] && !lethalPair) throw Error('Use --shot-revisions with --lethal-pair');
 if (lethalPair) {
-  const allowed = new Set(['alpha','bravo','server','worker','geometry','spawn','background','native','lethal-pair']);
+  const allowed = new Set(['alpha','bravo','server','worker','geometry','spawn','background','native','lethal-pair','shot-revisions']);
   if (!values.native || !values.worker || !values.geometry || !values.spawn ||
       Object.entries(values).some(([name,value])=>value && !allowed.has(name)))
     throw Error('Use --lethal-pair alone with private --native clients, --worker, --geometry and --spawn');
@@ -186,6 +188,13 @@ const clients = ['alpha', 'bravo'].map((id) => ({
 }));
 if (clients[0].path === clients[1].path) throw Error('Use separate test installations');
 const load = (file) => import(pathToFileURL(file).href);
+let shotObserver;
+if (values['shot-revisions']) {
+  mkdirSync(report, { recursive: true });
+  const { stageShotObserver } = await import('./shot-revision-live.mjs');
+  shotObserver = stageShotObserver({ disposable: true, source: clients[0].path, server: values.server, report });
+  clients[0].path = shotObserver.out;
+}
 for (const c of clients) {
   const game = join(c.path, 'Game');
   c.dir = join(game, 'appdata/zonem');
@@ -218,6 +227,7 @@ for (const path of [
   'certificate.mjs',
 ])
   cpSync(join(values.server, path), join(root, path), { recursive: true });
+shotObserver?.installServer(root);
 const receiptRuntime=join(values.server,'receipt-runtime.mjs');
 if(stashUse || existsSync(receiptRuntime)) copyFileSync(receiptRuntime,join(root,'receipt-runtime.mjs'));
 if (values.background) copyFileSync(windowHelper,join(root,'WorkerWindow.exe'));
@@ -307,7 +317,8 @@ let crashHost,crashWorkerRoots;
 let lethalTools, lethalAudit;
 let stashNetwork, routeTrial;
 const stashPlacement=stashUse && stashUseTools.privateStashUsePolicy(clients.map(c=>c.id),()=>stashNetwork,{take:stashTake});
-const startPlaytestHost=()=>run(root,{simulation,...(stashUse && {stashPlacement})});
+const startPlaytestHost=()=>run(root,{simulation,...(stashUse && {stashPlacement}),
+  ...(shotObserver && { shotRevisionProbe: shotObserver.observer.server })});
 const initialPositions = new Map();
 const bodies = () =>
   readFileSync(join(worker.dir, 'population-out.txt'), 'utf8')
@@ -632,6 +643,7 @@ try {
     }
     c.launch=()=>c.controller
       .play(file, {
+        ...(shotObserver && c === clients[0] && { shotRevisionProbe: shotObserver.observer.client }),
         ...(stashUse && {stashView:{disposable:true,take:stashTake}}),
         profileDir: c.profileDir,
         catalogRoot: c.catalogRoot,
@@ -1359,6 +1371,11 @@ try {
           }
         });
         await check('two rendered players contested the same death and item',()=>result.lethalPair.passed);
+        if (shotObserver) {
+          result.shotRevisions = shotObserver.observer.results();
+          await check('a native Alpha shot carries an applied authoritative frame pair',
+            () => result.shotRevisions.some(row => row.accepted), 1000);
+        }
       } else if(values.dual){
         const { planEncounters, verifyStrikes, canStageGunmen }=await import('./encounters.mjs');
         if (values.ballistic) await check('two armed groups at least 200 metres apart',()=>canStageGunmen(bodies()),30000);
@@ -1736,6 +1753,7 @@ try {
   console.error(result.error);
   process.exitCode = 1;
 } finally {
+  if (shotObserver) result.shotRevisions = shotObserver.observer.results();
   compactWatch?.close();
   clearTimeout(deadline);
   clearInterval(motionTimer);

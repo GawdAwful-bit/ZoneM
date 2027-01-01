@@ -1,0 +1,35 @@
+-- Embedded only in a disposable client overlay. No game API or clock reads.
+local revision_probe=(function()
+    local prev, current, ordinal, broken
+    local function reset()
+        prev,current,ordinal,broken=nil,nil,0,false
+    end
+    reset()
+    local function apply(data)
+        local rev,token=data:match('\nzr (%d+) ([a-f0-9]+)\n')
+        rev=tonumber(rev)
+        if not rev or rev<1 or rev>2147483647 or #token~=32 then
+            if current then broken=true end
+            return
+        end
+        if current and rev==current.rev and token==current.token then return end
+        if current and rev<=current.rev then broken=true;return end
+        ordinal=ordinal+1
+        prev,current=current,{rev=rev,token=token,ordinal=ordinal}
+    end
+    local function shot(seq)
+        if not broken and prev and current then
+            return string.format('zrs %d %d %d',seq,prev.ordinal,current.ordinal)
+        end
+    end
+    local function append(lines,actions)
+        if broken then lines[#lines+1]='zrx';return end
+        for _,row in ipairs({prev or false,current or false}) do
+            if row then lines[#lines+1]=string.format('zra %d %d %s',row.ordinal,row.rev,row.token) end
+        end
+        for _,action in ipairs(actions) do
+            if action.revision_probe then lines[#lines+1]=action.revision_probe end
+        end
+    end
+    return {reset=reset,apply=apply,shot=shot,append=append}
+end)()
