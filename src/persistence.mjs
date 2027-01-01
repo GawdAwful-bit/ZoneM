@@ -198,6 +198,22 @@ export function openWorld(db) {
     ) AS available FROM inventory_items i LEFT JOIN inventory_consumption c ON c.item_id=i.id
     WHERE i.owner=? GROUP BY i.section HAVING available>0`);
   const fmj='ammo_9x18_fmj';
+  // The receipt is the original grant. Restoration uses the inventory lot
+  // instead, so any depletion or completed projection makes the old grant
+  // ineligible for delivery through the live receipt queue.
+  const liveLoot=db.prepare(`
+    SELECT r.id, r.section, r.count, r.condition, r.ammo FROM loot_receipts r
+    WHERE r.character_id=? AND r.acknowledged=0 AND r.section IS NOT ?
+      AND NOT EXISTS (
+        SELECT 1 FROM inventory_items i WHERE i.id=r.id AND (
+          i.owner IS NOT r.character_id OR i.revision<>0
+          OR EXISTS (SELECT 1 FROM inventory_consumption c WHERE c.item_id=i.id)
+          OR EXISTS (SELECT 1 FROM projected_items p WHERE p.item_id=i.id AND p.character_id=r.character_id AND p.run=?)
+          OR EXISTS (SELECT 1 FROM stash_claim_delivery d WHERE d.item_id=i.id AND d.revision=i.revision AND d.character_id=i.owner)
+        )
+      )
+    ORDER BY r.ordinal LIMIT 8
+  `);
   const legacyAmmo=db.prepare(`SELECT i.id, i.count*i.ammo-ifnull(c.units,0) AS rounds
     FROM inventory_items i LEFT JOIN inventory_consumption c ON c.item_id=i.id
     WHERE i.owner=? AND i.section=? AND NOT EXISTS(SELECT 1 FROM pm_loadout_credits p WHERE p.source='loot' AND p.id=i.id)`);
@@ -350,9 +366,9 @@ export function openWorld(db) {
         if(page.length<8)restoring=false;
       }
       if(!pending.size && !restoring) {
-        for(const row of loot.pending(characterId)) {
-          if(stashDelivery.managed(characterId,row.id))continue;
-          if(pm && row.section===fmj && !pm.ready())continue;
+        const blockedSection=pm && !pm.ready() ? fmj : null;
+        for(const item of liveLoot.all(characterId,blockedSection,run || null)) {
+          const row={...item};
           pending.set(row.id,{row,parent:row.id});
         }
       }
