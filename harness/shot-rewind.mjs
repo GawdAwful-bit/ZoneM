@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { Lua } from 'wasmoon-lua5.1';
+import { sceneDecoder, scenePacket } from '../src/replication.mjs';
 import { createScene } from '../src/scene.mjs';
 import { connectSimulation, trace } from '../src/simulation.mjs';
 
@@ -56,6 +57,41 @@ function clearEndpoint(pose, ray, row, geometry) {
   return depth > 0 && depth < 120 && distance(pose, row) <= 120 && geometry.clearShot({ x, y, z }, { ...row, y: height });
 }
 
+function validateContact(interval, candidate, pose, ray, geometry) {
+  for (const { byId } of interval) {
+    const row = byId.get(candidate.id);
+    if (!sameLifetime(row, candidate)) return 'lost-or-changed-lifetime';
+    if (row.hp === 0) return 'dead-target';
+    if (distance(row, candidate) > maxDisplacement) return 'displacement';
+    if (!clearEndpoint(pose, ray, row, geometry)) return 'obstructed-endpoint';
+    const first = trace(pose, ray, byId.values(), geometry);
+    if (first && first.id !== candidate.id) return 'different-victim';
+  }
+}
+
+export function selectRevisionContact({ history, views, pose, ray, supportAt, receivedAt, dispatchAt, geometry }) {
+  const reject = (reason) => ({ target: null, reason });
+  if (![supportAt, receivedAt, dispatchAt].every(Number.isFinite) || supportAt > receivedAt || dispatchAt < receivedAt) return reject('future-or-invalid-time');
+  if (receivedAt - supportAt > windowMs || dispatchAt - receivedAt > maxDispatchMs) return reject('stale-shot');
+  if (pose.level !== history.zone || typeof geometry?.clearShot !== 'function') return reject('wrong-zone-or-missing-geometry');
+  if (!views.length) return reject('missing-render-window');
+  const candidates = views.map((rows) => trace(pose, ray, rows, geometry));
+  const [candidate] = candidates;
+  if (!candidates.some(Boolean)) return reject('rendered-miss');
+  if (!candidate || !candidates.every((row) => sameLifetime(row, candidate))) return reject('ambiguous-render-contact');
+  const frames = history.getFrames().filter(({ at }) => at <= dispatchAt);
+  // Include a predecessor to reject actors appearing just at the supporting revision.
+  const first = frames.findLastIndex(({ at }) => at < supportAt);
+  if (first < 0 || dispatchAt - frames.at(-1).at > maxGapMs) return reject('missing-history');
+  const interval = frames.slice(first);
+  if (interval.slice(1).some(({ at }, index) => at - interval[index].at > maxGapMs)) return reject('missing-history');
+  for (const contact of new Set(candidates)) {
+    const rejected = validateContact(interval, contact, pose, ray, geometry);
+    if (rejected) return reject(rejected);
+  }
+  return { target: candidate.id, reason: 'revision-contact' };
+}
+
 // viewAt is a server estimate fixed at receipt, and is never a client field.
 // The returned contact is only evidence for the harness. Nothing is dispatched.
 export function selectHistoricalShot({ history, pose, ray, receivedAt, dispatchAt, viewAt, geometry }) {
@@ -85,15 +121,8 @@ export function selectHistoricalShot({ history, pose, ray, receivedAt, dispatchA
   const candidate = trace(pose, ray, projected, geometry);
   if (!candidate) return reject('historical-miss');
 
-  for (const { byId } of interval) {
-    const row = byId.get(candidate.id);
-    if (!sameLifetime(row, candidate)) return reject('lost-or-changed-lifetime');
-    if (row.hp === 0) return reject('dead-target');
-    if (distance(row, candidate) > maxDisplacement) return reject('displacement');
-    if (!clearEndpoint(pose, ray, row, geometry)) return reject('obstructed-endpoint');
-    const first = trace(pose, ray, byId.values(), geometry);
-    if (first && first.id !== candidate.id) return reject('different-victim');
-  }
+  const rejected = validateContact(interval, candidate, pose, ray, geometry);
+  if (rejected) return reject(rejected);
   return { target: candidate.id, reason: 'historical-contact', rewindMs: receivedAt - viewAt };
 }
 
@@ -110,24 +139,31 @@ function timeline(profile) {
   const host = [];
   const frames = [];
   const replies = [];
+  const connection = { npcDelta: true };
+  const decode = sceneDecoder();
   for (let t = 0; t <= 6000; t += 170) host.push({ at: step(t, 50), row: targetAt(t, profile.speed ?? 1.6) });
   const delayed = (t) => profile.pause && t >= profile.pause[0] && t < profile.pause[1] ? profile.pause[1] : t;
   let up = 0, down = 0;
   for (let t = 0, i = 0; t <= 5200; t += 176, i++) {
     up = Math.max(up, delayed(step(t, 40) + profile.up[i % profile.up.length]));
     down = Math.max(down, delayed(step(up + profile.down[i % profile.down.length], 40)));
-    replies.push({ at: down, row: host.findLast((frame) => frame.at <= up).row });
+    const snapshot = host.findLast((frame) => frame.at <= up);
+    const { lifetime, ...visible } = snapshot.row;
+    const packet = scenePacket(connection, { type: 'scene', rows: [visible] });
+    const [decoded] = decode(packet).rows;
+    replies.push({ rev: packet.npcRev, at: down, sentAt: up, sampleAt: snapshot.at, row: { ...decoded, lifetime } });
   }
   // Start with a delivered full baseline so no shot depends on startup state.
   let next = 0, row = host[0].row;
   for (let at = 0; at <= 5100; at += 16) {
     let fresh = at === 0;
+    let applied;
     if (at % 176 === 0) {
-      while (replies[next]?.at <= at) { row = replies[next++].row; fresh = true; }
+      while (replies[next]?.at <= at) { applied = replies[next++]; row = applied.row; fresh = true; }
     }
-    frames.push({ at, row: fresh ? row : undefined, latest: row });
+    frames.push({ at, row: fresh ? row : undefined, latest: row, applied });
   }
-  return { host, frames, uplink: (at, index) => delayed(step(at, 40) + profile.up[index % profile.up.length]) };
+  return { host, frames, replies, uplink: (at, index) => delayed(step(at, 40) + profile.up[index % profile.up.length]) };
 }
 
 const rendererScript = String.raw`
@@ -273,7 +309,7 @@ function compare(shots) {
   };
 }
 
-export async function runShotRewind({ profile, details = false } = {}) {
+export async function runShotRewind({ profile, details = false, revisionFactory } = {}) {
   if (profile !== undefined && !Object.hasOwn(profiles, profile)) throw Error('Unknown rewind timing profile');
   const root = mkdtempSync(join(tmpdir(), 'zonem-shot-rewind-'));
   let production, lua;
@@ -284,8 +320,10 @@ export async function runShotRewind({ profile, details = false } = {}) {
     const result = {};
     for (const [name, settings] of Object.entries(profiles)) {
       if (profile && name !== profile) continue;
-      const { host, frames, uplink } = timeline(settings);
+      const { host, frames, replies, uplink } = timeline(settings);
       const rendered = await renderedTrack(lua, source, frames);
+      const revisionProbe = revisionFactory?.({ settings, frames, replies, uplink,
+        replay: (schedule) => renderedTrack(lua, source, schedule) });
       const shots = [];
       const triggers = rendered.filter(({ at }, index) => at >= 1056 && index % 11 === firePhases[Math.floor(index / 11) % firePhases.length]);
       for (const [index, { at: firedAt, latest, x, z }] of triggers.entries()) {
@@ -295,6 +333,7 @@ export async function runShotRewind({ profile, details = false } = {}) {
         const viewAt = receivedAt - settings.rewindMs;
         const historical = createShotHistory();
         for (const { at, row } of host) if (at <= dispatchAt) historical.push(at, [row]);
+        const revision = await revisionProbe?.({ firedAt, receivedAt, dispatchAt, historical });
         const localRow = host.findLast(({ at }) => at <= firedAt).row;
         const receiptRow = host.findLast(({ at }) => at <= receivedAt).row;
         const direct = Math.hypot(latest.x, latest.z);
@@ -308,10 +347,17 @@ export async function runShotRewind({ profile, details = false } = {}) {
           const current = production.shot({ host, ray, receivedAt, ammoAt, dispatchAt });
           shots.push({ firedAt, receivedAt, dispatchAt, expected, unblendedTarget, blendDistance: Math.abs(x - latest.x),
             localFireTarget: trace(shooter, ray, [localRow], clear)?.id ?? null,
-            atFireError: Math.abs(x - localRow.x), atReceiptError: Math.abs(x - receiptRow.x), ...current, historical: selected });
+            atFireError: Math.abs(x - localRow.x), atReceiptError: Math.abs(x - receiptRow.x), ...current, historical: selected,
+            ...(revision && { revision: revision(shooter, ray, clear) }) });
         }
       }
-      result[name] = { speedMps: settings.speed ?? 1.6, rewindMs: settings.rewindMs, ...compare(shots), ...(details && { shots }) };
+      const revised = revisionProbe && {
+        revisionHits: shots.filter(({ expected, revision }) => expected && revision.target).length,
+        revisionWrongHits: shots.filter(({ expected, revision }) => !expected && revision.target).length,
+        revisionReasons: Object.fromEntries([...new Set(shots.filter(({ expected }) => expected).map(({ revision }) => revision.reason))]
+          .map((reason) => [reason, shots.filter(({ expected, revision }) => expected && revision.reason === reason).length])),
+      };
+      result[name] = { speedMps: settings.speed ?? 1.6, rewindMs: settings.rewindMs, ...compare(shots), ...revised, ...(details && { shots }) };
     }
     return { historyWindowMs: windowMs, profiles: result };
   } finally {
