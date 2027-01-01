@@ -4,7 +4,7 @@ const stamp = /^[a-f0-9]{32}$/;
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 const coordinates = /^-?\d+(?:\.\d+)?$/;
 
-export function trackGatedPortalBatch(plan, tag) {
+export function trackGatedPortalBatch(plan, tag, purchase) {
   if (!stamp.test(tag) || !plan.legs?.length) throw Error('Expected a tagged native route plan');
   const results = plan.legs.map(({ id, step, from, to, target }) => ({ id, step, from, to, target, status: 'pending' }));
   let index = 0, initialActor, approach = [], sequence = [], settled = [], phase = 'approach';
@@ -18,7 +18,7 @@ export function trackGatedPortalBatch(plan, tag) {
     const body = line.slice(prefix.length);
     const [type, time, level, id, ...fields] = body.split(' ');
     if (type === 'error') throw Error(`Observer stopped at ${leg.id}: ${time ?? 'unknown error'}`);
-    if (type === 'prereq' || type === 'gate') {
+    if (type === 'prereq' || type === 'gate' || type === 'paid-gate') {
       if (level !== leg.from || id !== leg.id || !/^\d+$/.test(time)) throw Error(`Unexpected gate evidence for ${leg.id}`);
       if (type === 'prereq') {
         const [x, y, z, tx, ty, tz] = fields.map(Number);
@@ -35,8 +35,15 @@ export function trackGatedPortalBatch(plan, tag) {
         result.runtimeHandoff = { x, y, z };
         phase = 'prereq';
       } else {
-        if (phase !== 'prereq' || fields.length !== 1 || fields[0] !== '1') throw Error(`Stock default discovery did not pass for ${leg.id}`);
-        result.stockDiscovery = true;
+        if (leg.gate.paid) {
+          if (phase !== 'prereq' || type !== 'paid-gate' || fields.length !== 2 || fields[0] !== '0' || fields[1] !== '1' ||
+              !purchase?.verifiedFor(leg.id, initialActor, tag)) throw Error(`Stock purchase was not proven for ${leg.id}`);
+          result.stockPurchase = true;
+        } else {
+          if (phase !== 'prereq' || type !== 'gate' || fields.length !== 1 || fields[0] !== '1')
+            throw Error(`Stock default discovery did not pass for ${leg.id}`);
+          result.stockDiscovery = true;
+        }
         phase = 'gate';
       }
       return;
@@ -52,8 +59,9 @@ export function trackGatedPortalBatch(plan, tag) {
     }
     if (type === 'prompt') {
       const faction = plan.knownFactions.includes(event.faction) ? event.faction : 'general';
+      const eligible = leg.gate.paid ? event.faction === 'stalker' : leg.gate.groups.includes(faction);
       if (phase !== 'approach' || event.id !== leg.id || event.level !== leg.from || event.mode !== 'confirm' ||
-          event.opened || !leg.gate.groups.includes(faction)) throw Error(`Expected the stock default-discovered prompt ${leg.id}`);
+          event.opened || !eligible) throw Error(`Expected the stock ${leg.gate.paid ? 'paid' : 'default-discovered'} prompt ${leg.id}`);
       sequence = [...approach, event];
       result.prompt = event;
       phase = 'prompt';
@@ -87,7 +95,8 @@ export function trackGatedPortalBatch(plan, tag) {
     if (!near || (last && (event.time <= last.time || dist(event, last) > 0.20))) settled = [];
     if (near) settled.push(event);
     if (settled.length < 3) return;
-    const [proof] = verifyPairedRouteNative([...sequence, ...settled], { legs: [leg], knownFactions: plan.knownFactions }, 'alpha');
+    const verifiedLeg = leg.gate.paid ? { ...leg, gate: { groups: ['general'] } } : leg;
+    const [proof] = verifyPairedRouteNative([...sequence, ...settled], { legs: [verifiedLeg], knownFactions: plan.knownFactions }, 'alpha');
     Object.assign(result, { status: 'passed', arrival: proof.arrival, faction: proof.faction });
     index++;
     // A settled frame on the last destination is also the next source baseline.

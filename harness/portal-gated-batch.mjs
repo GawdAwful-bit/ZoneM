@@ -13,13 +13,13 @@ const tagPattern = /^[a-f0-9]{32}$/;
 const token = /^[a-z0-9_]{1,128}$/;
 
 export function stageGatedPortalBatch(work, plan, requested = []) {
-  const routes = new Map(plan.legs.map(({ id, changer, path }) => [id, { changer, path }]));
+  const routes = new Map(plan.legs.map(({ id, changer, path, gate }) => [id, { changer, path, paid: gate?.paid === true }]));
   if (!routes.size || [...routes].some(([id, { changer, path }]) => ![id, changer, path].every((value) => token.test(value)))) {
     throw Error('Invalid stock route tokens');
   }
   const tag = randomBytes(16).toString('hex');
-  const table = [...routes].map(([id, { changer, path }]) =>
-    `    ["${id}"] = { changer = "${changer}", path = "${path}" },`).join('\n');
+  const table = [...routes].map(([id, { changer, path, paid }]) =>
+    `    ["${id}"] = { changer = "${changer}", path = "${path}"${paid ? ', paid = true' : ''} },`).join('\n');
   mkdirSync(work);
   const folder = join(work, 'gamedata', 'scripts');
   mkdirSync(folder, { recursive: true });

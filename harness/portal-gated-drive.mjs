@@ -41,7 +41,8 @@ export function renderGatedPortalDriver(manifest) {
     const { id, from, to, changer, path } = leg;
     if (![id, from, to, changer, path].every((name) => /^[a-z0-9_]{1,128}$/.test(name))) throw Error('Invalid stock route token');
     return `    { id = "${id}", from = "${from}", to = "${to}", changer = "${changer}", path = "${path}", ` +
-      `trigger = ${point(leg.trigger)}, handoff = ${point(leg.handoff)}, known = ${map(known)}, groups = ${map(leg.gate.groups)} },`;
+      `trigger = ${point(leg.trigger)}, handoff = ${point(leg.handoff)}, known = ${map(known)}, groups = ${map(leg.gate.groups)}` +
+      `${leg.gate.paid ? ', paid = true' : ''} },`;
   }).join('\n');
   return readFileSync(src, 'utf8').replace('__DRIVE_TAG__', tag).replace('__DRIVE_ROUTES__', `{\n${routes}\n}`);
 }
@@ -99,7 +100,7 @@ async function runLeg(host, leg, tracker, readTrace, tag, timeoutMs, signal) {
   return { id: leg.id, approach, entered, elapsedMs: Math.round(performance.now() - before) };
 }
 
-async function runNative(source, work, plan, timeoutMs, requested) {
+export async function runNative(source, work, plan, timeoutMs, requested, purchase) {
   source = realpathSync(source);
   const location = resolve(work);
   work = join(realpathSync(dirname(location)), relative(dirname(location), location));
@@ -119,8 +120,9 @@ async function runNative(source, work, plan, timeoutMs, requested) {
     const stage = join(work, 'stage');
     const manifest = stageGatedPortalBatch(stage, plan, requested);
     tag = manifest.tag;
-    tracker = trackGatedPortalBatch(plan, tag);
+    tracker = trackGatedPortalBatch(plan, tag, purchase);
     worker = provisionWorker(source, join(work, 'worker'));
+    await purchase?.stage({ worker, tag });
     const scripts = join(worker, 'gamedata', 'scripts');
     const dir = join(worker, 'appdata', 'zonem');
     mkdirSync(scripts, { recursive: true });
@@ -129,10 +131,11 @@ async function runNative(source, work, plan, timeoutMs, requested) {
     copyFileSync(join(stage, 'gamedata', 'scripts', observer), join(scripts, observer), constants.COPYFILE_EXCL);
     writeFileSync(join(scripts, 'zonem_portal_gated_drive.script'), renderGatedPortalDriver(manifest), { flag: 'wx' });
     control.signal.throwIfAborted();
-    host = await startWorker(worker, { persist: false });
+    host = await startWorker(worker, { persist: !!purchase });
     report.pid = host.child.pid;
     report.trace = join(host.dir, `portal-gated-${tag}.txt`);
     const readTrace = traceTail(report.trace, tracker);
+    if (purchase) report.purchase = await purchase.run({ host, tag, signal: control.signal });
     for (const leg of plan.legs) {
       console.error(`Checking stock portal ${leg.id}`);
       report.actions.push(await runLeg(host, leg, tracker, readTrace, tag, timeoutMs, control.signal));
@@ -144,7 +147,7 @@ async function runNative(source, work, plan, timeoutMs, requested) {
   } finally {
     report.evidence = tracker?.report();
     if (host) {
-      try { writeFileSync(mailbox(host.dir, 'quit'), tag + '\n', { flag: 'wx' }); }
+      try { if (!purchase || !report.ok) writeFileSync(mailbox(host.dir, 'quit'), tag + '\n', { flag: 'wx' }); }
       catch (error) { report.quitError = error.message; }
       try {
         await host.stop();
@@ -160,7 +163,7 @@ async function runNative(source, work, plan, timeoutMs, requested) {
     writeFileSync(join(work, 'report.json'), JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
   }
   console.log(join(work, 'report.json'));
-  if (!report.ok) process.exitCode = 1;
+  return report;
 }
 
 if (import.meta.main) {
@@ -178,7 +181,10 @@ if (import.meta.main) {
     if (values.batch && values.target) throw Error('Choose either --batch or named --target directions');
     const requested = values.batch ? [] : values.target ?? routeIds;
     const plan = readGatedPortalBatch({ audit: values.audit, portalDir: values['portal-dir'], unpacker: values.unpacker, requested });
-    if (values.live) await runNative(values.source, values.work, plan, timeoutMs, requested);
+    if (values.live) {
+      const report = await runNative(values.source, values.work, plan, timeoutMs, requested);
+      if (!report.ok) process.exitCode = 1;
+    }
     else console.log(JSON.stringify(plan, null, 2));
   } catch (error) {
     console.error(error.message);

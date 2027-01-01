@@ -1,16 +1,18 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { constants, copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { constants, copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { provisionWorker, recoverWorkerSave, startWorker } from '../dedicated/worker.mjs';
-import { openSquadAuthority } from '../src/squad-authority.mjs';
+import { openSquadAuthority, squadCheckpointSeal } from '../src/squad-authority.mjs';
 import { stageSquadHandoff } from '../src/squad-handoff.mjs';
 import { compareInventory, inventoryCoverage, parseInventoryFrame } from './squad-inventory.mjs';
 
 const cordon = 'l01_escape', garbage = 'l02_garbage';
-const usage = 'Usage: node harness/squad-common-root.mjs --live [--casualty-split | --owner-checkpoint | --reconcile-clone [--transfer-corpse-weapon]] --source CLOSED_GAME --root NEW_DIR';
+const usage = 'Usage: node harness/squad-common-root.mjs --live [--casualty-split | --owner-checkpoint | --owner-cohort-checkpoint | --reconcile-clone [--transfer-corpse-weapon]] --source CLOSED_GAME --root NEW_DIR';
 const inventoryOut = 'squad-inventory-out.txt';
+const cohortControl = 'squad-cohort-inventory-control.txt';
+const cohortOut = 'squad-cohort-inventory-out.txt';
 const casualtyOut = 'squad-casualty-sample.txt';
 const reconcileItemsOut = 'squad-reconcile-items-out.txt';
 // Keep the same tolerance as the independently sampled survivor inventory.
@@ -69,6 +71,32 @@ export function renderCommonInventoryProbe(stock = readFileSync(new URL('./squad
       "    if not epoch or #epoch ~= 29 then return end\n" +
       "    local header = table.concat({ 'squad-inventory-v1', request.tag, sequence, status, level.name(), epoch }, ' ')"],
   ]);
+}
+
+export function renderCohortInventoryProbe() {
+  return adaptProbe(renderCommonInventoryProbe(), [
+    ['squad-inventory-control.txt', cohortControl], ['squad-inventory-out.txt', cohortOut],
+    ["tag = value:match('^select%-offline%-weapon ([a-f0-9]+)\\n$')\n    if tag and #tag == 32 then return { mode = 'selected', tag = tag, offline_weapon = true } end",
+      "local excluded\n    tag, excluded = value:match('^select%-offline%-weapon ([a-f0-9]+) ([%w_]+)\\n$')\n" +
+      "    if tag and #tag == 32 then return { mode = 'selected', tag = tag, offline_weapon = true, excluded = excluded } end"],
+    ['if group and ((offline_weapon and not on_map)', 'if group and group.map ~= request.excluded and ((offline_weapon and not on_map)'],
+  ]);
+}
+
+function inventoryDigest(frame) {
+  return createHash('sha256').update(JSON.stringify([frame.squad, frame.members, frame.runtimeBolts])).digest('hex');
+}
+
+export function compareCohortInventory(original, frame) {
+  const comparison = compareCommonInventory(original, frame);
+  return { ...comparison, match: comparison.match && comparison.unknownRounds.length === 0 &&
+    inventoryDigest(original) === inventoryDigest(frame) };
+}
+
+function cohortRoster(frame) {
+  const tags = new Map(frame.members.map((member) => [member.id, createHash('sha256')
+    .update(JSON.stringify([frame.tag, frame.squad.id, member.id, member.name, member.section])).digest('hex').slice(0, 32)]));
+  return { id: frame.tag, commander: tags.get(frame.squad.leaderId), members: [...tags.values()] };
 }
 
 export function renderCommonCasualtyProbe(stock = readFileSync(new URL('./squad-casualty-live.script', import.meta.url), 'utf8'), { reconcile = false } = {}) {
@@ -400,12 +428,14 @@ function allocate(sourcePath, rootPath) {
 }
 
 export async function runSquadCommonRoot({ live, source: sourcePath, root: rootPath, 'casualty-split': casualtySplit = false,
-  'owner-checkpoint': ownerCheckpoint = false, 'reconcile-clone': replay = false, 'transfer-corpse-weapon': transferCorpseWeapon = false }, {
+  'owner-checkpoint': ownerSingle = false, 'owner-cohort-checkpoint': ownerCohort = false,
+  'reconcile-clone': replay = false, 'transfer-corpse-weapon': transferCorpseWeapon = false }, {
   start = startWorker, timeoutMs = 100_000, signal = new AbortController().signal,
 } = {}) {
   if (live !== true || !sourcePath || !rootPath) throw Error(usage);
-  requireEvidence(typeof ownerCheckpoint === 'boolean' && typeof replay === 'boolean' &&
-    !(ownerCheckpoint && (replay || transferCorpseWeapon || casualtySplit)), 'Use --owner-checkpoint alone');
+  const ownerCheckpoint = ownerSingle || ownerCohort;
+  requireEvidence([ownerSingle, ownerCohort, replay].every((mode) => typeof mode === 'boolean') && !(ownerSingle && ownerCohort) &&
+    !(ownerCheckpoint && (replay || transferCorpseWeapon || casualtySplit)), 'Use exactly one owner-checkpoint mode');
   const reconcileClone = ownerCheckpoint || replay;
   requireEvidence(typeof casualtySplit === 'boolean' && typeof reconcileClone === 'boolean', 'Invalid casualty split mode');
   requireEvidence(typeof transferCorpseWeapon === 'boolean' && (!transferCorpseWeapon || reconcileClone),
@@ -419,6 +449,8 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
   const transition = join(root, 'worker'), garbageRoot = join(root, 'garbage-worker');
   const tag = randomBytes(16).toString('hex');
   const report = { outcome: 'failed', tag, comparisons: {}, pairs: [] };
+  const cohort = ownerCohort ? { tag: randomBytes(16).toString('hex'), comparisons: {} } : undefined;
+  if (cohort) report.cohort = cohort;
   const hosts = new Set();
   const probe = renderCommonInventoryProbe();
 
@@ -429,6 +461,7 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
     const reconcile = descendant || (reconcileClone && directory === garbageRoot);
     const measurement = reconcile || (reconcileClone && directory === cordonRoot);
     writeFileSync(join(scripts, 'zonem_squad_inventory_probe.script'), measurement ? renderCommonInventoryProbe(undefined, { reconcile: true }) : probe, { flag: 'wx' });
+    if (cohort) writeFileSync(join(scripts, 'zonem_squad_cohort_inventory.script'), renderCohortInventoryProbe(), { flag: 'wx' });
     if (directory === transition || (withCasualty && directory === cordonRoot) || reconcile) copyFileSync(new URL('./squad-common-root.script', import.meta.url),
       join(scripts, 'zonem_squad_common_root.script'), constants.COPYFILE_EXCL);
     if (withCasualty && (descendant || [cordonRoot, garbageRoot].includes(directory)))
@@ -443,12 +476,41 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
     const request = selected ? `restore ${tag} ${selected}\n` : `select-offline-weapon ${tag}\n`;
     if (cold) requireEvidence(read(control) === request, 'The clone lost its original inventory binding');
     else writeFileSync(control, request, { flag: 'wx' });
+    if (cohort?.original && directory !== seed) {
+      const auxiliary = join(mail, cohortControl), binding = `restore ${cohort.tag} ${cohort.original.squad.id}\n`;
+      if (cold) requireEvidence(read(auxiliary) === binding, 'The receiver lost its intact cohort binding');
+      else writeFileSync(auxiliary, binding, { flag: 'wx' });
+    }
     const host = await start(directory, { level, persist: true });
     const node = { host, highest: new Map(), directory };
     hosts.add(node);
     node.epoch = /^([0-9]{29})\n$/.exec(read(join(host.dir, 'worker-epoch.txt'), 30) ?? '')?.[1];
     requireEvidence(node.epoch && host.dir === mail, 'Missing private worker epoch or mailbox');
     return node;
+  }
+
+  async function nextCohort(node, actorLevel, phase, mode = 'restored') {
+    node.cohortSequences ??= new Map();
+    const frame = await until(() => {
+      requireEvidence(running(node.host) && !entry(join(node.host.dir, 'worker-error.txt')), 'A cohort worker exited or reported an error');
+      const raw = read(join(node.host.dir, cohortOut), maxFrame);
+      if (node.cohortPreviousFrame && raw === node.cohortPreviousFrame) return;
+      const observed = parseCommonInventoryFrame(raw, { tag: cohort.tag, epoch: node.epoch, actorLevel });
+      if (observed?.status === 'issue') {
+        cohort.latestIssue = observed.issue;
+        if (node.cohortSequences.has(actorLevel) || ['marshal-required', 'tag-missing'].includes(observed.issue.code))
+          throw Error(`Intact cohort evidence was lost at ${phase}: ${JSON.stringify(observed.issue)}`);
+      }
+      if (observed?.status === mode && observed.sequence > (node.cohortSequences.get(actorLevel) ?? 0)) return observed;
+    }, () => `intact cohort ${phase}`);
+    node.cohortPreviousFrame = undefined;
+    node.cohortSequences.set(actorLevel, frame.sequence);
+    const comparison = compareCohortInventory(cohort.original ?? frame, frame);
+    cohort.comparisons[phase] = { sequence: frame.sequence, epoch: frame.epoch, actorLevel, comparison };
+    if (!comparison.match) cohort.rejected = { phase, frame };
+    requireEvidence(comparison.match, `Intact cohort identity or measured inventory diverged at ${phase}`);
+    delete cohort.latestIssue;
+    return frame;
   }
 
   function current(node, actorLevel, mode) {
@@ -545,6 +607,10 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
         requireEvidence(running(node.host), 'The casualty worker exited before returning to its assigned map');
         return route.receipt('return') && read(route.file('returned'), 384) === route.request;
       }, () => `casualty branch actor to return to ${level}`);
+      if (cohort) {
+        node.cohortPreviousFrame = read(join(node.host.dir, cohortOut), maxFrame);
+        node.cohortSequences?.delete(level);
+      }
       if (!preserveCheckpoint) node.casualtyRequest = undefined;
       return { actorLevel: level, epoch: node.epoch };
     }
@@ -619,6 +685,34 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
         const lineage = join(root, 'owner-descendant');
         const bridge = join(lineage, 'worker'), receiver = join(lineage, 'garbage-worker');
         const saved = reconciliation.lineage = { phases: [] };
+        if (cohort) saved.cohort = {};
+        const digest = ({ frame, items, inventory }) => createHash('sha256').update(JSON.stringify([
+          frame.commander, frame.members, items, inventory.squad, inventory.members,
+        ])).digest('hex');
+        const generation = (manifest) => ({ stem: manifest.stem, native: manifest.sha256, marshal: manifest.companion.sha256 });
+        const measure = async (node, level, phase, after) => {
+          if (!cohort) return postDeath(node, level, phase, after);
+          const [primary, auxiliary] = await Promise.all([
+            postDeath(node, level, phase, after).then((frame) => ({ frame, received: performance.now() })),
+            nextCohort(node, level, phase).then((frame) => ({ frame, received: performance.now() })),
+          ]);
+          const skewMs = Math.abs(primary.received - auxiliary.received);
+          requireEvidence(primary.frame.frame.epoch === node.epoch && auxiliary.frame.epoch === node.epoch &&
+            primary.frame.frame.actorLevel === level && auxiliary.frame.actorLevel === level && skewMs <= 3000,
+          `Cohort samples did not overlap in one worker epoch at ${phase}`);
+          saved.cohort[phase] = { auxiliary: auxiliary.frame, primarySequence: primary.frame.frame.sequence, skewMs };
+          return primary.frame;
+        };
+        const cohortEvidence = (observed, phase) => [
+          { squad: roster, dead: observed.frame.members.filter((member) => !member.alive).map((member) => memberTags.get(member.id)), evidence: digest(observed) },
+          { squad: cohort.roster, dead: [], evidence: inventoryDigest(saved.cohort[phase].auxiliary) },
+        ];
+        const bindObserver = (node) => {
+          node.observerRequest = `${node.epoch} ${tag} ${id}\n`;
+          writeFileSync(join(node.host.dir, 'squad-common-owner-observer.txt'), node.observerRequest, { flag: 'wx' });
+        };
+        const sealWorker = (proof) => writeFileSync(join(proof.root, '.zonem-host.lock'), squadCheckpointSeal(proof),
+          { flag: 'wx', flush: true });
         const originalControl = checkpoint(cloneNode.directory, garbage);
         verifyAuthority();
         await stop(cloneNode);
@@ -627,12 +721,25 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
         requireEvidence(manifest.stem === snapshot.stem && manifest.stem !== report.commonCheckpoint.manifest.stem &&
           read(join(ownerNode.host.dir, 'worker-snapshot-saved.txt'), 96) === `${manifest.stem} marshal\n`,
           'The casualty owner did not seal a fresh native and Marshal generation');
+        let batchSource;
+        if (cohort) {
+          const sealedOwner = saved.sealedOwner = await measure(ownerNode, cordon, 'sealedOwner', reconciliation.ownerAfterDeath.frame.sequence);
+          compareBranches('sealedOwner', reconciliation.ownerAfterDeath, sealedOwner);
+          const state = verifyAuthority();
+          requireEvidence(authority.revision(cohort.roster.id, owner) === 1 &&
+            authority.observeRoster(cohort.roster.id, owner, [])?.dead.size === 0,
+          'The intact cohort squad no longer belongs to the sealed source');
+          batchSource = { worker: owner, root: ownerNode.directory, state: 'retired', epoch: ownerNode.epoch, generation: generation(manifest),
+            squads: cohortEvidence(sealedOwner, 'sealedOwner').map((observation, index) => ({ ...observation, revision: index === 0 ? state.revision : 1 })) };
+        }
         checkRoute(ownerRoute, reconciliation.ownerCommands);
         checkMail(ownerNode, 'sealed', reconciliation.ownerCommands);
         requireEvidence(!entry(route.file('kill')) && !entry(route.file('travel')), 'Unexpected replay on the control');
         mkdirSync(lineage);
         writeFileSync(join(lineage, '.squad-handoff'), tag + '\n', { flag: 'wx', flush: true });
         for (const directory of [bridge, receiver]) provision(directory, true);
+        const reserved = cohort && authority.reserveCheckpointDestination({ source: batchSource, root: receiver, level: garbage });
+        if (cohort) requireEvidence(reserved && reserved.world !== clone.world, 'Could not reserve the fresh cohort receiver');
         const observeDescendant = directory => {
           const dir = join(directory, 'appdata', 'zonem');
           mkdirSync(dir, { recursive: true });
@@ -642,18 +749,21 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
         await recoverWorkerSave(ownerNode.directory, bridge, { level: cordon });
         ownerNode.casualtyRequest = ownerRoute.request;
         await stop(ownerNode);
+        if (cohort) sealWorker(batchSource);
         observeDescendant(bridge);
         const copied = checkpoint(bridge);
         requireEvidence(sameGeneration(manifest, copied), 'Restored worker does not have the owner generation');
-        const inspect = async (node, level, phase, after = 0) => {
-          const observed = await postDeath(node, level, phase, after);
+        const inspect = async (node, level, phase, after = 0, adopted = false) => {
+          const observed = await measure(node, level, phase, after);
           saved[phase] = observed;
           checkMail(node, phase);
           requireEvidence(!['kill', 'kill-sent', 'travel', 'return'].some(name => entry(control(node).file(name))) &&
             !['transfer', 'magazine'].some(action => entry(join(node.host.dir, 'squad-common-' + action + '-request.txt'))),
           'A descendant received an unexpected replay command');
-          compareBranches(phase, reconciliation.ownerAfterDeath, observed);
-          verifyAuthority();
+          compareBranches(phase, cohort ? saved.sealedOwner : reconciliation.ownerAfterDeath, observed);
+          if (cohort) requireEvidence(cohortEvidence(observed, phase).every(({ evidence }, index) => evidence === batchSource.squads[index].evidence),
+            `Native cohort digest diverged at ${phase}`);
+          if (!adopted) verifyAuthority();
           saved.phases.push(phase);
           return observed;
         };
@@ -676,19 +786,64 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
         observeDescendant(receiver);
         const cold = await boot(receiver, garbage, id);
         requireEvidence(![ownerNode, cloneNode, resumed].some(node => node.epoch === cold.epoch), 'Receiver reused a worker epoch');
+        if (cohort) bindObserver(cold);
         const first = await inspect(cold, garbage, 'cold');
         const last = await inspect(cold, garbage, 'advancing', first.frame.sequence);
-        cold.observerRequest = `${cold.epoch} ${tag} ${id}\n`;
-        writeFileSync(join(cold.host.dir, 'squad-common-owner-observer.txt'), cold.observerRequest, { flag: 'wx' });
+        if (!cohort) bindObserver(cold);
         await stop(cold);
         requireEvidence(sameGeneration(manifest, checkpoint(ownerNode.directory)) &&
           sameGeneration(saved.staged, checkpoint(receiver, garbage)), 'Checkpoint changed during owner verification');
         const state = verifyAuthority();
-        const target = authority.worker(garbage, receiver);
+        const target = reserved || authority.worker(garbage, receiver);
         requireEvidence(target.world !== clone.world, 'Receiver must be independent of the stale control');
-        const digest = ({ frame, items, inventory }) => createHash('sha256').update(JSON.stringify([
-          frame.commander, frame.members, items, inventory.squad, inventory.members,
-        ])).digest('hex');
+        if (cohort) {
+          const batchTarget = { worker: target, root: receiver, state: 'verified-cold', epoch: cold.epoch,
+            generation: generation(saved.staged), origin: generation(copied),
+            first: { epoch: cold.epoch, sequence: first.frame.sequence, squads: cohortEvidence(first, 'cold') },
+            last: { epoch: cold.epoch, sequence: last.frame.sequence, squads: cohortEvidence(last, 'advancing') } };
+          sealWorker(batchTarget);
+          saved.batch = { source: batchSource, destination: batchTarget };
+          requireEvidence(await authority.adoptWorldCheckpoint(saved.batch), 'The complete sealed cohort was not adopted');
+          reconciliation.handoff = { status: 'adopted-fresh-cohort', source: owner, destination: target };
+          authority.close();
+          authority = undefined;
+          authority = openSquadAuthority(path);
+          const verifyOwners = () => batchSource.squads.map(({ squad, dead, revision }) => {
+            const current = authority.observeRoster(squad.id, target, []);
+            const denied = (worker) => authority.revision(squad.id, worker) === undefined && authority.observeRoster(squad.id, worker, []) === undefined;
+            const staleOwnerDenied = denied(owner), independentCloneDenied = denied(clone);
+            requireEvidence(staleOwnerDenied && independentCloneDenied && current?.revision === revision + 1 && current.owner.world === target.world &&
+              current.transfer === null && current.dead.size === dead.length && dead.every((member) => current.dead.has(member)),
+            `Cohort squad ${squad.id} did not retain sole authority and deaths`);
+            return { id: squad.id, revision: current.revision, dead: [...current.dead], staleOwnerDenied, independentCloneDenied };
+          });
+          reconciliation.authority = { owner: target, squads: verifyOwners(), cloneAuthorized: false };
+          const observerFiles = ['squad-common-owner-observer.txt', 'squad-common-reconcile-close.txt'];
+          for (const name of observerFiles) {
+            const file = join(cold.host.dir, name);
+            requireEvidence(read(file, 96) === cold.observerRequest, 'The prior cold observer receipt changed');
+            unlinkSync(file);
+          }
+          const targetSeal = join(receiver, '.zonem-host.lock');
+          requireEvidence(read(targetSeal, 512) === squadCheckpointSeal(batchTarget), 'The receiver seal changed after adoption');
+          unlinkSync(targetSeal);
+          const restarted = await boot(receiver, garbage, id, { cold: true });
+          bindObserver(restarted);
+          requireEvidence(![ownerNode, cloneNode, resumed, cold].some((node) => node.epoch === restarted.epoch), 'Cohort restart reused a worker epoch');
+          requireEvidence(authority.worker(garbage, receiver).world === target.world, 'Cohort restart lost its reserved world identity');
+          const retry = await inspect(restarted, garbage, 'adoptedCold', 0, true);
+          await inspect(restarted, garbage, 'adoptedAdvancing', retry.frame.sequence, true);
+          reconciliation.authority.squads = verifyOwners();
+          await stop(restarted);
+          requireEvidence(sameGeneration(saved.staged, checkpoint(receiver, garbage)) &&
+            read(join(ownerNode.directory, '.zonem-host.lock'), 512) === squadCheckpointSeal(batchSource), 'Restart changed the cohort generation or source retirement');
+          saved.restartedEpoch = restarted.epoch;
+          saved.control = { original: originalControl.stem, retainedWorld: clone.world };
+          reconciliation.outcome = 'passed';
+          delete reconciliation.latest;
+          delete reconciliation.latestRaw;
+          return;
+        }
         const source = { worker: owner, state: 'retired', native: manifest.sha256, marshal: manifest.companion.sha256,
           squad: roster, dead: [...state.dead], evidence: digest(reconciliation.ownerAfterDeath) };
         const destination = { worker: target, state: 'verified-cold', native: saved.staged.sha256, marshal: saved.staged.companion.sha256,
@@ -855,6 +1010,7 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
       result.beforeOwner = await fresh(ownerNode, cordon, (frame) => intact(frame, false), 'offline Cordon casualty baseline');
       result.beforeClone = await fresh(cloneNode, garbage, (frame) => intact(frame, false), 'offline Garbage casualty control');
       authority.register(roster, owner);
+      if (cohort) authority.register(cohort.roster, owner);
       requireEvidence(authority.revision(tag, owner) === 1 && authority.revision(tag, clone) === undefined,
         'Expected one authority owner for the intact squad');
 
@@ -965,11 +1121,22 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
     const original = await boot(seed, cordon);
     report.original = await next(original, cordon, 'selected');
     match('selection', report.original);
+    if (cohort) {
+      writeFileSync(join(original.host.dir, cohortControl), `select-offline-weapon ${cohort.tag} ${report.original.squad.map}\n`, { flag: 'wx' });
+      const auxiliary = await nextCohort(original, cordon, 'selection', 'selected');
+      const nativeIds = (frame) => [frame.squad.id, ...frame.members.flatMap((member) => [member.id, ...member.items.map((item) => item.id)])];
+      const primaryIds = new Set(nativeIds(report.original));
+      requireEvidence(auxiliary.squad.map !== report.original.squad.map && nativeIds(auxiliary).every((id) => !primaryIds.has(id)),
+        'The cohort requires two disjoint stock squads on different foreign maps');
+      cohort.original = auxiliary;
+      cohort.roster = cohortRoster(auxiliary);
+    }
     match('before checkpoint', await next(original, cordon, 'selected'));
     const { stem } = await original.host.snapshot();
     requireEvidence(read(join(original.host.dir, 'worker-snapshot-saved.txt'), 96) === `${stem} marshal\n`,
       'Common root requires the verified native and Marshal snapshot');
     match('after checkpoint', await next(original, cordon, 'selected'));
+    if (cohort) await nextCohort(original, cordon, 'seedCheckpoint', 'selected');
     const manifest = checkpoint(seed);
     const copies = [];
     for (const directory of [cordonRoot, transition]) {
@@ -987,6 +1154,7 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
     const selected = report.original.squad.id;
     const branch = await boot(transition, cordon, selected);
     match('transition root', await next(branch, cordon, 'restored'));
+    if (cohort) await nextCohort(branch, cordon, 'transitionRoot');
     const request = `${branch.epoch} ${tag} ${selected}\n`;
     writeFileSync(join(branch.host.dir, 'squad-common-travel.txt'), request, { flag: 'wx' });
     branch.request = request;
@@ -999,6 +1167,7 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
       return read(join(branch.host.dir, 'squad-world-handoff-ready.txt'), 33) === tag + '\n';
     }, () => 'verified Garbage branch export');
     match('after Garbage export', await next(branch, garbage, 'restored'));
+    if (cohort) await nextCohort(branch, garbage, 'transitionExport');
     await stop(branch);
     report.garbageCheckpoint = await stageSquadHandoff(root, tag);
 
@@ -1028,6 +1197,7 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
       match(`cross-map pair ${pair}`, right.frame, left.frame);
       report.pairs.push({ cordon: left.frame, garbage: right.frame, receiptSkewMs: Math.abs(left.receivedMs - right.receivedMs) });
     }
+    if (cohort) await Promise.all([nextCohort(sourceWorker, cordon, 'originalBranch'), nextCohort(targetWorker, garbage, 'independentBranch')]);
     if (withCasualty) await runCasualtySplit(sourceWorker, targetWorker);
     const stopped = await Promise.allSettled([stop(sourceWorker), stop(targetWorker)]);
     const failures = stopped.filter((event) => event.status === 'rejected').map((event) => event.reason);
@@ -1049,7 +1219,7 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
 if (import.meta.main) {
   const { values } = parseArgs({ options: {
     live: { type: 'boolean' }, 'casualty-split': { type: 'boolean' }, 'reconcile-clone': { type: 'boolean' },
-    'owner-checkpoint': { type: 'boolean' }, 'transfer-corpse-weapon': { type: 'boolean' },
+    'owner-checkpoint': { type: 'boolean' }, 'owner-cohort-checkpoint': { type: 'boolean' }, 'transfer-corpse-weapon': { type: 'boolean' },
     source: { type: 'string' }, root: { type: 'string' },
   } });
   if (!values.live || !values.source || !values.root) throw Error(usage);

@@ -1,0 +1,150 @@
+-- Disposable input and evidence sidecar. The stock dialogue owns the purchase.
+local tag = '__PURCHASE_TAG__'
+local price = 8000
+local seller = 'esc_2_12_stalker_trader'
+local routes = { mar_space_restrictor_to_agroprom_1 = true, agr_space_restrictor_to_marsh_1 = true }
+local phase, partner, actor_id, deadline, failure, caption, offer, eligible, paid
+
+local function file_name(name)
+    return getFS():update_path('$app_data_root$', 'zonem/portal-purchase-' .. name .. '.txt')
+end
+
+local function read(name)
+    local file = io.open(file_name(name), 'rb')
+    if not file then return end
+    local data = file:read(256)
+    file:close()
+    if data and #data < 256 then return data end
+end
+
+local function write(name, value)
+    local file = assert(io.open(file_name(name), 'wb'))
+    assert(file:write(tag .. ' ' .. value .. '\n'))
+    assert(file:close())
+end
+
+local function stop(code)
+    if failure then return end
+    failure = true
+    write('error', code)
+end
+
+local function discovered(id)
+    return mlr_utils.load_var('routes_' .. id) == true
+end
+
+local function stock_actor(actor)
+    return actor and actor:alive() and mlr_utils.load_var('routes_faction') == 'stalker' and
+        character_community(actor) == 'actor_stalker' and
+        alife_storage_manager.get_state().opened_routes ~= true
+end
+
+function authorized(scope, id, actor)
+    if scope ~= tag or not routes[id] or not stock_actor(actor) or not discovered(id) then return false end
+    local receipt = read('proof')
+    if not receipt then return false end
+    local actor_id, npc_id, before, after = receipt:match('^' .. tag .. ' (%d+) (%d+) (%d+) (%d+)\n$')
+    return actor:id() == tonumber(actor_id) and tonumber(npc_id) ~= nil and tonumber(before) ~= nil and
+        tonumber(after) ~= nil and tonumber(before) - tonumber(after) == price
+end
+
+local function talking_to(actor)
+    local other = actor and actor:get_talking_npc()
+    return other and partner and other:id() == partner:id()
+end
+
+local function press(key)
+    level.press_action(key)
+    level.release_action(key)
+end
+
+-- The XML presentation hook returns exactly the original stock caption key.
+function buy_caption(_, dialog, phrase)
+    if phase == 'topic' and dialog == 'buy_route' and tostring(phrase) == '0' and talking_to(db.actor) then caption = true end
+    return 'st_buy_route_0'
+end
+
+local function begin(actor)
+    if not stock_actor(actor) then stop('requires-stock-stalker-discovery-with-open-all-off'); return end
+    if actor:money() < price then stop('requires-8000-ru-from-ordinary-play'); return end
+    if txr_routes.is_route_discovered('agr', 'mar') then stop('route-already-discovered'); return end
+    if not txr_routes.is_map_discovered('agr', 'mar') then stop('visit-marsh-or-agroprom-in-stock-play-first'); return end
+    if actor:is_talking() or game.top_input_receiver() or actor:get_current_holder() then stop('actor-must-be-on-foot-and-idle'); return end
+    local npc = get_story_object(seller)
+    if not npc then return end -- Allow the normal online binder to start.
+    if not npc:alive() or not npc:is_talk_enabled() or npc:is_talking() or actor:position():distance_to(npc:position()) > 3 then
+        stop('save-near-the-available-stock-sidorovich'); return
+    end
+    partner, actor_id = npc, actor:id()
+    phase, deadline = 'topic', time_global() + 20000
+    actor:run_talk_dialog(npc, false)
+end
+
+local function drive()
+    local actor = db.actor
+    if failure or not actor or device().precache_frame > 0 or read('proof') or read('arm') ~= tag .. ' buy\n' then return end
+    if level.name() ~= 'l01_escape' then stop('expected-cordon-prepurchase-save'); return end
+    if not phase then begin(actor); return end
+    if time_global() > deadline then stop('stock-dialogue-timeout-' .. phase); return end
+    if actor:id() ~= actor_id then stop('purchase-actor-changed'); return end
+    if phase == 'closing' and not actor:is_talking() and not game.top_input_receiver() then
+        write('proof', paid)
+        phase = 'done'
+        return
+    end
+    if not talking_to(actor) or not game.top_input_receiver() then stop('stock-talk-session-lost'); return end
+    if phase == 'topic' and caption then
+        phase = 'offer'
+        press(DIK_keys.DIK_1)
+    elseif phase == 'offer' and eligible and offer then
+        phase = 'selected'
+        press(DIK_keys.DIK_1)
+    elseif phase == 'close' then
+        phase = 'closing'
+        press(DIK_keys.DIK_ESCAPE)
+    end
+end
+
+function on_game_start()
+    local condition = txr_routes.check_route_and_money_agr_mar
+    local text = txr_routes.st_buy_route_agr_mar
+    local action = txr_routes.open_route_and_money_agr_mar
+    if type(condition) ~= 'function' or type(text) ~= 'function' or type(action) ~= 'function' then
+        stop('stock-purchase-bindings-unavailable'); return
+    end
+    txr_routes.check_route_and_money_agr_mar = function(first, second, dialog, from, to, ...)
+        local result = condition(first, second, dialog, from, to, ...)
+        if phase == 'offer' and dialog == 'buy_route' and tostring(from) == '1' and tostring(to) == '29' then
+            eligible = result == true and first and first:id() == actor_id and second and second:id() == partner:id()
+        end
+        return result
+    end
+    txr_routes.st_buy_route_agr_mar = function(first, dialog, phrase, ...)
+        local result = text(first, dialog, phrase, ...)
+        if phase == 'offer' and dialog == 'buy_route' and tostring(phrase) == '29' and type(result) == 'string' and result ~= '' then
+            offer = true
+        end
+        return result
+    end
+    txr_routes.open_route_and_money_agr_mar = function(first, second, dialog, phrase, ...)
+        local actor = db.actor
+        local observed = phase == 'selected' and dialog == 'buy_route' and tostring(phrase) == '29' and
+            stock_actor(actor) and first and first:id() == actor_id and second and second:id() == partner:id() and talking_to(actor)
+        local before = observed and actor:money()
+        local clean = observed and not txr_routes.is_route_discovered('agr', 'mar')
+        local result = action(first, second, dialog, phrase, ...)
+        if observed then
+            local after = actor:money()
+            if not clean or before - after ~= price then stop('stock-purchase-debit-or-prior-state-mismatch'); return result end
+            for id in pairs(routes) do
+                if not discovered(id) then stop('stock-purchase-did-not-discover-both-directions'); return result end
+            end
+            paid = string.format('%d %d %d %d', actor_id, partner:id(), before, after)
+            phase = 'close'
+        end
+        return result
+    end
+    RegisterScriptCallback('actor_on_update', function()
+        if not pcall(drive) then stop('stock-purchase-driver-callback-failed') end
+    end)
+end

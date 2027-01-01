@@ -63,7 +63,13 @@ end
 
 local function observe_gate(id, allowed)
     if prompt and prompt.id == id and prompt.map == level.name() then
-        emit(string.format('gate %d %s %s %d', time_global(), prompt.map, id, allowed == true and 1 or 0))
+        if routes[id] and routes[id].paid then
+            if type(allowed) ~= 'boolean' then emit('error paid-scan-result-unverified'); return end
+            local paid = zonem_portal_purchase and zonem_portal_purchase.authorized(tag, id, db.actor)
+            emit(string.format('paid-gate %d %s %s %d %d', time_global(), prompt.map, id, allowed == true and 1 or 0, paid and 1 or 0))
+        else
+            emit(string.format('gate %d %s %s %d', time_global(), prompt.map, id, allowed == true and 1 or 0))
+        end
     end
 end
 

@@ -538,6 +538,12 @@ function reportOmittedWorkers(output) {
 const validSquadWorld = (value) => typeof value === 'string' && value.length === 32 && !/[^0-9a-f]/.test(value);
 const validSquadDirectory = (value) => typeof value === 'string' && value.length <= 96 &&
   /^(?:0|-?[1-9][0-9]*):-?[1-9][0-9]*:[1-9][0-9]*$/.test(value) && !/[\r\n]/.test(value);
+const squadCheckpointTables = ['squad_world_checkpoint_targets', 'squad_world_checkpoint_moves', 'squad_world_checkpoint_squads'];
+const validSquadHash = (value) => typeof value === 'string' && value.length === 64 && !/[^0-9a-f]/.test(value);
+const validSquadEpoch = (value) => typeof value === 'string' && value.length === 29 && !/[^0-9]/.test(value);
+const validSquadGeneration = (level, stem, native, marshal) => typeof stem === 'string' &&
+  stem.startsWith(`zonem_${level}_`) && validSquadWorld(stem.slice(`zonem_${level}_`.length)) &&
+  validSquadHash(native) && validSquadHash(marshal) && native !== marshal;
 
 // Match the squad authority's directory identity exactly. A pathname alone
 // cannot prove that the current worker owns the checkpoint's stable world.
@@ -548,34 +554,116 @@ function squadDirectory(root) {
   return [stat.dev, stat.ino, stat.birthtimeNs].join(':');
 }
 
+function managedSquadHistory(world, identities, schema) {
+  const retired = new Map(), incoming = new Map(), adoptions = new Map(), retiredEpochs = new Set();
+  function record(source, destination) {
+    const from = identities.get(source), to = identities.get(destination);
+    if (!from || !to || from.level === to.level || retired.has(source) || incoming.has(destination))
+      throw Error('Ambiguous managed squad checkpoint history.');
+    retired.set(source, destination);
+    incoming.set(destination, source);
+    return { from, to };
+  }
+  const legacy = schema.get('squad_checkpoint_moves');
+  if (legacy) {
+    if (legacy.type !== 'table') throw Error('Unrecognized managed squad checkpoint schema.');
+    for (const { source_world, destination_world } of world.prepare('SELECT source_world, destination_world FROM squad_checkpoint_moves').iterate())
+      record(source_world, destination_world);
+  }
+
+  const blocked = schema.get('squad_world_checkpoint_blocked');
+  if (blocked || squadCheckpointTables.some(name => schema.get(name))) {
+    if (blocked?.type !== 'view' || !squadCheckpointTables.every(name => schema.get(name)?.type === 'table'))
+      throw Error('Unrecognized managed squad checkpoint schema.');
+    const targets = new Map(world.prepare('SELECT * FROM squad_world_checkpoint_targets').all().map(row => [row.world, row]));
+    const moves = new Map();
+    for (const row of world.prepare('SELECT * FROM squad_world_checkpoint_moves').iterate()) {
+      const { source_world, destination_world, source_epoch, destination_epoch, source_stem, source_native, source_marshal,
+        destination_stem, destination_native, destination_marshal, first_seq, last_seq } = row;
+      const { from, to } = record(source_world, destination_world);
+      const target = targets.get(destination_world);
+      if (target?.source_world !== source_world || target.stem !== source_stem || target.native !== source_native ||
+          target.marshal !== source_marshal || !validSquadGeneration(from.level, source_stem, source_native, source_marshal) ||
+          !validSquadGeneration(to.level, destination_stem, destination_native, destination_marshal) || source_native === destination_native ||
+          !validSquadEpoch(source_epoch) || !validSquadEpoch(destination_epoch) || source_epoch === destination_epoch ||
+          !Number.isSafeInteger(first_seq) || first_seq < 1 || !Number.isSafeInteger(last_seq) || last_seq <= first_seq)
+        throw Error('Ambiguous managed squad checkpoint history.');
+      targets.delete(destination_world);
+      moves.set(source_world, 0);
+      retiredEpochs.add(source_epoch);
+      adoptions.set(destination_world, { epoch: destination_epoch, stem: destination_stem, native: destination_native, marshal: destination_marshal });
+    }
+    if (targets.size) throw Error('Managed squad checkpoint reservation is still in flight.');
+    const recorded = world.prepare(`SELECT s.source_world,s.revision,s.roster,s.dead,s.evidence,s.squad_id,
+      a.revision AS current_revision,a.roster AS current_roster,a.owner_world AS current_owner
+      FROM squad_world_checkpoint_squads s LEFT JOIN squad_authority a ON a.id=s.squad_id`);
+    const deaths = world.prepare('SELECT member_id FROM squad_deaths WHERE squad_id=?');
+    for (const row of recorded.iterate()) {
+      const count = moves.get(row.source_world);
+      const dead = JSON.parse(row.dead);
+      const current = new Set(deaths.all(row.squad_id).map(({ member_id }) => member_id));
+      if (count === undefined || !Number.isSafeInteger(row.revision) || row.revision < 2 ||
+          !Number.isSafeInteger(row.current_revision) || row.revision > row.current_revision || row.roster !== row.current_roster ||
+          !validSquadHash(row.evidence) || !Array.isArray(dead) || new Set(dead).size !== dead.length ||
+          dead.some(member => !current.has(member)) || (row.revision === row.current_revision &&
+            (row.current_owner !== retired.get(row.source_world) || dead.length !== current.size)))
+        throw Error('Ambiguous managed squad checkpoint cohort.');
+      moves.set(row.source_world, count + 1);
+    }
+    if ([...moves.values()].some(count => count < 2)) throw Error('Incomplete managed squad checkpoint cohort.');
+    const fenced = world.prepare('SELECT world FROM squad_world_checkpoint_blocked').all();
+    if (fenced.length !== moves.size || new Set(fenced.map(row => row.world)).size !== moves.size ||
+        fenced.some(row => !moves.has(row.world))) throw Error('Managed squad checkpoint fences do not match the adoption history.');
+  }
+
+  // A worker can be adopted and later retired, but the chain must end at a
+  // current identity. Traversing from roots also detects disconnected cycles.
+  let visited = 0;
+  for (const source of retired.keys()) {
+    if (incoming.has(source)) continue;
+    for (let node = source; retired.has(node); node = retired.get(node)) visited++;
+  }
+  if (visited !== retired.size) throw Error('Cyclic managed squad checkpoint history.');
+  return { retired, retiredEpochs, adoptions };
+}
+
 function managedSquads(world, workers, tracking) {
   const required = ['squad_workers', 'squad_authority', 'squad_authority_members', 'squad_deaths'];
-  const table = world.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?");
+  const schema = world.prepare('SELECT type FROM sqlite_schema WHERE name=?');
+  const hasTable = name => schema.get(name)?.type === 'table';
   if (!tracking) {
-    if (required.some((name) => table.get(name) && world.prepare(`SELECT 1 FROM ${name} LIMIT 1`).get()))
+    if ([...required, 'squad_checkpoint_moves', ...squadCheckpointTables]
+      .some((name) => hasTable(name) && world.prepare(`SELECT 1 FROM ${name} LIMIT 1`).get()))
       throw Error('Managed squad identity state requires a squad-tracked receipt bundle.');
     return;
   }
-  if (required.some((name) => !table.get(name)) ||
+  if (!required.every(hasTable) ||
       world.prepare("SELECT 1 FROM sqlite_schema WHERE type='trigger' AND tbl_name='squad_workers'").get())
     throw Error('Unrecognized managed squad identity schema.');
   const bindings = new Map();
-  const identities = new Set(), directories = new Set();
+  const identities = new Map(), directories = new Set();
   for (const { directory, level, world: identity } of world.prepare('SELECT directory, level, world FROM squad_workers').all()) {
-    if (!workers.has(level) || bindings.has(level) || !validSquadDirectory(directory) ||
+    if (!surfaceLevels.includes(level) || !validSquadDirectory(directory) ||
         !validSquadWorld(identity) || identities.has(identity) || directories.has(directory))
       throw Error('Divergent or extra managed squad worker binding.');
-    bindings.set(level, { directory, world: identity });
-    identities.add(identity);
+    identities.set(identity, { directory, level });
     directories.add(directory);
   }
-  if (bindings.size !== workers.size) throw Error('Missing managed squad binding for a sealed worker.');
+  const { retired, adoptions, retiredEpochs } = managedSquadHistory(world, identities, schema);
+  for (const [identity, { directory, level }] of identities) {
+    if (retired.has(identity)) continue;
+    if (!workers.has(level) || bindings.has(level)) throw Error('Divergent or extra managed squad worker binding.');
+    bindings.set(level, { directory, world: identity });
+  }
+  if (bindings.size !== workers.size || [...workers.values()].some(worker => retiredEpochs.has(worker.epoch)))
+    throw Error('Missing managed squad binding for a sealed worker or a retired epoch is still sealed.');
   if (world.prepare(`SELECT 1 FROM squad_authority WHERE lease IS NOT NULL OR destination_level IS NOT NULL
       OR destination_world IS NOT NULL OR checkpoint IS NOT NULL LIMIT 1`).get())
     throw Error('Managed squad transfer lease is still in flight.');
   for (const { owner_level, owner_world } of world.prepare('SELECT owner_level, owner_world FROM squad_authority').iterate())
     if (bindings.get(owner_level)?.world !== owner_world) throw Error('Managed squad owner is outside the sealed worker bindings.');
-  return bindings;
+  const retiredDirectories = new Set([...retired.keys()].map(identity => identities.get(identity).directory));
+  return { bindings, retiredDirectories, adoptions };
 }
 
 function managedData([world, journal, boots], { squadTracking = false } = {}) {
@@ -640,7 +728,7 @@ function readManagedFile(path, max) {
   return contents;
 }
 
-async function receiptWorkerFiles(source, target, worker, intent, squad, expected) {
+async function receiptWorkerFiles(source, target, worker, intent, { squad, adoption, expected } = {}) {
   const { level, epoch, shutdown_hash } = worker;
   const sourceSaves = workerSaves(source);
   const sourceIo = checkedDirectory(join(source, 'appdata', 'zonem'));
@@ -655,6 +743,8 @@ async function receiptWorkerFiles(source, target, worker, intent, squad, expecte
   await copyWorkerSave(sourceSaves, targetSaves, level, manifest);
   const saved = readManifest(join(targetSaves, name));
   if (!saved.companion) throw Error(`Managed receipt worker ${level} requires its Marshal save.`);
+  if (adoption?.epoch === epoch && (saved.stem !== adoption.stem || saved.sha256 !== adoption.native ||
+      saved.companion.sha256 !== adoption.marshal)) throw Error(`Managed worker ${level} does not match the adopted checkpoint.`);
   if (saved.previous !== undefined) {
     const previous = saved.previous;
     if (previous?.version !== 1 || previous.level !== level || previous.stem === saved.stem ||
@@ -732,8 +822,15 @@ export async function backupManagedReceiptBundle(directory, destination) {
     const managed = managedData(databases, config);
     if ([...managed.workers].some(([level, worker]) => roots.get(level) !== worker.root))
       throw Error('Configured managed workers do not match the sealed directory identities.');
-    if (managed.squads && [...managed.squads].some(([level, binding]) => squadDirectory(roots.get(level)) !== binding.directory))
-      throw Error('Managed squad binding does not match the sealed worker directory identity.');
+    if (managed.squads) {
+      for (const [level, root] of roots) {
+        const directory = squadDirectory(root);
+        const binding = managed.squads.bindings.get(level);
+        if (managed.squads.retiredDirectories.has(directory)) throw Error('Configured worker is a retired managed squad identity.');
+        if (binding && directory !== binding.directory)
+          throw Error('Managed squad binding does not match the sealed worker directory identity.');
+      }
+    }
     const unusedWorkers = [...roots.keys()].filter((level) => !managed.workers.has(level));
     if (unusedWorkers.some((level) => entry(join(roots.get(level), 'appdata'))))
       throw Error('Unsealed managed worker contains appdata.');
@@ -748,10 +845,13 @@ export async function backupManagedReceiptBundle(directory, destination) {
         sqlite.push(await digest(file));
       }
       const workers = {};
-      for (const [level, worker] of managed.workers)
-        workers[level] = await receiptWorkerFiles(roots.get(level), output, worker, managed.intents.get(level), managed.squads?.get(level));
+      for (const [level, worker] of managed.workers) {
+        const squad = managed.squads?.bindings.get(level);
+        workers[level] = await receiptWorkerFiles(roots.get(level), output, worker, managed.intents.get(level),
+          { squad, adoption: managed.squads?.adoptions.get(squad?.world) });
+      }
       writeManifest(join(output, 'bundle.json'), { version: 2, kind: 'managed-receipts', worldId: managed.worldId,
-        sqlite, workers, unusedWorkers, ...(managed.squads && { squadWorkers: Object.fromEntries(managed.squads) }) });
+        sqlite, workers, unusedWorkers, ...(managed.squads && { squadWorkers: Object.fromEntries(managed.squads.bindings) }) });
     });
   } finally {
     const errors = [];
@@ -799,22 +899,29 @@ export async function restoreManagedReceiptBundle(directory, input, destination,
       const rebind = databases[2].prepare('UPDATE receipt_worker_boots SET root=? WHERE level=? AND root=?');
       const rebindSquad = managed.squads && databases[0].prepare(
         'UPDATE squad_workers SET directory=? WHERE directory=? AND level=? AND world=?');
-      if (managed.squads && [...managed.squads].some(([level, binding]) =>
+      if (managed.squads && [...managed.squads.bindings].some(([level, binding]) =>
         binding.directory !== squads[level].directory || binding.world !== squads[level].world))
         throw Error('Managed squad bundle identity does not match its database.');
       const sourceWorkers = checkedDirectory(join(bundle, 'workers'));
       if (unused.some((level) => entry(join(sourceWorkers, level)))) throw Error('Unused managed map contains bundled state.');
+      if (readdirSync(sourceWorkers).some(level => !managed.workers.has(level)))
+        throw Error('Managed receipt bundle contains an unlisted worker directory.');
+      for (const level of levels) {
+        const source = checkedDirectory(join(sourceWorkers, level));
+        if (entry(join(source, workerLock))) throw Error('Bundled managed worker still has a worker lock or checkpoint seal.');
+      }
       for (const level of [...levels, ...unused]) {
         const worker = managed.workers.get(level);
         const root = provisionWorker(game, join(output, 'workers', level));
+        const directory = managed.squads && squadDirectory(root);
+        if (managed.squads?.retiredDirectories.has(directory)) throw Error('Fresh worker directory matches a retired managed squad identity.');
         if (!worker) continue;
-        const squad = managed.squads?.get(level);
+        const squad = managed.squads?.bindings.get(level);
         await receiptWorkerFiles(checkedDirectory(join(sourceWorkers, level)), output, worker, managed.intents.get(level),
-          squad, manifest.workers[level]);
+          { squad, adoption: managed.squads?.adoptions.get(squad?.world), expected: manifest.workers[level] });
         if (rebind.run(realpathSync(root), level, worker.root).changes !== 1)
           throw Error('Could not rebind the sealed worker to its fresh destination.');
         if (squad) {
-          const directory = squadDirectory(root);
           if (directory === squad.directory || rebindSquad.run(directory, squad.directory, level, squad.world).changes !== 1)
             throw Error('Could not rebind the managed squad world to its fresh worker directory.');
         }

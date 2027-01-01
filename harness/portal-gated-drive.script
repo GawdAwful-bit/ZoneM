@@ -121,7 +121,11 @@ local function launch_leg(actor, step, route)
     if alife_storage_manager.get_state().opened_routes == true then stop('open-all-routes-active'); return end
     local faction = mlr_utils.load_var('routes_faction')
     if not route.known[faction or ''] then faction = 'general' end
-    if not route.groups[faction] then stop('default-discovery-group-ineligible'); return end
+    if route.paid then
+        if not zonem_portal_purchase or not zonem_portal_purchase.authorized(tag, route.id, actor) then
+            stop('paid-discovery-receipt-required'); return
+        end
+    elseif not route.groups[faction] then stop('default-discovery-group-ineligible'); return end
     local start, aim = approach(zone, route)
     if not start then stop('no-stock-approach'); return end
     write('reserved-' .. step, tag .. '\n')
@@ -177,10 +181,14 @@ local function confirmation_candidate(npc, args)
 end
 
 local function confirm(npc, expected)
-    local shown = expected and accepted and dialog and dialog:IsShown() and game.top_input_receiver()
+    local route = active.route
+    local eligible = accepted == true
+    if route.paid then
+        eligible = accepted == false and zonem_portal_purchase and zonem_portal_purchase.authorized(tag, route.id, db.actor)
+    end
+    local shown = expected and eligible and dialog and dialog:IsShown() and game.top_input_receiver()
     checking, dialog = nil, nil
     if not shown then stop('stock-confirmation-not-verified'); return end
-    local route = active.route
     local bound = npc:spawn_ini()
     local settings = ini_file('sr_teleport_sections.ltx')
     local changer = find(route.changer)
@@ -217,7 +225,7 @@ function on_game_start()
     end
     txr_routes.scan_route = function(id)
         local result = scan(id)
-        if checking and id == checking.route.id then accepted = result == true end
+        if checking and id == checking.route.id then accepted = result end
         return result
     end
     xr_effects.sr_teleport = function(actor, npc, args)
@@ -225,7 +233,7 @@ function on_game_start()
         pcall(release)
         local ok, expected = pcall(confirmation_candidate, npc, args)
         expected = ok and expected
-        if expected then checking, accepted, dialog = active, false, nil end
+        if expected then checking, accepted, dialog = active, nil, nil end
         local result = effect(actor, npc, args)
         if not pcall(confirm, npc, expected) then checking, dialog = nil, nil; stop('stock-confirmation-input-failed') end
         return result
