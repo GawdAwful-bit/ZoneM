@@ -59,9 +59,14 @@ export function renderLineageProbes(level) {
   return { casualty, primary: inventoryProbe(level, false), auxiliary: inventoryProbe(level, true) };
 }
 
-export function lineageControls({ primary, auxiliary }) {
+function watchedItems({ primary, corpseAmmo = [] }) {
+  return [...primary.members.flatMap(row => row.items), ...corpseAmmo].sort((a, b) => a.id - b.id);
+}
+
+export function lineageControls(baseline) {
+  const { primary, auxiliary } = baseline;
   const ids = primary.members.map(row => row.id);
-  const items = primary.members.flatMap(row => row.items.map(item => item.id)).sort((a, b) => a - b);
+  const items = watchedItems(baseline).map(item => item.id);
   demand(ids.length === 3 && items.length > 0 && items.length <= 512 && new Set(items).size === items.length, 'Invalid original watched inventory');
   return {
     'squad-casualty-watch.txt': `${primary.tag} ${primary.squad.id} ${ids.join(' ')}\n`,
@@ -106,7 +111,7 @@ function inventoryState(frame, expected, online) {
 
 /** Compute compared fields from the original native probe strings. */
 export function lineageObservation(raw, baseline, { level, epoch }) {
-  const { primary, auxiliary, deadId, successor } = baseline;
+  const { primary, auxiliary, deadId, successor, corpseAmmo = [] } = baseline;
   demand([home, target].includes(level) && /^[0-9]{29}$/.test(epoch) && Number.isFinite(raw?.skewMs) && raw.skewMs >= 0 && raw.skewMs <= 3000,
     'Missing scoped and overlapping lineage observation');
   const online = level === target;
@@ -119,7 +124,7 @@ export function lineageObservation(raw, baseline, { level, epoch }) {
   const intactInventory = observedInventory(raw.auxiliaryInventory, auxiliary, level, epoch);
   demand(primaryInventory.squad.leaderId === successor && intactInventory.squad.leaderId === auxiliary.squad.leaderId &&
     intactInventory.runtimeBolts.length === 0, 'Native commander or intact roster differs');
-  const initial = primary.members.flatMap(row => row.items).sort((a, b) => a.id - b.id);
+  const initial = watchedItems(baseline);
   demand(typeof raw.trackedItems === 'string' && raw.trackedItems.length <= 192 * 1024, 'Missing bounded watched-item evidence');
   const tracked = readReconcileItems(raw.trackedItems, frame, initial, primary.tag, primary.squad.id);
   demand(tracked && tracked.length > 0, 'Watched item rows do not match the casualty sample');
@@ -127,7 +132,16 @@ export function lineageObservation(raw, baseline, { level, epoch }) {
   const direct = inventoryState(primaryInventory, surviving, online);
   const intact = inventoryState(intactInventory, auxiliary.members, false);
   demand(isDeepStrictEqual(intact, inventoryState(auxiliary, auxiliary.members, false)), 'Intact cohort inventory differs from the adopted seed');
-  const trackedState = tracked.map(row => itemState(row));
+  const sealedAmmo = new Map(corpseAmmo.map(row => [row.id, row]));
+  const trackedState = tracked.map(row => {
+    const saved = sealedAmmo.get(row.id);
+    if (!saved) return itemState(row);
+    demand(row.state === 'same-owner' && row.online === online && row.rounds === (online ? saved.rounds : null),
+      'Native corpse ammo differs from the sealed generation');
+    // Offline loose rounds are read from the verified native generation. Online
+    // the probe must independently report the same count from the live object.
+    return itemState({ ...row, rounds: saved.rounds });
+  });
   const held = direct.flatMap(row => row.items).sort((a, b) => a.id - b.id);
   const attached = trackedState.filter(item => surviving.some(row => row.id === item.parentId));
   demand(isDeepStrictEqual(held, attached) && trackedState.every(item => item.absent || item.parentId === 65535 ||

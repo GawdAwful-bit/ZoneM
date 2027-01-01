@@ -150,6 +150,22 @@ test('canonical evidence checks activation before comparing durable native loot 
   assert.throws(() => measure({ ...loaded, auxiliaryInventory: loaded.auxiliaryInventory.replace(' 7 7', ' 6 6') }), /Intact cohort/);
 });
 
+test('a sealed corpse box requires matching identity and live round count', () => {
+  const box = { id: 110, parentId: 101, name: 'ammo_9x18110', section: 'ammo_9x18', kind: 'box', rounds: 6 };
+  const baseline = { primary, auxiliary, deadId: 101, successor: 102, corpseAmmo: [box] };
+  function observe(level, row) {
+    const boot = ep('3'), raw = nativeFrame(level, boot, 1);
+    raw.trackedItems = raw.trackedItems.replace('END\n', row + '\nEND\n');
+    return lineageObservation(raw, baseline, { level, epoch: boot });
+  }
+  const offline = '110 ammo_9x18110 ammo_9x18 101 0 box - - 1 -';
+  const online = '110 ammo_9x18110 ammo_9x18 101 1 box 6 - 1 1';
+  assert.equal(observe(garbage, offline).primary, observe(darkscape, online).primary);
+  assert.throws(() => observe(darkscape, online.replace('box 6', 'box 5')), /corpse ammo/);
+  assert.throws(() => observe(darkscape, online.replace(' 101 ', ' 102 ')), /corpse ammo/);
+  assert.throws(() => observe(garbage, '110 absent'), /corpse ammo/);
+});
+
 test('the real authority commits a second fixture handoff, preserving both older seals and cohort revisions', async t => {
   const fixture = await stoppedFixture(t);
   const { source, destination, baseline, path, authority, db, originalSeal } = fixture;

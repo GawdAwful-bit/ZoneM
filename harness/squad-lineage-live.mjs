@@ -12,6 +12,7 @@ import { committedPair, createLineageFork, entry, hash, loadLineageArchive, need
   retainRetirement, stagePair } from './squad-lineage-live-archive.mjs';
 import { capturePopulation, collectLineage, darkscape, exportFromBridge, garbage,
   inLineageWorker, installLineageObservers } from './squad-lineage-live-worker.mjs';
+import { verifySerializedCorpseAmmo } from './squad-lineage-serialized.mjs';
 
 const local = fileURLToPath(new URL('../.local/', import.meta.url));
 const fixture = join(local, 'cohort330');
@@ -113,6 +114,7 @@ export async function runLineageLive({ source, game, work, timeout, signal }) {
   mkdirSync(work);
   const run = randomBytes(16).toString('hex');
   const report = { outcome: 'failed', run, committed: false, sourceDatabase: hash(archive.bytes) };
+  report.serializedCorpseAmmo = baseline.corpseAmmo;
   let release, phase;
   try {
     phase = 'private-fork-and-reservation';
@@ -141,6 +143,7 @@ export async function runLineageLive({ source, game, work, timeout, signal }) {
     need(storedSeal(from) && bridge.result.stem === `zonem_${darkscape}_${run}`, 'Bridge did not export the scoped Darkscape generation');
     const exported = readPair(dirs.bridge, darkscape, bridge.result.stem);
     report.bridge = { ...bridge, generation: exported.generation };
+    verifySerializedCorpseAmmo(exported.native, baseline);
 
     phase = 'reserved-darkscape-cold-observation';
     stagePair(dirs.receiver, darkscape, exported);
@@ -222,7 +225,7 @@ if (import.meta.main) {
       const { source, work } = paths(values.source, undefined, values.work), archive = loadLineageArchive(source);
       mkdirSync(work);
       const report = { outcome: 'second-lineage-archive-verified', authoritySha256: hash(archive.bytes), generation: archive.baseline.origin,
-        owner: archive.baseline.adopted, cohorts: archive.baseline.cohorts };
+        owner: archive.baseline.adopted, cohorts: archive.baseline.cohorts, serializedCorpseAmmo: archive.baseline.corpseAmmo };
       writeFileSync(join(work, 'report.json'), JSON.stringify(report, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
       console.log(`Archived source verified. Report: ${join(work, 'report.json')}`);
     }

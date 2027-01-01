@@ -8,7 +8,9 @@ import { Lua } from 'wasmoon-lua5.1';
 import { openSquadAuthority } from '../src/squad-authority.mjs';
 import { prepareLineageFork } from '../harness/squad-lineage-live.mjs';
 import { committedPair, hash, loadLineageArchive, stagePair } from '../harness/squad-lineage-live-archive.mjs';
-import { darkscape, garbage, inLineageWorker, renderBridge, renderStop } from '../harness/squad-lineage-live-worker.mjs';
+import { darkscape, garbage, inLineageWorker, renderBridge, renderStop, takeObservation } from '../harness/squad-lineage-live-worker.mjs';
+import { lineageControls } from '../harness/squad-lineage-observation.mjs';
+import { serializedCorpseAmmo, verifySerializedCorpseAmmo } from '../harness/squad-lineage-serialized.mjs';
 
 const archived = '.local/cohort330';
 const run = 'a'.repeat(32), epoch = '8'.repeat(29);
@@ -48,6 +50,33 @@ test('production reservation is bound to an empty receiver before any staging or
   } finally { authority.close(); read.close(); }
   archive.guard();
 });
+
+const failedMail = '.local/lineage396/owner/appdata/zonem';
+test('the exact failed Garbage save contains an unwatched six-round box on the detached corpse',
+  { skip: !existsSync(join(failedMail, 'squad-reconcile-items.txt')) }, () => {
+    const { baseline, ownerPair } = loadLineageArchive(realpathSync(archived));
+    const dir = realpathSync(failedMail);
+    const matched = committedPair(realpathSync(join(dir, '..', '..')), garbage, baseline.origin);
+    assert.ok(matched.native.equals(ownerPair.native));
+    const old = readFileSync(join(dir, 'squad-reconcile-items.txt'), 'utf8');
+    assert.equal(lineageControls({ ...baseline, corpseAmmo: [] })['squad-reconcile-items.txt'], old);
+    assert.deepEqual(serializedCorpseAmmo(matched.native, baseline), [
+      { id: 1362, parentId: baseline.deadId, name: 'ammo_11.43x23_hydro1362', section: 'ammo_11.43x23_hydro', kind: 'box', rounds: 6 },
+    ]);
+    assert.equal(lineageControls(baseline)['squad-reconcile-items.txt'], '1362\n' + old);
+    const boot = readFileSync(join(dir, 'worker-epoch.txt'), 'utf8').trim();
+    assert.throws(() => takeObservation(dir, baseline, { level: garbage, epoch: boot }), /squad-reconcile-items-out\.txt$/);
+  });
+
+const priorDarkscape = '.local/seed376/bridge/appdata/zonem_saves/zonem_k01_darkscape_a8cb0df3ba945a047727cb2c50f1e694.scop';
+test('the earlier Darkscape observation export fails the corpse ammo continuity requirement',
+  { skip: !existsSync(priorDarkscape) }, () => {
+    const { baseline, ownerPair } = loadLineageArchive(realpathSync(archived));
+    verifySerializedCorpseAmmo(ownerPair.native, baseline);
+    const exported = readFileSync(priorDarkscape);
+    assert.deepEqual(serializedCorpseAmmo(exported, baseline), []);
+    assert.throws(() => verifySerializedCorpseAmmo(exported, baseline), /changed serialized corpse ammo/);
+  });
 
 test('scoped stop overlay cannot quit a different epoch or assigned worker', async () => {
   const lua = await Lua.create();

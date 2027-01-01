@@ -143,7 +143,8 @@ export async function inLineageWorker({ root, level, role, run, generation, base
 
 export function takeObservation(dir, baseline, context) {
   const pieces = Object.entries(captures).map(([key, file]) => [key, readStable(join(dir, file), 192 * 1024, true)]);
-  if (pieces.some(([, part]) => !part)) return;
+  const missing = pieces.filter(([, part]) => !part).map(([key]) => captures[key]);
+  need(!missing.length, `Missing stable native probe output: ${missing.join(', ')}`);
   const times = pieces.map(([, part]) => part.at);
   const raw = Object.fromEntries(pieces.map(([key, part]) => [key, part.bytes.toString('utf8')]));
   raw.skewMs = Math.max(...times) - Math.min(...times);

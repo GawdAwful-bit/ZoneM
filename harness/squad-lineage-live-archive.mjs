@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { squadCheckpointSeal } from '../src/squad-authority.mjs';
 import { deriveSquadSeedReplay } from './squad-seed-replay.mjs';
 import { lineageBaseline } from './squad-lineage.mjs';
+import { serializedCorpseAmmo } from './squad-lineage-serialized.mjs';
 import { planNativeSeed } from './squad-seed-native.mjs';
 
 export const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -95,6 +96,7 @@ export function loadLineageArchive(root) {
   need(seal === squadCheckpointSeal(proof.source), 'Archived Cordon retirement seal changed');
   const retiredPair = committedPair(roots.retired, roles.retired.level, proof.source.generation);
   const ownerPair = committedPair(roots.owner, roles.owner.level, baseline.origin);
+  baseline.corpseAmmo = serializedCorpseAmmo(ownerPair.native, baseline);
   const originalDb = join(root, archiveDb), bytes = closedDatabase(originalDb);
   const guard = () => {
     need(closedDatabase(originalDb).equals(bytes) && readStable(reportPath, 1024 * 1024).bytes.equals(reportBytes) &&
