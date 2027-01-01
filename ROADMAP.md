@@ -13,13 +13,13 @@ ZoneM connects players to ordinary RayLink servers. A host can install RayLink i
 - [x] Save server addresses and a nickname locally, then pass the chosen endpoint directly to the stock client. Leave the player's RayLink key in place.
 - [x] [Capture the launcher handoff](launcher/checks/Program.cs) and verify through a private install that the DX11 AVX executable matches b102, without importing keys or saves. No game server was started.
 - [x] Deploy a separate [RayLink listing directory](launcher/directory/worker.mjs). [Advertise](launcher/Advertise.ps1) an existing dedicated process by opt-in companion, with no changes to RayLink. Five offline directory tests passed and live GET returned HTTP 200. No public server was registered in testing.
-- [ ] Build the portable Windows package.
+- [x] [Build the portable Windows package](launcher/build.ps1). The WPF Join button started a capture executable in the expected directory with the stock flags. Both the offline ZIP and automatic GitHub download produced a matching b102 client on a local installation. No live server join or in-game test was performed for this change.
 
 ## 3. Modding framework
 
-- [ ] Define a minimal opt-in module format, dependency handling and reproducible selection.
-- [ ] Install modules into an isolated setup with stock mode as the default. Refuse conflicts and offer a clean way back.
-- [ ] Document a minimal example and test ZoneM's module lifecycle only.
+- [x] Define [local sets and packages](modules/README.md) with exact versions and deterministic dependency resolution.
+- [x] [Build separate client and server layouts](launcher/ui/Modules.cs) and pass the client layout through RayLink's native filesystem flag. Stock mode skips the module layer. The generated server command leaves world management to the operator.
+- [x] Ship a disabled [log-only example](modules/packages/zonem_example/gamedata/scripts/zonem_example.script). The [launcher checks](launcher/checks/Program.cs) cover mismatched dependencies, cycles, conflicts, modified layouts and stock fallback. Built the example layout over the real installed files. Script execution inside RayLink was outside this check.
 
 ## 4. Distribution and server-specific work
 

@@ -7,7 +7,8 @@ namespace ZoneM;
 
 public partial class MainWindow : Window
 {
-    static readonly string Root = AppContext.BaseDirectory;
+    readonly string Root;
+    string ModuleRoot => Path.Combine(Root, "Modules");
     Settings settings;
     bool busy;
     int refreshNumber;
@@ -19,10 +20,15 @@ public partial class MainWindow : Window
         catch (Exception error) { MessageBox.Show(error.Message, "ZoneM"); }
     }
 
-    public MainWindow()
+    public MainWindow() : this(AppContext.BaseDirectory) { }
+
+    public MainWindow(string folder)
     {
+        Root = folder;
         InitializeComponent();
         settings = Settings.Load(Root);
+        Sets.ItemsSource = Modules.Choices(ModuleRoot);
+        Sets.SelectedIndex = 0;
         Nick.Text = settings.Nick;
         Address.Text = settings.Last;
         ShowGame();
@@ -35,6 +41,7 @@ public partial class MainWindow : Window
         try
         {
             GamePath.Text = RayLink.Client(settings.Game);
+            Setup.Visibility = Visibility.Collapsed;
             Join.IsEnabled = true;
             Status.Text = "Enter a nickname and a server address. The default UDP port is 27960.";
         }
@@ -44,6 +51,14 @@ public partial class MainWindow : Window
             Join.IsEnabled = false;
             Status.Text = "Use the same RayLink build as the server.";
         }
+    }
+
+    void SelectSet(object sender, SelectionChangedEventArgs e)
+    {
+        bool stock = Sets.SelectedItem is not string set || set == Modules.Stock;
+        Prepare.Visibility = stock ? Visibility.Collapsed : Visibility.Visible;
+        ModuleHint.Text = stock ? "Use this for an unmodified RayLink server."
+            : "Only use trusted packages. Select the same set as your server.";
     }
 
     void Save()
@@ -57,7 +72,7 @@ public partial class MainWindow : Window
         Servers.ItemsSource = rows.ToList();
         Empty.Text = rows.Count > 0 ? "" : PublicTab.IsChecked == true
             ? "No public servers listed." : "Enter an address below to join or save your first server.";
-        ForgetButton.IsEnabled = SavedTab.IsChecked == true && rows.Count > 0;
+        ForgetButton.IsEnabled = false;
     }
 
     async void ChangeTab(object sender, RoutedEventArgs e) => await Reload();
@@ -82,6 +97,7 @@ public partial class MainWindow : Window
 
     void Pick(object sender, SelectionChangedEventArgs e)
     {
+        ForgetButton.IsEnabled = SavedTab.IsChecked == true && Servers.SelectedItem is Server;
         if (Servers.SelectedItem is not Server server) return;
         Address.Text = server.Address;
         Label.Text = server.Name;
@@ -157,6 +173,28 @@ public partial class MainWindow : Window
         finally { IsEnabled = true; busy = false; }
     }
 
+    async void ServerLayout(object sender, RoutedEventArgs e)
+    {
+        if (busy || Sets.SelectedItem is not string set) return;
+        if (set == Modules.Stock) return;
+        var picker = new OpenFileDialog { Filter = "Original RayLink filesystem|fsgame*.ltx" };
+        if (picker.ShowDialog(this) != true) return;
+        var path = picker.FileName;
+        try
+        {
+            busy = true;
+            IsEnabled = false;
+            Status.Text = "Preparing the server layout…";
+            var layout = await Task.Run(() => Modules.Build(ModuleRoot, set, path));
+            var flag = "-fsltx " + layout.File;
+            Status.Text = $"Use {flag} for this server.";
+            MessageBox.Show(this, $"Replace the server's original -fsltx option with\n\n{flag}\n\n" +
+                $"Included packages\n{string.Join(", ", layout.Packages)}\n\nThe server has not been started.", "Module layout ready");
+        }
+        catch (Exception error) { Status.Text = error.Message; }
+        finally { IsEnabled = true; busy = false; }
+    }
+
     async void Connect(object sender, RoutedEventArgs e)
     {
         if (busy) return;
@@ -164,6 +202,16 @@ public partial class MainWindow : Window
         {
             var server = Server.Parse(Label.Text, Address.Text);
             var command = RayLink.Command(settings.Game, Nick.Text.Trim(), server);
+            var set = (string)Sets.SelectedItem;
+            if (set != Modules.Stock)
+            {
+                busy = true;
+                IsEnabled = false;
+                Status.Text = "Verifying local modules…";
+                await Task.Run(() => RayLink.UseModules(command, ModuleRoot, set));
+                busy = false;
+                IsEnabled = true;
+            }
             Save();
             using var game = RayLink.Launch(command);
             Join.IsEnabled = false;
@@ -172,6 +220,6 @@ public partial class MainWindow : Window
             Status.Text = game.ExitCode == 0 ? "RayLink closed." : $"RayLink exited with code {game.ExitCode}.";
         }
         catch (Exception error) { Status.Text = error.Message; }
-        finally { Join.IsEnabled = true; }
+        finally { busy = false; IsEnabled = true; Join.IsEnabled = true; }
     }
 }

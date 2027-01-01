@@ -86,6 +86,14 @@ public static class RayLink
         };
     }
 
+    public static void UseModules(ProcessStartInfo command, string root, string set)
+    {
+        if (set == Modules.Stock) return;
+        var layout = Modules.Build(root, set, Path.Combine(command.WorkingDirectory, "fsgame.ltx"));
+        command.ArgumentList.Insert(0, "-fsltx");
+        command.ArgumentList.Insert(1, layout.File);
+    }
+
     public static Process Launch(ProcessStartInfo command) =>
         Process.Start(command) ?? throw new InvalidOperationException("RayLink did not start.");
 }

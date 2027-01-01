@@ -8,7 +8,7 @@ using System.Text.RegularExpressions;
 
 namespace ZoneM;
 
-internal static class StockInstaller
+public static class StockInstaller
 {
     private const string Release = "https://api.github.com/repos/stormie-labs/RayLink-Coop/releases/tags/b102";
     private const string Asset = "anomaly-coop-0.102.0.zip";

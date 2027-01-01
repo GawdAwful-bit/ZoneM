@@ -16,6 +16,10 @@ Use RayLink's normal dedicated setup. No ZoneM server software is required. Forw
 
 To advertise an already-running dedicated instance started with `-coop_dedicated PORT`, run `./Advertise.ps1 -Name "My server"` from PowerShell on the host. This voluntarily publishes the connection's public IPv4, server name and port in the ZoneM browser. Use `-ServerProcessId` when multiple instances are running. Stop the script to stop refreshing. The listing expires within 90 seconds. No router or firewall settings are changed. Listing names are unverified and the directory does not guarantee reachability. The companion does not change any RayLink listing settings.
 
+## Modules
+
+The launcher opens in stock mode. The [module guide](modules/README.md) covers local packages, dependencies, the optional log-only example, preparing an existing server's layout and returning to stock. Enable only reviewed sets.
+
 ## Development
 
 Windows, .NET 8 SDK, PowerShell 7 and Node 22+ for directory checks. Run `dotnet run --project launcher/checks`, `./launcher/checks/Advertise.Tests.ps1`, `node --test launcher/directory/worker.test.mjs` and `./launcher/build.ps1`. The capture executable checks the ZoneM handoff without running Anomaly. For a private full install check use `dotnet run --project launcher/checks -- --install SOURCE_EXE NEW_DIRECTORY ZIP_PATH`. Use a dash for ZIP_PATH to download it. The ZIP and game files are never bundled.

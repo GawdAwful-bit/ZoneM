@@ -2,12 +2,11 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../ui/RayLink.cs" />
-    <Compile Include="../ui/StockInstaller.cs" />
-    <EmbeddedResource Include="../ui/stock153.txt" LogicalName="stock153.txt"/>
+    <ProjectReference Include="../ui/ZoneM.csproj" />
   </ItemGroup>
 </Project>

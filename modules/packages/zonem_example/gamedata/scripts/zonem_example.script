@@ -1,0 +1,4 @@
+-- Optional diagnostic only. No gameplay or networking.
+function on_game_start()
+    printf("[ZoneM] Example module loaded")
+end
