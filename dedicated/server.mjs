@@ -42,6 +42,72 @@ const healthCounters = [
   'moduleErrors',
 ];
 
+const timedPhases = ['checkpointMs', 'worldClockMs', 'workerClockMs', 'replicationMs', 'otherMs'];
+const pressureLimit = 8;
+const roundMs = (value) => Math.round(value * 1000) / 1000;
+
+export function createTickPhaseMetrics(tickRate) {
+  const budgetMs = 1000 / tickRate;
+  const phases = Object.fromEntries(timedPhases.map((phase) => [phase, { samples: 0, totalMs: 0, maxMs: 0 }]));
+  const recentPressure = [];
+  let ticks = 0;
+  let overruns = 0;
+  let lateStarts = 0;
+  let maxLateMs = 0;
+  let longestTick;
+
+  function record(sample) {
+    const { tick, elapsedMs, lateMs, checkpointMs, worldClockMs, workerClockMs, replicationMs } = sample;
+    const otherMs = Math.max(0, elapsedMs - (checkpointMs ?? 0) - (worldClockMs ?? 0) -
+      (workerClockMs ?? 0) - replicationMs);
+    const times = { checkpointMs, worldClockMs, workerClockMs, replicationMs, otherMs };
+    for (const phase of timedPhases) {
+      const value = times[phase];
+      if (value === null) continue;
+      const aggregate = phases[phase];
+      aggregate.samples++;
+      aggregate.totalMs += value;
+      aggregate.maxMs = Math.max(aggregate.maxMs, value);
+    }
+    ticks++;
+    maxLateMs = Math.max(maxLateMs, lateMs);
+    const overrun = elapsedMs > budgetMs;
+    const late = lateMs > budgetMs;
+    if (overrun) overruns++;
+    if (late) lateStarts++;
+    if (overrun || late || !longestTick || elapsedMs > longestTick.elapsedMs) {
+      const entry = { tick, elapsedMs, lateMs, ...times };
+      if (!longestTick || elapsedMs > longestTick.elapsedMs) longestTick = entry;
+      if (overrun || late) {
+        if (recentPressure.length === pressureLimit) recentPressure.shift();
+        recentPressure.push(entry);
+      }
+    }
+  }
+
+  function summary() {
+    const formatEntry = ({ tick, ...times }) => ({ tick, ...Object.fromEntries(
+      Object.entries(times).map(([key, value]) => [key, value === null ? null : roundMs(value)]),
+    ) });
+    return {
+      version: 1,
+      budgetMs: roundMs(budgetMs),
+      ticks,
+      overruns,
+      lateStarts,
+      maxLateMs: roundMs(maxLateMs),
+      phases: Object.fromEntries(timedPhases.map((phase) => {
+        const { samples, totalMs, maxMs } = phases[phase];
+        return [phase, { samples, meanMs: samples ? roundMs(totalMs / samples) : null, maxMs: samples ? roundMs(maxMs) : null }];
+      })),
+      longestTick: longestTick ? formatEntry(longestTick) : null,
+      recentPressure: recentPressure.map(formatEntry),
+    };
+  }
+
+  return { record, summary };
+}
+
 function writeHealth(path, report) {
   const previous = lstatSync(path, { throwIfNoEntry: false });
   if (previous) {
@@ -97,6 +163,7 @@ export function loadConfig(directory) {
     maxVisible: '47',
     persistCharacters: 'true',
     operatorReports: 'false',
+    tickPhases: 'false',
     localAdmin:'false',
     persistSimulation:'true',snapshotSeconds:'120',npcCombat:'false',npcTargetLimit:'8',workerClock:'off',squadTracking:'false',squadEnrollment:'false',nativeCheckpoints:'false',
     nativeLootReceipts: 'false',
@@ -164,7 +231,7 @@ export function loadConfig(directory) {
   if (!!config.tlsCert !== !!config.tlsKey) throw Error('Set both tlsCert and tlsKey, or leave both empty');
   if (!config.tlsCert && !['127.0.0.1', '::1'].includes(config.host))
     throw Error('A non-loopback host requires tlsCert and tlsKey');
-  for (const key of ['public', 'allowProfiles', 'persistCharacters', 'operatorReports','localAdmin','persistSimulation','npcCombat','squadTracking','squadEnrollment','nativeCheckpoints', 'nativeLootReceipts']) {
+  for (const key of ['public', 'allowProfiles', 'persistCharacters', 'operatorReports', 'tickPhases','localAdmin','persistSimulation','npcCombat','squadTracking','squadEnrollment','nativeCheckpoints', 'nativeLootReceipts']) {
     if (!['true', 'false'].includes(config[key])) throw Error(key + ' must be true or false');
     config[key] = config[key] === 'true';
   }
@@ -222,6 +289,8 @@ export function loadConfig(directory) {
 
 export async function run(directory, { extensions = [], moduleSettings, simulation, zones, stashPlacement } = {}) {
   const config = loadConfig(directory);
+  if (config.tickPhases && startServer.supportsTickPhases !== true)
+    throw Error('tickPhases requires the ZoneM server tick timing hook.');
   if (stashPlacement && stashPlacement.enabled !== false && (config.public || !config.tlsCert ||
       !['127.0.0.1', '::1'].includes(config.host)))
     throw Error('Private stash placement requires a loopback TLS server');
@@ -527,6 +596,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
   }
   const itemsPath = fileURLToPath(new URL('./admin-items.json', import.meta.url));
   const adminItems = config.localAdmin && existsSync(itemsPath) ? JSON.parse(readFileSync(itemsPath, 'utf8')) : undefined;
+  const tickMeasurements = config.tickPhases ? createTickPhaseMetrics(config.tickRate) : undefined;
   const server = await startServer({
     adminItems,
     simulation,
@@ -552,6 +622,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     persistCharacters: config.persistCharacters,
     banned,
     onAudit: config.operatorReports ? onAudit : undefined,
+    onTickPhases: tickMeasurements?.record,
     enabled: config.enabled,
     moduleRegistry,
     moduleSettings,
@@ -564,6 +635,10 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     try { await managed?.stop() } finally { closeManagedState() }
     throw error;
   });
+  if (tickMeasurements) {
+    const readStats = server.stats;
+    server.stats = () => ({ ...readStats(), tickPhases: tickMeasurements.summary() });
+  }
   log(`${config.name} listening on ${config.host}:${server.port}`);
   let clearanceTimer;
   if (clearanceCounters.size) {
@@ -599,6 +674,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
       ...(simulation && { simulationReady: !stopping && simulation.ready() }),
       saveErrors,
       ...counters,
+      ...(stats.tickPhases && { tickPhases: stats.tickPhases }),
     };
     console.log(
       `${updatedAt} Health ${status} players=${stats.online}/${config.maxPlayers} ` +

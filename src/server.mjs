@@ -85,6 +85,7 @@ export async function startServer({
   maxVisible = 47,
   banned = new Set(),
   onAudit = () => {},
+  onTickPhases,
   geometry,garbageGeometry,extraGeometry={},portals,packs,settleArrival = target => target,
   simulation,
   zones, rotation, adminItems, stashPlacement, training,
@@ -661,23 +662,46 @@ export async function startServer({
   let timer = setTimeout(function tick() {
     const start = performance.now();
     metrics.tick++;
+    const phases = onTickPhases && {
+      tick: metrics.tick, lateMs: Math.max(0, start - target),
+      checkpointMs: null, worldClockMs: null, workerClockMs: null, replicationMs: 0,
+    };
     if (world && start >= nextSave) {
       nextSave = start + 2000;
+      let phaseStart = phases ? performance.now() : 0;
       try {
         world.checkpoint(players.values());
       } catch (e) {
         audit('save-error');
         console.error('World checkpoint failed', e.code);
       }
+      if (phases) {
+        const end = performance.now();
+        phases.checkpointMs = end - phaseStart;
+        phaseStart = end;
+      }
       const targetClock=world.clock();
-      (zones?.simulation ?? simulation)?.syncClock?.(targetClock);
+      const clockWorker = zones?.simulation ?? simulation;
+      if (phases) {
+        const end = performance.now();
+        phases.worldClockMs = end - phaseStart;
+        phaseStart = end;
+      }
+      clockWorker?.syncClock?.(targetClock);
+      if (phases) {
+        const end = performance.now();
+        if (clockWorker?.syncClock) phases.workerClockMs = end - phaseStart;
+        phaseStart = end;
+      }
       const clock = encode(targetClock);
       if (clock !== currentClock) {
         currentClock = clock;
         for (const { socket } of players.values())
           if (!socket.destroyed && !socket.writableEnded && !socket.writableNeedDrain) socket.write(clock);
       }
+      if (phases) phases.replicationMs = performance.now() - phaseStart;
     }
+    const replicationStart = phases ? performance.now() : 0;
     const visible = indexWorld(
       zones ? [...players.values()].filter((p) => !p.transfer) : players.values(),
       visibilityRadius,
@@ -695,13 +719,19 @@ export async function startServer({
       metrics.snapshots++;
       socket.write(frame);
     }
-    const cost = performance.now() - start;
+    const finished = performance.now();
+    const cost = finished - start;
     metrics.maxTickMs = Math.max(metrics.maxTickMs, cost);
     if (cost > interval) metrics.overruns++;
     target += interval;
     const now = performance.now();
     if (target <= now) target = now + interval;
     timer = setTimeout(tick, Math.max(1, Math.ceil(target - now)));
+    if (phases) {
+      phases.elapsedMs = cost;
+      phases.replicationMs += finished - replicationStart;
+      onTickPhases(phases);
+    }
   }, interval);
   return {
     port: server.address().port,
@@ -732,3 +762,6 @@ export async function startServer({
     },
   };
 }
+
+// The dedicated local operator can opt in to bounded tick phase measurements.
+startServer.supportsTickPhases = true;
