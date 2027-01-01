@@ -21,6 +21,12 @@ const objectives = {
   boxed: ['task_fanat_training_1_8', 'esc_2_12_stalker_fanat'],
   returned: ['task_fanat_training_1_6', 'esc_2_14_village_kmb_restr'],
 };
+const villageVisitedObjective = ['task_fanat_training_1_7', 'esc_2_12_stalker_fanat'];
+const nativeTask = 'task_fanat_training_1';
+const nativeInProgress = 1;
+const pdaResults = new Set(['match', 'native-state', 'native-task', 'active-task', 'lua-state', 'lua-title',
+  'native-title', 'story-id', 'target-id', 'map-spot']);
+const objective = (phase, visited) => phase === 'returned' && visited ? villageVisitedObjective : objectives[phase];
 const events = ['pickup', 'taken', 'pack', 'boxed', 'dialogue', 'info', 'companion', 'closed'];
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const nativeId = value => Number.isInteger(value) && value >= 0 && value < 65535;
@@ -62,20 +68,50 @@ export function renderMedusaProbe(run, mode) {
 
 export function parseMedusaFrame(text, scope) {
   if (typeof text !== 'string' || !text.endsWith('\nEND\n') || text.length > 384) return;
-  const m = /^medusa-v1 ([a-f0-9]{32}) (\d{29}) (drive|restore) ([1-9]\d{0,8}) (ground|carried|boxed|returned) (\w+) ([\w-]+) (\d{1,5}) (\d{1,5}) (\d{1,5}|-) (\d{1,5}|-) (\d{1,5}|-)$/.exec(text.slice(0, -5));
+  const m = /^medusa-v2 ([a-f0-9]{32}) (\d{29}) (drive|restore) ([1-9]\d{0,8}) (ground|carried|boxed|returned) (\w+) ([\w-]+) (\d{1,5}) (\d{1,5}) (\d{1,5}|-) (\d{1,5}|-) (\d{1,5}|-) ([01])$/.exec(text.slice(0, -5));
   check(m && m[0] === text.slice(0, -5) && m[1] === scope.run && m[2] === scope.epoch && m[3] === scope.mode,
     'Invalid Medusa frame scope');
-  const [, , , , sequence, phase, title, target, actor, medusa, boxToken, itemToken, conditionToken] = m;
+  const [, , , , sequence, phase, title, target, actor, medusa, boxToken, itemToken, conditionToken, visit] = m;
   const box = nullableId(boxToken), boxed = nullableId(itemToken), condition = nullableId(conditionToken);
+  const visited = visit === '1';
+  const [expectedTitle, expectedTarget] = objective(phase, visited);
   const combined = phase === 'boxed' || phase === 'returned';
-  check(title === objectives[phase][0] && target === objectives[phase][1] &&
+  check(title === expectedTitle && target === expectedTarget &&
     Number(actor) === scope.actor && Number(medusa) === scope.medusa &&
     (combined ? nativeId(boxed) && boxed !== scope.medusa : boxed === null) &&
     (scope.mode === 'restore' ? phase === 'returned' && boxed === scope.boxed && box === null
       : nativeId(box) && box !== scope.medusa && box !== boxed) &&
     (phase === 'ground' ? condition === null : condition !== null && condition >= 0 && condition <= 10000),
     'Invalid Medusa ownership, condition or PDA evidence');
-  return { sequence: Number(sequence), phase, title, target, actor: Number(actor), medusa: Number(medusa), box, boxed, condition };
+  return { sequence: Number(sequence), phase, title, target, visited, actor: Number(actor), medusa: Number(medusa), box, boxed, condition };
+}
+
+export function parseMedusaPda(text, scope) {
+  if (typeof text !== 'string' || !text.endsWith('\nEND\n')) return;
+  const [version, run, epoch, mode, phase, result, visit, info, title, story, rawExpected, task, rawState,
+    active, rawStage, status, luaTitle, rawLuaTarget, titleHex, spot, rawNativeTarget, ...extra] = text.slice(0, -5).split(' ');
+  check(text.length <= 768 && !extra.length && version === 'medusa-pda-v1' && run === scope.run && epoch === scope.epoch &&
+    mode === scope.mode && Object.hasOwn(objectives, phase) && (mode !== 'restore' || phase === 'returned') &&
+    pdaResults.has(result) && /^[01]$/.test(visit) && /^[01]$/.test(info) && /^[01]$/.test(active),
+    'Invalid Medusa PDA diagnostic scope');
+  const values = [rawExpected, rawState, rawStage, rawLuaTarget, rawNativeTarget];
+  check(values.every(value => /^(?:\d{1,5}|-)$/.test(value) && (value === '-' || Number(value) <= 65535)) &&
+    [task, status, luaTitle, spot].every(value => /^[A-Za-z0-9_-]{1,64}$/.test(value)) &&
+    /^(?:(?:[a-f0-9]{2}){1,128}|-)$/.test(titleHex), 'Invalid native Medusa PDA fields');
+  const [id, state, stage, luaTarget, nativeTarget] = values.map(nullableId);
+  const visited = visit === '1', dialogueInfo = info === '1';
+  const [expectedTitle, expectedStory] = objective(phase, visited);
+  check(title === expectedTitle && story === expectedStory, 'Unexpected Medusa PDA expectation');
+  if (result === 'match') {
+    check(task === nativeTask && state === nativeInProgress && active === '1' && stage === 0 && status === 'selected' &&
+      luaTitle === title && titleHex !== '-' && dialogueInfo === (phase === 'returned') &&
+      (story === '-' ? id === null && luaTarget === null && nativeTarget === 65535 && spot === '-'
+        : nativeId(id) && luaTarget === id && nativeTarget === id && spot === 'secondary_task_location'),
+      'Inconsistent matching Medusa PDA diagnostics');
+  }
+  return { phase, result, visited, dialogueInfo, expected: { title, story, id },
+    actual: { task, state, active: active === '1', stage, status, luaTitle, luaTarget,
+      nativeTitle: titleHex === '-' ? null : Buffer.from(titleHex, 'hex').toString('utf8'), nativeTarget, spot } };
 }
 
 export function parseMedusaAudit(text, scope) {
@@ -141,7 +177,7 @@ export async function runTrainingMedusaLive({ live, source, anomaly, root, stock
   root = paths.root;
   mkdirSync(root);
   const run = randomUUID().replaceAll('-', '');
-  const report = { passed: false, phase: 'preflight', run, shutdown: [] };
+  const report = { passed: false, phase: 'preflight', run, shutdown: [], pda: { drive: {}, restore: {} } };
   const reportPath = join(root, 'training-medusa-live-report.json');
   let host, worker, scope, input;
   const readMail = (dir, name, limit = 1024) => read(join(dir, name), limit, true)?.toString('utf8');
@@ -206,11 +242,18 @@ export async function runTrainingMedusaLive({ live, source, anomaly, root, stock
       const detector = readMail(host.dir, 'training-medusa-detector.txt', 256);
       if (detector?.endsWith('\n') && detector.startsWith(`${run} ${scope.epoch} `)) report.lastDetector = detector.trim();
       const proof = audit(host.dir);
+      const pda = parseMedusaPda(readMail(host.dir, 'training-medusa-pda.txt', 768), scope);
+      if (pda) report.pda[scope.mode][pda.phase] = pda;
       const row = parseMedusaFrame(readMail(host.dir, 'training-medusa-out.txt'), scope);
-      if (row && proof && row.phase === wanted && accept(row, proof)) return row;
+      if (row && proof && row.phase === wanted && pda?.phase === wanted && pda.result === 'match' &&
+          pda.visited === row.visited && pda.expected.title === row.title && pda.expected.story === row.target &&
+          accept(row, proof)) return row;
       await delay(125, undefined, { signal });
     }
-    throw Error('Timed out during ' + phase + (report.lastStatus ? ' (' + report.lastStatus + ')' : ''));
+    const pda = report.pda[scope.mode][wanted];
+    const detail = pda && ` PDA ${pda.result}, expected ${pda.expected.title} at ${pda.expected.story}, ` +
+      `Lua ${pda.actual.luaTitle} at ${pda.actual.luaTarget}, native target ${pda.actual.nativeTarget}`;
+    throw Error('Timed out during ' + phase + (report.lastStatus ? ' (' + report.lastStatus + ')' : '') + (detail ?? ''));
   }
 
   function arm(action) {
@@ -261,7 +304,8 @@ export async function runTrainingMedusaLive({ live, source, anomaly, root, stock
     await boot(restore, 'restore', report.returned.boxed);
     report.restoreEpoch = scope.epoch;
     report.restored = await wait('cold-restore-medusa-return', 'returned', (row, a) =>
-      a.seen.length === 0 && row.condition === report.returned.condition);
+      a.seen.length === 0 && row.condition === report.returned.condition && row.title === report.returned.title &&
+      row.target === report.returned.target && row.visited === report.returned.visited);
     const restoreMail = host.dir;
     await stop();
     check(audit(restoreMail)?.seen.length === 0, 'Medusa effects replayed during restore shutdown');

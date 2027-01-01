@@ -5,11 +5,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { Lua } from 'wasmoon-lua5.1';
-import { loadMedusaSource, parseMedusaAudit, parseMedusaFrame, renderMedusaDialog, renderMedusaProbe,
+import { loadMedusaSource, parseMedusaAudit, parseMedusaFrame, parseMedusaPda, renderMedusaDialog, renderMedusaProbe,
   runTrainingMedusaLive } from '../harness/training-medusa-live.mjs';
 import { stageTaskCheckpoint } from '../harness/task-display-source.mjs';
 
 const stock = new URL('../.local/unpacker/config/configs/gameplay/dialogs_escape.xml', import.meta.url);
+const stockTasks = new URL('../.local/unpacker/config/configs/misc/task/tm_escape.ltx', import.meta.url);
+const stockVillage = new URL('../.local/unpacker/config/configs/scripts/escape/esc_2_12_village_kmb_restr.ltx', import.meta.url);
 const run = 'a'.repeat(32), epoch = '1'.repeat(29);
 const scope = { run, epoch, mode: 'drive', actor: 0, medusa: 25, boxed: null };
 const sha256 = data => createHash('sha256').update(data).digest('hex');
@@ -26,7 +28,7 @@ test('Medusa overlay preserves the stock boxed-item predicate, action and info t
 });
 
 test('Medusa evidence rejects substitution, foreign boots and duplicate native take events', () => {
-  const frame = `medusa-v1 ${run} ${epoch} drive 3 boxed task_fanat_training_1_8 esc_2_12_stalker_fanat 0 25 28 30 7200\nEND\n`;
+  const frame = `medusa-v2 ${run} ${epoch} drive 3 boxed task_fanat_training_1_8 esc_2_12_stalker_fanat 0 25 28 30 7200 0\nEND\n`;
   assert.equal(parseMedusaFrame(frame, scope).boxed, 30);
   assert.throws(() => parseMedusaFrame(frame, { ...scope, medusa: 26 }), /ownership/);
   assert.throws(() => parseMedusaFrame(frame, { ...scope, epoch: '2'.repeat(29) }), /scope/);
@@ -34,6 +36,35 @@ test('Medusa evidence rejects substitution, foreign boots and duplicate native t
   const audit = lines => lines.map(line => `${run} ${epoch} ${line}\n`).join('');
   assert.throws(() => parseMedusaAudit(audit(['ready drive', 'pickup 25', 'taken 26']), scope), /pickup ID/);
   assert.throws(() => parseMedusaAudit(audit(['ready drive', 'pickup 25', 'taken 25', 'taken 25']), scope), /replayed/);
+});
+
+test('the village visit gates the exact returned objective and its bounded PDA proof', () => {
+  const beforeVisit = `medusa-v2 ${run} ${epoch} drive 4 returned task_fanat_training_1_6 esc_2_14_village_kmb_restr 0 25 28 30 7200 0\nEND\n`;
+  const visited = beforeVisit.replace('_1_6 esc_2_14_village_kmb_restr','_1_7 esc_2_12_stalker_fanat').replace('7200 0','7200 1');
+  assert.equal(parseMedusaFrame(beforeVisit,scope).visited,false);
+  assert.equal(parseMedusaFrame(visited,scope).visited,true);
+  assert.throws(() => parseMedusaFrame(visited.replace('7200 1','7200 0'),scope), /PDA evidence/);
+  assert.throws(() => parseMedusaFrame(visited.replace('_1_7','_1_8'),scope), /PDA evidence/);
+
+  const nativeTitle = 'Training Day: Speak to Fanatic';
+  const pda = `medusa-pda-v1 ${run} ${epoch} drive returned match 1 1 task_fanat_training_1_7 esc_2_12_stalker_fanat 19 ` +
+    `task_fanat_training_1 1 1 0 selected task_fanat_training_1_7 19 ${Buffer.from(nativeTitle).toString('hex')} secondary_task_location 19\nEND\n`;
+  assert.equal(parseMedusaPda(pda,scope).actual.nativeTitle,nativeTitle);
+  assert.equal(parseMedusaPda(pda.slice(0,-1),scope),undefined);
+  assert.throws(() => parseMedusaPda(pda,{...scope,epoch:'2'.repeat(29)}), /diagnostic scope/);
+  assert.throws(() => parseMedusaPda(pda.replace('match 1 1','match 0 1'),scope), /expectation/);
+  assert.throws(() => parseMedusaPda(pda.replace('secondary_task_location 19','secondary_task_location 20'),scope), /matching/);
+  assert.throws(() => parseMedusaPda(pda.replace('selected task_fanat_training_1_7','selected task_fanat_training_1_8'),scope), /matching/);
+});
+
+test('the stock village restrictor sets the flag for the higher-priority Fanatic objective', {
+  skip: !existsSync(stockTasks) || !existsSync(stockVillage),
+}, () => {
+  const task = readFileSync(stockTasks,'latin1').match(/^\[task_fanat_training_1\]\r?\n([\s\S]+?)(?=^\[)/m)?.[1];
+  assert.match(task, /^title = \{\+visit_esc_2_12_village_kmb_restr\} task_fanat_training_1_7, \{\+fanat_training_artefact_taken_done\} task_fanat_training_1_6,/m);
+  assert.match(task, /^target = \{\+visit_esc_2_12_village_kmb_restr\} esc_2_12_stalker_fanat, \{\+fanat_training_artefact_taken_done\} esc_2_14_village_kmb_restr,/m);
+  assert.match(readFileSync(stockVillage,'latin1'),
+    /^on_actor_inside = \{\+fanat_training_artefact_taken_done\} %\+visit_esc_2_12_village_kmb_restr%/m);
 });
 
 test('selects the exact retained post-anomaly checkpoint with matching Medusa identity', async t => {
@@ -81,6 +112,7 @@ test('Lua equips the native detector slot, waits for a real draw, then verifies 
       local tasks = 'task_fanat_training_1'
       local dialog = 'fanat_training_artefact_taken'
       local returned, talking, selected, detector_slot, detector_live, target_id
+      local visited, stale_pda, wrong_native_target
       local detector_state, detector_charge, show_count, holster_ready = 3, 0.02, 0, nil
       local battery_count = 0
       local actor_x, moves = 0, 0
@@ -147,11 +179,13 @@ test('Lua equips the native detector slot, waits for a real draw, then verifies 
         stop_talk=function() talking=false end
       }
       local function title()
-        return 'task_fanat_training_1_' .. (returned and '6' or (objects[30] and '8' or (cse[25].parent_id == 0 and '10' or '9')))
+        return 'task_fanat_training_1_' .. (returned and (visited and not stale_pda and '7' or '6')
+          or (objects[30] and '8' or (cse[25].parent_id == 0 and '10' or '9')))
       end
-      local function target() return returned and 20 or (objects[30] and 19 or nil) end
+      local function target() return returned and (visited and not stale_pda and 19 or 20) or (objects[30] and 19 or nil) end
       function actor:get_task()
-        return {get_id=function() return tasks end, get_title=title, get_map_object_id=function() return target() or 65535 end,
+        return {get_id=function() return tasks end, get_title=function() return game.translate_string(title()) end,
+          get_map_object_id=function() return wrong_native_target or target() or 65535 end,
           get_map_location=function() return target() and 'secondary_task_location' or '' end}
       end
       local FAN='esc_2_12_stalker_fanat'
@@ -162,8 +196,12 @@ test('Lua equips the native detector slot, waits for a real draw, then verifies 
       function get_story_object() return npc end
       function has_alife_info(id)
         return id == 'fanat_training_anomaly_reached_done' or (id == 'fanat_training_artefact_taken_done' and returned)
+          or (id == 'visit_esc_2_12_village_kmb_restr' and visited)
       end
-      db, task, game = {actor=actor}, {in_progress=1}, {translate_string=function(value) return value end}
+      db, task, game = {actor=actor}, {in_progress=1}, {translate_string=function(value)
+        if value == 'task_fanat_training_1_7' or value == 'task_fanat_training_1_8' then return 'Training Day: Speak to Fanatic' end
+        return value
+      end}
       local vertices = {[800]=8.2, [801]=6.55, [802]=10.7, [803]=8.9}
       local links = {[800]={[0]=802,[1]=801,[2]=803,[3]=0x007fffff}, [801]={[0]=800}}
       level = {present=function() return true end, name=function() return 'l01_escape' end,
@@ -246,7 +284,19 @@ test('Lua equips the native detector slot, waits for a real draw, then verifies 
       update(); carried=files[out]; assert(pack_count==0)
       arm('pack'); update(); update(); boxed=files[out]; assert(pack_count==1 and talk_count==0)
       arm('return'); update(); update(); assert(talk_count==1 and not talking and companion_count==1)
+      beforeVillage=files[out]
+      visited,stale_pda=true,true
+      update()
+      staleProof=files['zonem/training-medusa-pda.txt']
+      assert(files[out]==beforeVillage)
+      stale_pda,wrong_native_target=false,20
+      update()
+      targetProof=files['zonem/training-medusa-pda.txt']
+      assert(files[out]==beforeVillage)
+      wrong_native_target=nil
+      update()
       result=files[out]
+      pdaProof=files['zonem/training-medusa-pda.txt']
       proof=files['zonem/training-medusa-audit.txt']
       callbacks, files = {}, {}
       files['zonem/worker-epoch.txt']=restoreEpoch..'\n'
@@ -254,6 +304,7 @@ test('Lua equips the native detector slot, waits for a real draw, then verifies 
       assert(loadstring(restoreScript))(); on_game_start()
       update()
       cold=files[out]
+      coldPda=files['zonem/training-medusa-pda.txt']
       coldProof=files['zonem/training-medusa-audit.txt']
       assert(take_count==1 and pack_count==1 and talk_count==1 and companion_count==1)
     `);
@@ -262,10 +313,16 @@ test('Lua equips the native detector slot, waits for a real draw, then verifies 
     assert.match(lua.ctx.detectorProof, /29 9 29 0 29 0 7400 500 1 2 32\n$/);
     assert.equal(parseMedusaFrame(lua.ctx.carried, scope).condition, 7200);
     assert.equal(parseMedusaFrame(lua.ctx.boxed, scope).boxed, 30);
-    assert.equal(parseMedusaFrame(lua.ctx.result, scope).phase, 'returned');
+    assert.equal(parseMedusaFrame(lua.ctx.beforeVillage, scope).title, 'task_fanat_training_1_6');
+    assert.equal(parseMedusaPda(lua.ctx.staleProof, scope).result, 'lua-title');
+    assert.equal(parseMedusaPda(lua.ctx.targetProof, scope).result, 'target-id');
+    assert.equal(parseMedusaFrame(lua.ctx.result, scope).title, 'task_fanat_training_1_7');
+    assert.equal(parseMedusaPda(lua.ctx.pdaProof, scope).actual.nativeTitle, 'Training Day: Speak to Fanatic');
     assert.equal(parseMedusaAudit(lua.ctx.proof, scope).complete, true);
     const restored = { ...scope, mode: 'restore', epoch: restoreEpoch, boxed: 30 };
     assert.equal(parseMedusaFrame(lua.ctx.cold, restored).condition, 7200);
+    assert.equal(parseMedusaFrame(lua.ctx.cold, restored).title, 'task_fanat_training_1_7');
+    assert.equal(parseMedusaPda(lua.ctx.coldPda, restored).result, 'match');
     assert.deepEqual(parseMedusaAudit(lua.ctx.coldProof, restored).seen, []);
   } finally { lua.global.close(); }
 });

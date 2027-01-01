@@ -1,0 +1,169 @@
+-- Disposable observer. This module never changes an attachment, pose or AI.
+local flag_name = 'npc-walk-trace.flag'
+local installed, state, retired, last_poll
+local function path(name)
+    return getFS():update_path('$app_data_root$', 'zonem/' .. name)
+end
+
+local function read(name, limit)
+    local f=io.open(path(name),'rb')
+    if not f then return end
+    local text=f:read(limit)
+    f:close()
+    return text
+end
+
+local function same_scene(generation)
+    local header=read('scene.txt',80)
+    local key=header and header:match('^([a-f0-9%-]+) ')
+    if key and #key==36 then return key==generation end
+end
+
+local function flush(s, now, reason)
+    if reason then s.lines[#s.lines+1]='END '..reason end
+    local f=io.open(path(s.file),'ab')
+    if not f then return false end
+    local ok=f:write(table.concat(s.lines,'\n'),'\n')
+    local closed=f:close()
+    if not ok or not closed then return false end
+    s.lines,s.flushed={},now
+    return true
+end
+
+local function finish(now, reason)
+    local s=state
+    state,retired=nil,s.run
+    flush(s,now,reason)
+end
+
+local function scope(now)
+    if state and now<state.last then finish(now,'clock');last_poll=nil;return end
+    if not last_poll or now<last_poll or now-last_poll>=250 then
+        last_poll=now
+        local flag=read(flag_name,160)
+        if state then
+            local link, scene=read('link.txt',16),same_scene(state.generation)
+            if flag~=state.flag or (link and link~='online') or scene==false then
+                finish(now,'scope')
+            else
+                state.ready=link=='online' and scene==true
+            end
+        elseif flag then
+            local run,generation,duration,limit=flag:match('^ZMWALK1 ([a-f0-9]+) ([a-f0-9%-]+) (%d+) (%d)\n$')
+            duration,limit=tonumber(duration),tonumber(limit)
+            if run and #run==32 and run~=retired and #generation==36 and duration>=5000 and duration<=60000
+                and limit>=1 and limit<=6 and read('replica.txt',16)=='client' and read('link.txt',16)=='online'
+                and same_scene(generation) then
+                local name='npc-walk-trace-'..run..'.txt'
+                if read(name,1) then retired=run;return end
+                state={flag=flag,run=run,generation=generation,file=name,started=now,duration=duration,
+                    limit=limit, slots={}, pending={}, lines={'ZMWALK1 '..duration..' '..limit},
+                    assigned=0,records=0,flushed=now,ready=true,last=now}
+            end
+        end
+    end
+    if state and now-state.started>=state.duration then finish(now,'complete') end
+    if state then state.last=now end
+    if state and state.ready then return state end
+end
+
+local function append(s, now, line)
+    s.records=s.records+1
+    s.lines[#s.lines+1]=line
+    if s.records>=18000 then finish(now,'limit')
+    elseif #s.lines>=240 and not flush(s,now) then state,retired=nil,s.run end
+end
+
+local function finite(v)
+    return type(v)=='number' and v==v and math.abs(v)<=100000
+end
+
+local function trackable(p)
+    return type(p)=='table' and type(p.id)=='string' and #p.id<=64 and p.id:match('^[A-Za-z0-9_-]+$')
+        and (p.kind=='s' or p.kind=='m') and finite(p.x) and finite(p.y) and finite(p.z) and finite(p.hp) and p.hp>0
+end
+
+local function remember(rows, now)
+    local s=scope(now)
+    if not s or type(rows)~='table' then return end
+    -- Recheck the generation at the point the production renderer accepts
+    -- rows, so a file update between frame-scope polls cannot mix sessions.
+    if not same_scene(s.generation) then return end
+    local pending, seen={}, {}
+    for i=1,math.min(#rows,112) do
+        local p=rows[i]
+        if trackable(p) and not seen[p.id] then
+            seen[p.id]=true
+            local old, slot=s.pending[p.id],s.slots[p.id]
+            local ordinary=p.target==nil or p.target=='-'
+            local continuous=old and old.ordinary and ordinary and old.model==p.model and
+                old.attack==p.attack and old.impact==p.impact and math.abs(p.y-old.y)<=0.65
+            if slot and (slot.model~=p.model or slot.kind~=p.kind) then
+                append(s,now,string.format('X %d %d',now-s.started,slot.index))
+                if state~=s then return end
+                s.slots[p.id]=nil
+                slot=nil
+            end
+            if not slot and continuous and now>old.at and now-old.at<=500 and s.assigned<s.limit then
+                local speed=math.sqrt((p.x-old.x)^2+(p.z-old.z)^2)*1000/(now-old.at)
+                if speed>=0.35 and speed<=2.6 then
+                    s.assigned=s.assigned+1
+                    slot={index=s.assigned,x=p.x,z=p.z,model=p.model,kind=p.kind}
+                    s.slots[p.id]=slot
+                end
+            end
+            if slot and slot.at~=now then
+                slot.at=now
+                append(s,now,string.format('I %d %d %s %d %.5f %.5f',now-s.started,slot.index,
+                    p.kind,continuous and 1 or 0,p.x-slot.x,p.z-slot.z))
+            end
+            if state~=s then return end
+            pending[p.id]={x=p.x,y=p.y,z=p.z,at=now,model=p.model,ordinary=ordinary,attack=p.attack,impact=p.impact}
+        end
+    end
+    for id,slot in pairs(s.slots) do
+        if not seen[id] then
+            append(s,now,string.format('X %d %d',now-s.started,slot.index))
+            s.slots[id]=nil
+            if state~=s then return end
+        end
+    end
+    s.pending=pending
+end
+
+local function transforms(id)
+    local root=level.get_attachment('zonem_population_'..id)
+    local body=root and root:get_attachment('body')
+    if body and root:get_visible() and body:get_visible() then
+        return root:get_transform().c,body:get_transform().c
+    end
+end
+
+local function sample(now)
+    local s=scope(now)
+    if not s or (s.frame and now-s.frame<33) then return end
+    s.frame=now
+    for id,t in pairs(s.slots) do
+        local ok,a,b=pcall(transforms,id)
+        if ok and a and b and finite(a.x) and finite(a.z) and finite(b.x) and finite(b.z) then
+            append(s,now,string.format('F %d %d %.5f %.5f %.5f %.5f',now-s.started,t.index,
+                b.x-t.x,b.z-t.z,a.x-t.x,a.z-t.z))
+            if state~=s then return end
+        end
+    end
+    if #s.lines>0 and now-s.flushed>=500 and not flush(s,now) then state,retired=nil,s.run end
+end
+
+function on_game_start()
+    if installed then return end
+    local frame,accept=zonem_render.frame,zonem_render.accept_population
+    installed=true
+    function zonem_render.frame(now)
+        frame(now)
+        pcall(sample,now)
+    end
+    function zonem_render.accept_population(rows,now)
+        accept(rows,now)
+        pcall(remember,rows,now)
+    end
+end

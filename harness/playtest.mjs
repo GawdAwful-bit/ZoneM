@@ -21,6 +21,7 @@ import net from 'node:net';
 import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { stageNpcReactionLive, armNpcReactionLive, verifyNpcReactionLive } from './npc-reaction-live.mjs';
+import { createMixedNpcWalkTrace, mixedWalkTraceWindowMs, validateMixedNpcWalkTrace } from './npc-walk-trace-mixed.mjs';
 import { recoveredFromHit } from './reaction.mjs';
 import { observeCreatureShot, creatureHitFxFlag, creatureHitFxFile, validateCreatureHitFxOptions, supportedCreatureHitFx,
   readCreatureHitFxReceipts, readCreatureHitFxCommand, observeCreatureHitFxWorker,
@@ -42,6 +43,7 @@ const { values } = parseArgs({
     rejoin: {type:'boolean',default:false},
     mixed: {type:'string'},
     'mixed-seconds': {type:'string'},
+    'walk-trace': {type:'boolean',default:false},
     loadout: {type:'boolean',default:false},
     'loadout-l85': {type:'boolean',default:false},
     'loadout-shotgun': {type:'boolean',default:false},
@@ -70,6 +72,7 @@ const { values } = parseArgs({
     'lethal-pair': { type: 'boolean', default: false },
     'shot-revisions': { type: 'boolean', default: false },
     'shot-evaluation': { type: 'boolean', default: false },
+    'lethal-actor': { type:'boolean', default:false },
     'shot-squads': { type: 'boolean', default: false },
     worker: { type: 'string' },
     darkscape: { type: 'string' },
@@ -114,6 +117,11 @@ if (values.garbage && (!values.worker || values.combat || values.mutant || value
   throw Error('Use --garbage with --worker and private test identities');
 if (values['peer-light']) {
   if(!values.patrols) throw Error('Use --peer-light with --patrols and a compatible worker');
+}
+if (values['lethal-actor']) {
+  const allowed=new Set(['alpha','bravo','server','worker','native','background','lethal-actor']);
+  if (!values.native || Object.entries(values).some(([key,value])=>value && !allowed.has(key)))
+    throw Error('Use --lethal-actor alone with two private --native clients');
 }
 const lethalPair = values['lethal-pair'];
 const shotSquads=values['shot-squads'];
@@ -195,6 +203,11 @@ if(values['mixed-trips']!==undefined && (!values.mixed || !values.garbage || !Nu
 const zoneAtMs=Array.from({length:trips-1},(_,i)=>Math.floor((i+1)*mixedSeconds*1000/trips));
 if(zoneAtMs.some(ms=>ms===mixedSeconds*500 || ((values['mixed-restart'] || mixedHardStop) && ms===Math.floor(mixedSeconds*2000/3))))
   throw Error('Travel coincides with an interruption. Choose a different trip count.');
+const walkTrace=values['walk-trace'];
+if (walkTrace) validateMixedNpcWalkTrace({
+  native:values.native,mixed:values.mixed,durationMs:mixedSeconds*1000,zoneAtMs,
+  restart:values['mixed-restart'] || mixedHardStop,
+});
 const mixed=values.mixed && (await import('./mixed-soak.mjs')).planMixedSoak(Number(values.mixed));
 const started = Date.now();
 const report = resolve('artifacts', 'playtest-' + started);
@@ -208,6 +221,13 @@ const clients = ['alpha', 'bravo'].map((id) => ({
 }));
 if (clients[0].path === clients[1].path) throw Error('Use separate test installations');
 const load = (file) => import(pathToFileURL(file).href);
+let lethalActor;
+if (values['lethal-actor']) {
+  mkdirSync(report,{recursive:true});
+  const {stageLethalActor}=await import('./lethal-actor.mjs');
+  lethalActor=stageLethalActor({disposable:true,source:clients[1].path,report});
+  clients[1].path=lethalActor.out;
+}
 let shotObserver;
 if (values['shot-revisions']) {
   mkdirSync(report, { recursive: true });
@@ -327,10 +347,14 @@ async function issue(c, cmd) {
   await check(c.id + ' ' + cmd, () => c.actor.command === seq);
 }
 const [a, b] = clients;
+const mixedLog=join(report,'mixed-soak.ndjson');
+const mixedWalk=walkTrace ? createMixedNpcWalkTrace(join(a.path,'Game'),{
+  disposable:true,log:mixedLog,output:join(report,'alpha-npc-walk-trace.txt'),signal,
+}) : undefined;
 let trackedNpc;
 const hostFrames = [];
 const both = () => matches(a, b) && matches(b, a);
-const result = { ok: false, checks, stats: [] };
+const result = { ok: false, checks, stats: [], ...(mixedWalk && { walkTrace:mixedWalk.report }) };
 let compactWatch;
 let host, worker, simulation, motionTimer, relay, storyWorld, removeStashWorker;
 let crashHost,crashWorkerRoots;
@@ -672,6 +696,7 @@ try {
       c.stopPacing=stagePacing(join(c.path,'Game'));
       writeFileSync(join(c.dir,'pacing.flag'),'',{flag:'wx'});
     }
+    if (c===a) mixedWalk?.stage();
     c.launch=()=>c.controller
       .play(file, {
         ...(shotObserver && c === clients[0] && { shotRevisionProbe: shotObserver.observer.client }),
@@ -833,11 +858,14 @@ try {
       });
     }
     try {
+      mixedWalk?.start();
       result.mixed=await runMixedSoak({plan:mixed,relay,server:host.server,localInvites:local,humans:clients,
-        output:join(report,'mixed-soak.ndjson'),disposable:true,protectObservers:values['mixed-protect'],signal,durationMs:mixedSeconds*1000,restartServer,
+        output:mixedLog,disposable:true,protectObservers:values['mixed-protect'],signal,durationMs:mixedSeconds*1000,restartServer,
+        ...(mixedWalk?.report.status==='waiting-for-steady' && {churnEveryMs:mixedWalkTraceWindowMs}),
         ...(crashHost && {verifyRestartWelcome:crashHost.verifyWelcome}),
         ...(travelPlan && {zoneLevels:travelPlan.zoneLevels,zoneAtMs,zoneTimeoutMs:180000,restartTimeoutMs:150000,maxHumanRetries:10})});
     } finally {
+      await mixedWalk?.finish();
       // A late start on timeout still belongs to this test. Let outer cleanup see it.
       await restarting?.catch(()=>{});
       if (finishUsage) {
@@ -1169,7 +1197,16 @@ try {
             existsSync(file) && readFileSync(file,'utf8').split('\n').some(l=>l.startsWith('peer '+a.id+' wpn_pm ') && l.includes(' gait '));
         },6000);
       }
-      await issue(b, 'downplayer');
+      const strike = lethalActor?.arm();
+      try {
+        await issue(b, 'downplayer');
+        if (strike) await check('Monolith hit caused the native knockout',()=>{
+          result.lethalActor=strike.read();
+          return result.lethalActor?.verified===true && result.lethalActor.command===b.actor.command;
+        });
+      } finally {
+        strike?.close();
+      }
       await check(
         'death callback intercepted and teammate sees zero HP',
         () =>
@@ -1884,6 +1921,15 @@ try {
   control.abort();
   await relay?.close();
   await Promise.allSettled(clients.map((c) => c.task));
+  if (mixedWalk) {
+    await mixedWalk.finish();
+    mixedWalk.cleanup();
+    if (!mixedWalk.report.ok) {
+      result.ok=false;
+      process.exitCode=1;
+      console.error('NPC walk trace '+mixedWalk.report.status+': '+(mixedWalk.report.error ?? 'Probe cleanup failed'));
+    }
+  }
   try { await routeTrial?.cleanup(); }
   catch (err) { result.ok=false; result.routeCleanupError=err.message; process.exitCode=1; console.error(err.message); }
   for(const c of clients){ c.joints?.close(); c.removeJoints?.(); c.removeStash?.(); c.removeProjection?.(); c.removeLoadout?.(); c.removeStashUse?.(); }

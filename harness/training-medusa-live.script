@@ -3,9 +3,11 @@ local run, mode = "__MEDUSA_RUN__", "__MEDUSA_MODE__"
 local task_id, map = "task_fanat_training_1", "l01_escape"
 local dialog, done_info = "fanat_training_artefact_taken", "fanat_training_artefact_taken_done"
 local fanatic, village = "esc_2_12_stalker_fanat", "esc_2_14_village_kmb_restr"
+local village_visit = "visit_esc_2_12_village_kmb_restr"
 local epoch, actor_id, medusa_id, expected_boxed
 local detector_id, box_id, boxed_id, carried_condition
 local sequence, last, current_status = 0
+local last_pda
 local installed, failed, pickup, picked, pack, talk, closed, informed, companion
 local detector_slot_at, holster_at, show_at, draw_started, battery_at, battery_id, aim_at
 local show_attempts, detector_status = 0, nil
@@ -87,30 +89,71 @@ local function inventory_condition(item)
     return math.floor(value * 10000 + 0.5)
 end
 
-local function pda(actor, title, target)
-    if actor:get_task_state(task_id) ~= task.in_progress then return false end
+local function pda_token(value)
+    if type(value) == "number" and value >= 0 and value <= 65535 and value % 1 == 0 then return value end
+    if type(value) == "string" and #value <= 64 and value:match("^[a-zA-Z0-9_%-]+$") then return value end
+    return "-"
+end
+
+local function title_hex(text)
+    if type(text) ~= "string" or #text == 0 then return "-" end
+    return (text:sub(1, 128):gsub(".", function(byte) return string.format("%02x", byte:byte()) end))
+end
+
+local function pda(actor, phase, title, target)
+    local state = actor:get_task_state(task_id)
     local native = actor:get_task(task_id, true)
     local lua_task = task_manager.get_task_manager().task_info[task_id]
-    if not native or native:get_id() ~= task_id or not actor:is_active_task(native) or
-        not lua_task or lua_task.stage ~= 0 or lua_task.status ~= "selected" or lua_task.current_title ~= title then return false end
-    local text = native:get_title()
-    if text ~= title and text ~= game.translate_string(title) then return false end
-    if target == "-" then
-        return not lua_task.current_target and native:get_map_object_id() == 65535 and
-            (native:get_map_location() or "") == ""
+    local native_task = native and native:get_id()
+    local active = native and actor:is_active_task(native)
+    local text = native and native:get_title()
+    local native_target = native and native:get_map_object_id()
+    local native_spot = native and native:get_map_location() or ""
+    local lua_target = lua_task and lua_task.current_target
+    local expected_id = target ~= "-" and get_story_object_id(target) or nil
+    local result = "match"
+    if state ~= task.in_progress then result = "native-state"
+    elseif native_task ~= task_id then result = "native-task"
+    elseif not active then result = "active-task"
+    elseif not lua_task or lua_task.stage ~= 0 or lua_task.status ~= "selected" then result = "lua-state"
+    elseif lua_task.current_title ~= title then result = "lua-title"
+    elseif text ~= title and text ~= game.translate_string(title) then result = "native-title"
+    elseif target == "-" then
+        if lua_target or native_target ~= 65535 then result = "target-id"
+        elseif native_spot ~= "" then result = "map-spot" end
+    elseif not expected_id or get_object_story_id(expected_id) ~= target then result = "story-id"
+    elseif lua_target ~= expected_id or native_target ~= expected_id then result = "target-id"
+    elseif native_spot ~= "secondary_task_location" then result = "map-spot" end
+
+    local row = table.concat({"medusa-pda-v1", run, epoch, mode, phase, result,
+        has_alife_info(village_visit) and 1 or 0, has_alife_info(done_info) and 1 or 0,
+        title, target, pda_token(expected_id), pda_token(native_task), pda_token(state), active and 1 or 0,
+        pda_token(lua_task and lua_task.stage), pda_token(lua_task and lua_task.status),
+        pda_token(lua_task and lua_task.current_title), pda_token(lua_target), title_hex(text),
+        pda_token(native_spot), pda_token(native_target)}, " ") .. "\nEND\n"
+    if row ~= last_pda then
+        write("pda", row)
+        last_pda = row
     end
-    local id = get_story_object_id(target)
-    return id and get_object_story_id(id) == target and lua_task.current_target == id and
-        native:get_map_object_id() == id and native:get_map_location() == "secondary_task_location"
+    return result == "match"
 end
 
 local function frame(actor, phase, title, target, item)
-    if not pda(actor, title, target) then status("waiting-native-pda-" .. phase); return false end
+    if not pda(actor, phase, title, target) then status("waiting-native-pda-" .. phase); return false end
     sequence = sequence + 1
-    write("out", table.concat({"medusa-v1", run, epoch, mode, sequence, phase, title, target,
+    write("out", table.concat({"medusa-v2", run, epoch, mode, sequence, phase, title, target,
         actor_id, medusa_id, box_id or "-", boxed_id or expected_boxed or "-",
-        item and inventory_condition(item) or "-"}, " ") .. "\nEND\n")
+        item and inventory_condition(item) or "-", has_alife_info(village_visit) and 1 or 0}, " ") .. "\nEND\n")
     return true
+end
+
+local function returned_frame(actor, item)
+    -- The stock village restrictor can fire while the actor is still beside
+    -- Fanatic. Its higher-priority branch points back to the same NPC.
+    if has_alife_info(village_visit) then
+        return frame(actor, "returned", "task_fanat_training_1_7", fanatic, item)
+    end
+    return frame(actor, "returned", "task_fanat_training_1_6", village, item)
 end
 
 local function usable_vertex(id)
@@ -379,7 +422,7 @@ local function update()
         if not item or not has_alife_info(done_info) or (original and original:section_name() == "af_medusa") then
             refuse("restored-boxed-medusa-or-dialogue-missing"); return
         end
-        frame(actor, "returned", "task_fanat_training_1_6", village, item)
+        returned_frame(actor, item)
         return
     end
     if not pickup then
@@ -426,7 +469,7 @@ local function update()
         elseif now - talk > 12000 then refuse("native-medusa-dialogue-incomplete")
         else status("waiting-stock-medusa-phrase") end
     end
-    if closed then frame(actor, "returned", "task_fanat_training_1_6", village, item) end
+    if closed then returned_frame(actor, item) end
 end
 
 function on_game_start()
