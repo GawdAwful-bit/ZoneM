@@ -60,15 +60,22 @@ public static class ServerPacks
     // Export only files from the resolved add-ons. No base scripts, keys, worlds or original game data.
     public static PackExport Export(string modules, string set, string baseLayout, string parent)
     {
+        var game = Path.GetDirectoryName(Path.GetFullPath(baseLayout))!;
+        parent = Path.GetFullPath(parent);
+        foreach (var source in new[] { game, Path.GetFullPath(modules) })
+        {
+            var relative = Path.GetRelativePath(source, parent);
+            if (!Path.IsPathRooted(relative) && relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar))
+                throw new InvalidDataException("Choose an export folder outside the game and Modules folders.");
+        }
         var selected = new Dictionary<string,string>();
         var layout = Modules.Collect(modules, set, baseLayout, selected);
         if (selected.Count == 0) throw new InvalidOperationException("Select a set with at least one module.");
-        var root = DirectoryAt(Path.GetFullPath(parent));
+        var root = DirectoryAt(parent);
         var stage = DirectoryAt(Path.Combine(root, ".export-" + Guid.NewGuid().ToString("N")));
         try
         {
             var assets = new List<PackAsset>();
-            var game = Path.GetDirectoryName(Path.GetFullPath(baseLayout))!;
             var copy = Path.Combine(game, "zm_" + layout.Fingerprint[..20]);
             foreach (var name in selected.Keys.Order(StringComparer.Ordinal))
             {
@@ -94,7 +101,8 @@ public static class ServerPacks
         finally { if (Directory.Exists(stage)) Directory.Delete(stage,true); }
     }
 
-    static async Task Copy(HttpClient http, Uri url, Stream output, long limit, CancellationToken cancel)
+    static async Task Copy(HttpClient http, Uri url, Stream output, long limit, CancellationToken cancel,
+        Action<int>? received = null)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         timeout.CancelAfter(TimeSpan.FromMinutes(15));
@@ -114,6 +122,7 @@ public static class ServerPacks
             if (n == 0) break;
             if ((length += n) > limit) throw new InvalidDataException("Download exceeds declared size.");
             await output.WriteAsync(buffer.AsMemory(0,n), timeout.Token);
+            received?.Invoke(n);
         }
         if (response.Content.Headers.ContentLength is long declared && declared != length)
             throw new InvalidDataException("Incomplete download.");
@@ -154,6 +163,14 @@ public static class ServerPacks
         cancel.ThrowIfCancellationRequested();
         if (!File.Exists(marker) && !approve(preview)) throw new OperationCanceledException("Server mods declined.");
         int finished = 0;
+        long downloaded = 0;
+        void Report(int n)
+        {
+            long current = Interlocked.Add(ref downloaded,n);
+            const int unit = 1024 * 1024;
+            if (current / unit != (current - n) / unit)
+                progress.Report($"Downloading mods · {current / unit:N0} of {preview.Missing / (double)unit:N1} MiB");
+        }
         await Parallel.ForEachAsync(missing, new ParallelOptions { CancellationToken=cancel, MaxDegreeOfParallelism=4 },
             async (file, token) =>
             {
@@ -162,7 +179,7 @@ public static class ServerPacks
                 try
                 {
                     await using (var output = new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None,81920,true))
-                        await Copy(http,new Uri(url,blob),output,file.Bytes,token);
+                        await Copy(http,new Uri(url,blob),output,file.Bytes,token,Report);
                     if (!await Matches(temp,file,token)) throw new InvalidDataException("Failed integrity check for " + file.Path);
                     token.ThrowIfCancellationRequested();
                     File.Move(temp,Path.Combine(cache,blob),true);

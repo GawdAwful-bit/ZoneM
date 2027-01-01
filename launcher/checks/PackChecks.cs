@@ -69,6 +69,8 @@ static class PackChecks
             Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
             File.Copy(inputFile,dest);
         }
+        foreach (var invalid in new[] { Path.Combine(host,"gamedata"), Path.Combine(mods,"packages") })
+            await Fails(() => Task.FromResult(ServerPacks.Export(mods,"city",hostLayout,invalid)));
         var export = ServerPacks.Export(mods,"city",hostLayout,Path.Combine(root,"Publish"));
         var manifest = File.ReadAllText(Path.Combine(export.Directory,"manifest.json"));
         Check(Directory.GetFiles(export.Directory).Length == 13 && !manifest.Contains("coop_srv") &&
@@ -140,6 +142,13 @@ static class PackChecks
             try
             {
                 var window = new MainWindow(home,client,Approve);
+                var packages = Enumerable.Range(1,256).Select(i => $"module{i}@1.0.0").ToArray();
+                var review = new PackReviewWindow(new PackReview(address.Address, new Uri(Url), new string('a',64),
+                    packages, 300, 90000000, 8, 23000000));
+                Check(((TextBox)review.FindName("SourceUrl")).Text == Url &&
+                    ((TextBlock)review.FindName("ContentsList")).Text.Split('\n').SequenceEqual(packages),
+                    "review omitted source or required packages");
+                review.Close();
                 SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
                 var button=(Button)window.FindName("Join");
                 var status=(TextBlock)window.FindName("Status");

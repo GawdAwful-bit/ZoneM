@@ -7,7 +7,7 @@ using System.Text.RegularExpressions;
 
 namespace ZoneM;
 
-// Local, explicitly selected packages only. No scripts are ever executed by ZoneM.
+// Local packages and approved server assets share one layout builder. Only the game executes scripts.
 public static class Modules
 {
     public const string Stock = "Stock RayLink";

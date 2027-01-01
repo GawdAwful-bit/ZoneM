@@ -88,16 +88,7 @@ public partial class MainWindow : Window
 
     Server Current() => Server.Parse(Label.Text, Address.Text, string.IsNullOrWhiteSpace(ModsUrl.Text) ? null : ModsUrl.Text.Trim());
 
-    bool Review(PackReview pack)
-    {
-        var names = string.Join(", ", pack.Packages.Take(8)) + (pack.Packages.Length > 8 ? " …" : "");
-        return MessageBox.Show(this, $"Server  {pack.Server}\nSource  {pack.Source.Host}\n\n{names}\n\n" +
-            $"{pack.Files} files including {pack.Scripts} Lua scripts\n" +
-            $"Download  {pack.Missing / 1048576.0:N2} MiB    Total  {pack.Bytes / 1048576.0:N2} MiB\n\n" +
-            "Mods can run code in Anomaly. Only approve content from a host you trust. " +
-            "ZoneM will ask again if the manifest changes.\n\nTrust and install this set?",
-            "Server mods", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
-    }
+    bool Review(PackReview pack) => new PackReviewWindow(pack) { Owner = this }.ShowDialog() == true;
 
     void CancelTransfer(object sender, RoutedEventArgs e) => transfer?.Cancel();
 

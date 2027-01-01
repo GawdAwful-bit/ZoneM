@@ -29,9 +29,14 @@ ZoneM runs Freeplay on a narrow [RayLink server fork](server/README.md). RayLink
 - [x] [Export the server set](launcher/ui/ServerPacks.cs), including resolved dependencies and assets, for static HTTPS hosting. Advertise a manifest with the public listing or save its link with a private address.
 - [x] On selection, show the source, size and script count. Verify downloads, reuse unchanged files and build an isolated matching layout before Join. Keep stock mode available for servers without a manifest.
 - [x] [Exercise the WPF selection and Join path](launcher/checks/PackChecks.cs) with a capture client, distinct host and player directories and an in-memory HTTP handler. Covered incomplete downloads, unsafe paths, changes between servers, cache repair and rollback. The audio, model, AI and graphics fixtures test file delivery only.
-- [ ] Once the baseline passes, design optional housing, global chat in PDA Messages and first-join character creation using existing Anomaly and RayLink interfaces.
+- [x] Deploy the optional manifest field to the directory. Six directory checks and both advertiser checks passed. Download the [example](modules/demo/manifest.json) over HTTPS into a separate b102 client. Both ends produced the same layout fingerprint. A repeat used the cache. An offline update fetched only one changed file. No game server was started.
+- [x] Design [housing, global chat in PDA Messages and first-join character creation](modules/DESIGNS.md) using existing Anomaly and RayLink interfaces.
 
-## 5. Distribution and server-specific work
+## 5. Optional modules and distribution
 
+- [ ] Connect RayLink chat to PDA Messages. Verify one entry per echo and keyboard focus for the composer.
+- [ ] Customize the native first-join form. Verify one submission and no prompt for returning characters.
+- [ ] Add housing with server-checked ownership, entry and storage. Enable purchases after recovery and double-charge checks.
+- [ ] Verify delivery of all three together, updates and switching to a different server.
 - [ ] Restore launcher updates from compatible ZoneM release packages.
-- [ ] Use native administration interfaces where needed. Add housing, businesses and PDA missions as separate opt-in modules after the framework is usable.
+- [ ] Use native administration interfaces where needed. Keep businesses and PDA missions separate and opt-in.

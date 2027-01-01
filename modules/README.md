@@ -1,16 +1,29 @@
-# ZoneM modules
+# ZoneM server mods
 
-A module is a local Anomaly add-on. RayLink's own mod support handles gameplay, content compatibility and replication. ZoneM resolves dependencies and builds a separate filesystem layout. It runs no additional game server. Treat scripts as executable code. Install only reviewed files from people you trust. The public browser cannot supply or enable modules.
+## Join a modded server
 
-## First module
+Select a **Public** or **Saved** listing marked **Server mods**. For an unlisted server, enter its address and paste the operator's HTTPS manifest URL into **Server mod link**. Use **Save address** to keep both. Selecting a linked server fetches the manifest and contacts its file host, which can see your IP address.
 
-The launcher starts in **ZoneM Freeplay** without optional packages. Use **New set** to open the local package folder, reload packages, select modules and save a named set. The launcher resolves exact dependencies and checks the layout before saving. Additional sets always include the freeplay policy. **Stock RayLink** bypasses it only for connecting to ordinary upstream servers.
+Check the source URL, package versions, script count and size. Only click **Trust and install** for a publisher you trust. ZoneM remembers approval for that exact server, URL and manifest. A new manifest requires approval, even if the version labels are unchanged. Mods can run code inside the game. Hashes check integrity against the manifest. They cannot establish who authored it or whether its contents are safe.
 
-1. Put a folder named **Modules** next to ZoneM.exe, using the structure below. The launcher package already includes the optional example.
-2. Use the same RayLink build, set and package files on the server and participating clients. Start ZoneM after adding sets. Choose **example** under **Server modules**.
-3. On the server PC, click **Prepare server layout** and select the original RayLink filesystem file used by the server, such as `fsgame_server.ltx`. Use the displayed `-fsltx zm_….ltx` argument in the existing dedicated command, replacing its previous filesystem argument. Keep all other options as they were. ZoneM does not start or stop the server.
-4. On each client, choose the same set before clicking **Join server**. The optional example only writes a line to the game log when Anomaly calls `on_game_start`.
-5. To remove optional packages, select **ZoneM Freeplay** and prepare its matching server layout. This does not roll back any changes a mod makes to a world. Back up a world before introducing gameplay mods.
+ZoneM downloads missing files, checks the finished layout and leaves **Join server** to you. Join checks again for updates. Cancel, a bad download or a different base blocks that launch. Retry on the same listing. If a generated layout was modified, close the game and move only that layout aside before retrying. Switching to a listing without a link restores the local module picker.
+
+## Publish a set
+
+1. Start with the same b102 build as your players. Choose **New set…** to pick local packages, or select the bundled **example**. Leave the server mod link blank. See [Freeplay setup](../server/README.md) for the dedicated server.
+2. Select **Export server mods…** and choose an empty destination outside the game and Modules directories. Use the displayed `-fsltx` flag on the matching dedicated installation. For an existing custom server filesystem, use **Prepare server layout…** with the original LTX and the same set on that server. Back up the world before changing stateful modules.
+3. Upload **only the contents of the export folder** to a static HTTPS directory. Upload the hash-named `.bin` files first, then `manifest.json`. Serve the exact bytes with HTTP 200, without redirects, login, compression or query strings. Use a public DNS name that resolves to public IPv4 on port 443. Keep the URL under 321 characters. Use a stable URL and configure the host to revalidate the manifest.
+4. Share the address and URL directly for private play. For a public listing, run the companion next to the running dedicated instance.
+
+```powershell
+./Advertise.ps1 -Name "My server" -Mods "https://mods.example.com/freeplay/manifest.json"
+```
+
+The public directory advertises the URL. The operator supplies file hosting. Everything uploaded is public, including scripts and configuration. Keep secrets and private server settings outside packages. Only distribute content you have permission to share.
+
+For updates, bump the changed package and its references, re-export, prepare the corresponding server layout and switch the manifest with the server update. Keep old files available for rollback. To revert, restore both the old manifest and matching server layout. World changes may need a backup.
+
+## Package authoring
 
 ```text
 Modules/
@@ -40,7 +53,32 @@ A package declares its own ID, version and dependencies in module.json. For a de
 
 Use lowercase IDs starting with a letter. Additional letters, digits, hyphens and underscores are allowed up to 40 characters. Only one version of each package can be installed at a time. Use a new version whenever you change the package.
 
-Allowed additions are lowercase `scripts/*.script` and `configs/**/*.ltx` or `.xml` files under gamedata. Prefix names with your package ID to avoid conflicts. Prefer RayLink's existing mod conventions such as `configs/coop_compat_<id>.ltx` and stock script callbacks. There is no custom packet, account, persistence or gameplay layer. Dependency resolution controls inclusion, not the engine's callback execution order.
+### Supported gamedata additions
+
+| Folder | Formats | Examples |
+| --- | --- | --- |
+| scripts | .script at the root | Lua callbacks, AI logic and UI |
+| configs | .ltx, .xml | Entity definitions, behavior, UI and localization |
+| sounds | .ogg, .thm | Dialogue and effects |
+| textures | .dds, .thm, .seq | Skins and icons |
+| meshes | .ogf, .omf, .dm | Models and motion libraries |
+| anims | .anm, .anms | Animation data |
+| particles | .pe, .pg | Particle assets |
+| shaders | .ps, .vs, .gs, .hs, .ds, .h, .s | Renderer-specific shader sources |
+
+Use ordinary relative paths, lowercase folder roots and lowercase script names. Prefix files with the package ID. Use engine-ready data and existing callbacks. For a custom NPC package, include a compatible creature definition, model, motion library, textures, sounds and an initialization script. Register the definition and route spawn decisions through the world authority. Avoid independently spawning on each client. File delivery alone cannot register a new class or replicate new behavior. Native DLLs, executables, arbitrary archives and replacement engine builds are excluded.
+
+Follow the [Anomaly gamedata layout](https://robe127.github.io/stalker-anomaly-modding-guide/getting-started/gamedata-structure/) and [Actor Editor guide](https://anomaly-modding-book.netlify.app/docs/modding-tools/sdk/actor-editor) for asset preparation. Use the pinned [RayLink mod API](https://github.com/GawdAwful-bit/ZoneM-RayLink/blob/25553a6be7e34913ba214c1251c296881c85a008/docs/COOP_API.md) for host requests, callbacks and persistence, including `configs/coop_compat_<id>.ltx` routing when needed. The [FiveM resource manifest](https://docs.fivem.net/docs/scripting-reference/resource-manifest/) informed explicit package dependencies. ZoneM resolves exact versions for inclusion. The engine controls execution order.
+
+## Transfer and limits
+
+[Example manifest](https://github.com/GawdAwful-bit/ZoneM/blob/main/modules/demo/manifest.json) · [Launcher tests](https://github.com/GawdAwful-bit/ZoneM/blob/main/launcher/checks/PackChecks.cs) · [Module designs](DESIGNS.md)
+
+Format 1 lists resolved package versions, relative paths, byte counts, SHA-256 digests and a matching layout fingerprint. A file comes from `<hash>.bin` beside the manifest. The launcher checks cached files and fetches up to four missing files at a time. Only the add-ons are exported. The layout fingerprint also covers the local loose gamedata and verified Freeplay edits.
+
+Limit each manifest to 4 MiB, 256 packages and 16,000 files. Each file can be up to 1 GiB and the expanded set up to 8 GiB. Allow room for both the cache and the prepared layout. The design avoids archive extraction and restricts paths and network destinations following [Microsoft archive guidance](https://learn.microsoft.com/dotnet/standard/io/zip-tar-best-practices) and [OWASP network request guidance](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html).
+
+`ServerMods/files` next to ZoneM.exe holds the reusable download cache. Removing `ServerMods/approved` while the launcher is closed resets trust decisions. Removing the whole cache also forces fresh downloads.
 
 ## Isolation
 
