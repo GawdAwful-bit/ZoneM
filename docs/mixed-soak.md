@@ -1,5 +1,28 @@
 # Mixed playtest soak
 
+## January 1 mixed endurance pass
+
+All 25 playtest checks passed on Windows. The original memory growth did not recur. After 125 minutes of load, both real games entered Garbage, shared the worker, returned to Cordon independently with their sessions intact and exited cleanly. Only one simulation ran per visited map in each server lifetime.
+
+Use the [paired playtest](playtest.md) with disposable Alpha, Bravo, dedicated, Cordon and Garbage directories and these switches on the fe78881 harness.
+
+```
+--native --background --lag --mixed 32 --mixed-seconds 7500 --mixed-trips 5 --mixed-protect --mixed-restart
+```
+
+Both games ran the [experimental Monolith build](native-usage.md#experimental-packet-ownership) before the later creature mapping expansion. The dedicated package predates the automatic texture change. Both disposable workers used `texture_lod 4`. The client settings were unchanged. The extra compact observer was off. TLS traffic on loopback had a 60 ms delay each way and a 128 KiB/s limit per shaped connection. Admin protection kept the two observers alive through the run, including re-entry. This test measures continuity and memory. It cannot establish survival, combat capacity or WAN performance.
+
+| File | SHA-256 |
+| --- | --- |
+| Client AnomalyDX11.exe | `6541374C97DB9472E5BB3DA311D9234A804E49A16FED665DED6CD3B76F37C1E3` |
+| Client zonem.script | `E8FF0E584A203E9C55DE32B5D1EB5755AB526C2994FADB4FA9275189CB8D10F2` |
+| Packaged src/server.mjs | `17BA809267E6D8FB442A39C4D08118991FEB15EC113A6E914B896BB3F656BDC5` |
+
+- Both observers saw all 30 simulated players moving. The run completed 458 individual reconnects. All connections recovered in 4.92 seconds after the shared outage and 30.77 seconds after a coordinated server restart. Each real game logged seven retries and three welcomes. The first Garbage load took 24.83 seconds and the first after restart took 18.17 seconds. Two more simulated trips used warm workers. The fifth round trip was the real pair.
+- The two server lifetimes together recorded 1,239,918 movement updates, zero rejected updates, no module errors, six skipped snapshots and nine tick overruns. The longest tick was 242.64 ms. Both games recorded 15 ms p95 update intervals. The maxima were 2,487 and 2,593 ms and two and three telemetry batches were missed. Investigate these stalls separately. Update timing does not measure display presentation.
+- The process sampler recorded 2,490 samples for each client over 7,506.59 seconds. Alpha rose from 4,770.25 to 4,808.44 MiB and Bravo from 4,800.72 to 4,864.45 MiB in private memory. Neither exceeded its ending value. Average CPU was 0.865 and 0.870 cores. Combined private memory peaked at 17,554.56 MiB when all four processes were present. Free system disk reached a minimum of 8.44 GiB with the 8 GiB stop enabled. Keep the reserve enabled.
+- Use the [previous memory comparison](#december-31-endurance-result) and the [reference paths](native-usage.md) for context. CoP and Monolith engine stats and xrRazom's performance probe measure internal work. The external sampler follows native process identities across restarts. A forced crash without a completed save is a separate recovery test.
+
 ## December 31 endurance result
 
 Windows, two hidden DX11 clients from the 0.6.5 test packages with the earlier 1888bbc renderer, 30 synthetic movers, two independent Anomaly workers, compact snapshots, 60 ms delay in each direction and a 128 KiB/s limit per shaped connection. This was a local simulation of network conditions. Run a disposable native pair with `--mixed 32 --mixed-seconds 7500 --mixed-trips 5 --mixed-restart --native --background --lag --compact` and two disposable worker paths as below. The changes in 0788f56 and d18a64d were made during this run and are excluded from its evidence.
