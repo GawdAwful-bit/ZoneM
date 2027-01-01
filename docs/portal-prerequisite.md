@@ -1,0 +1,41 @@
+# Stock portal prerequisites
+
+The offline catalogue joins the stock spawn records, trigger logic, patrol handoffs, faction discovery table, and dialogue actions. It lists all 124 enabled cross-map native changers and 101 scripted sections. It uses pinned local Anomaly 1.5.3 extractions and can replay the completed native tour to mark crossings already observed.
+
+```powershell
+$env:TEMP = $env:TMP = 'E:\ZoneM\.local\temp98'
+$trace = (Get-Content -Raw .local/portal250/report.json | ConvertFrom-Json).trace
+node harness/portal-prerequisite.mjs --summary --native-trace $trace
+node harness/portal-prerequisite.mjs --next --native-trace $trace
+node harness/portal-prerequisite.mjs --route val_space_restrictor_to_labx18 --native-trace $trace
+node harness/portal-prerequisite.mjs --native-trace $trace --output .local/portal-prerequisites.json
+```
+
+Run from `E:\ZoneM`. Omit `--native-trace` to examine stock inputs without marking any crossing as observed. `--route` accepts a scripted ID or a native changer name. `--portal-dir`, `--unpacker`, and `--audit` select alternate local copies of the same stock inputs and geometry audit. `--output` creates a new file. The CLI opens no game or worker.
+
+## What the catalogue found
+
+- The 32-leg default-discovery trace verifies 30 distinct native changers. Among the remaining 94, 65 have indexed scripted prerequisites, the Lab X-8 exit has a bound lift control, and 28 still lack a verified normal approach. The production catalogue supplies 82 exact scripted associations. Fifteen omitted scripted sections have one same-map, same-destination native candidate close to the authored drop coordinates. Some of those waypoint records have an invalid or different-map graph vertex. These candidates require a live patrol and trigger check before a crossing can count. [Stock geometry audit](portal-batch.md) · [Native tour evidence](portal-gated-drive.md#january-1-native-runs)
+- `txr_routes.scan_route` uses the saved start faction and falls back to `general` when the group is unknown. The stock UI also accepts the per-route `routes_<id>` discovery state. The LTX `enable` line is recorded because the production gate and the default-tour harness use it. The UI's `enable` conditional is commented out in the pinned stock script. This catalogue excludes open-all-routes from progression evidence. [Existing default-tour gate](portal-gated-batch.md)
+- A `buy_route` entry records the exact XML phrase, Lua precondition, action, and price key. The stock dialogue requires at least one route still available. The route-specific guard requires either endpoint to be the current or a registered map, no discovered direction in the pair, and enough money. The selected action opens the stock pair and takes payment. The catalogue lists buyer dialogue profiles from five checked maps. The actor still needs a reachable NPC that offers the dialogue in the current game.
+- The story entries preserve dialogue-level gates and the phrase branches leading to the action. For example, `hb_hernandez_search_labs_dialog` requires `dialogs.actor_true_isg` and `lttz_hb_isg_breakthrough`, and checks that `hb_hernandez_search_labs_dialog_done` is absent. Phrase 7 invokes `dialogs_lostzone.unlock_routes_labs`. Using `mlr_strelok_item_01` in `itms_manager.actor_on_item_use` is another stock discovery path for Dark Valley to X-18. The pinned spawn has no direct placement for this item, so its acquisition remains a gameplay check.
+- The bound `pri_space_restrictor_to_labx8` uses ordinary route discovery and the `pri_b306_actor_lc_walk` handoff. Phrase 48 in `buy_route` opens Outskirts–X-8 for 8,000 RU. The generator tutorial can grant `pri_b306_lift_generator_used`, followed by `pri_b306_lift_generator_started`. A separate stock entry-button file checks that flag and `zat_a23_labx8_key`. The pinned spawn has neither a binding to that button file nor a direct key placement. The stock exit button is bound and follows `lx8_actor_walk`. Its key checks are commented out.
+
+## Next native checks
+
+1. Use the stock `buy_route` dialogue for the 8,000 RU Marsh–Agroprom pair. Both source maps were reached in the native tour, and both directions have production associations. The two route IDs are `mar_space_restrictor_to_agroprom_1` and `agr_space_restrictor_to_marsh_1`. Agroprom–Yantar and Garbage–Wild Territory have the same type of reciprocal opportunity. `--next` lists the exact purchase phrases. A follow-up observer needs to prove the actual stock purchase or story action, then accept the stock saved-discovery check. The default-discovery driver currently requires `scan_route` success and cannot validate these paid crossings.
+2. Check `val_space_restrictor_to_tc` from the already reached Dark Valley side. It is a remaining `general` default direction with a production association. The stock return `tc_space_restrictor_to_darkvalley` has a matching physical candidate and unresolved handoff metadata. Verify that return in a separate disposable test before planning an unattended round trip.
+3. After reaching Outskirts through stock play, verify the paid or Hernandez dialogue path into Lab X-8 and the bound stock lift exit. The unbound entry-button logic needs runtime binding and item acquisition evidence before it can serve as a rehearsal. For the remaining native-only records, locate the ordinary actor approach and record any intervening NPC, door or quest state. Enabled and silent spawn flags describe the changer. They do not establish that the actor can reach it from an ordinary start.
+
+## Reference comparison and verification
+
+- CoP PvP `CLevelChanger::feel_touch_new` sends the authored `M_CHANGE_LEVEL` after living actor contact. `xrServer::OnMessage` calls `game->change_level` before broadcasting, and `Level::ClientReceive` reconnects the client. This match path supplies transition ownership and cleanup. It has no equivalent of Anomaly's route discovery dialogue. [CoP changer](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/level_changer.cpp#L112) · [CoP server](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/xrServer.cpp#L536) · [CoP client](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/Level_network_messages.cpp#L297)
+- xrRazom `xrr_intercept_level_change` suppresses peer requests during loading. `xrr_level_handle_peer_request` validates the game vertex and injects the engine message into the host's shared level change. That path provides no independent proof of the peer's route purchase or quest state. ZoneM uses separate workers and resolves the arrival from the server catalogue. [xrRazom host and peer](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom/net/xrr_net_level_change.cpp#L220) · [ZoneM travel handling](../src/server.mjs)
+- In pinned Monolith, `CLevelChanger::feel_touch_new` dispatches the actual native changer, and `CALifeUpdateManager::change_level` emits the Lua packet callback before saving. The stock scripts own discovery, item use and quest progression before that point. The catalogue uses those references to distinguish static prerequisites from observed crossings. [Monolith changer](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/level_changer.cpp#L107) · [Monolith packet callback](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/alife_update_manager.cpp#L175)
+
+```powershell
+$env:ZONEM_PORTAL_PREREQUISITE_TRACE = $trace
+node --test --test-concurrency=1 test/portal-prerequisite.test.mjs test/portal-gated-batch.test.mjs test/portal-coverage.test.mjs
+```
+
+The tests cover ambiguous spawn matching, dialogue and condition parsing, the pinned catalogue and completed trace, paid route evidence, and active Lab X-8 entry and exit conditions. The tool checks a bounded set of pinned scripts. It cannot infer every door, spawn condition, overwritten flag, or NPC availability from an authored changer. A native gameplay check is still needed for every route listed as a candidate.
