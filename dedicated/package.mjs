@@ -88,6 +88,8 @@ for (const file of [
   'receipt-recovery.mjs',
   'simulation.mjs',
   'squad-publication.mjs',
+  'squad-copy-fence.mjs',
+  'squad-seed-store.mjs',
   'training.mjs',
   'training-boars.mjs',
   'food.mjs',

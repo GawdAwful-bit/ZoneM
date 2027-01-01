@@ -99,7 +99,9 @@ function authorizedClaims(authority, worker, rows, evidence, enrollment) {
 }
 
 /** Compose the existing story registry with a native, frame-bound squad publication gate. */
-export function createSquadPublication({ authority, storyRegistry } = {}) {
+export function createSquadPublication({ authority, storyRegistry, copyFence } = {}) {
+  if (copyFence !== undefined && typeof copyFence?.permits !== 'function')
+    throw new TypeError('Expected a verified squad copy fence');
   if (typeof authority?.observeRoster !== 'function' || typeof authority?.revision !== 'function')
     throw new TypeError('A durable squad authority is required');
   const workers = new Map();
@@ -123,7 +125,10 @@ export function createSquadPublication({ authority, storyRegistry } = {}) {
         if (claimed.size >= maxClaimedIds) throw Error('Managed worker squad evidence capacity exceeded');
         claimed.add(id);
       }
-      const accepted = storyRegistry ? storyRegistry.project(storyHandle, rows) : rows;
+      // Check seed ownership before story arbitration and auto-enrollment.
+      // Keep the complete evidence map for duplicate and roster conflicts.
+      const eligible = copyFence ? rows.filter(row => copyFence.permits(handle, row, evidence.get(row.id))) : rows;
+      const accepted = storyRegistry ? storyRegistry.project(storyHandle, eligible) : eligible;
       const allowed = [];
       const revisions = authorizedClaims(authority, handle, accepted, evidence, enrollment);
       for (const row of accepted) {
@@ -147,7 +152,7 @@ export function createSquadPublication({ authority, storyRegistry } = {}) {
         const target = row.target === 'actor' || ids.has(row.target) ? row.target : '-';
         const projected = Object.freeze({ ...row, target,
           ...(meta.group && { storyKey: meta.key, migrationRevision: meta.stamp }) });
-        draft.set(row.id, { ...meta, projected });
+        draft.set(row.id, { ...meta, projected, proof: copyFence && evidence.get(row.id) });
         return projected;
       });
     }
@@ -158,6 +163,7 @@ export function createSquadPublication({ authority, storyRegistry } = {}) {
       if (!meta || meta.projected !== row) return false;
       try {
         if (storyRegistry && !storyRegistry.isCurrent(storyHandle, meta.row)) return false;
+        if (copyFence && !copyFence.permits(handle, meta.row, meta.proof)) return false;
         if (!meta.group) return true;
         const next = pending?.evidence.get(row.id);
         if (pending && (!next?.signature || meta.key !== `squad:${next.group}:${next.member}`)) return false;

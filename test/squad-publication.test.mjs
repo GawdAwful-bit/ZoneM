@@ -396,3 +396,84 @@ test('automatic enrollment requires every stock tag from this worker boot and su
   assert.equal(current.get('npc1',3), undefined);
   assert.equal(authority.revision(id, owner), 1);
 });
+
+test('seed bindings precede story claims, preserve duplicate checks and revoke cached targets',async t=>{
+  const {createSquadCopyFence}=await import('../src/squad-copy-fence.mjs');
+  const {authority}=fixture(t);
+  const clone={level:'l02_garbage',world:key('2'),epoch:epoch('2')};
+  const section='sim_default_stalker_0';
+  const copyFence=createSquadCopyFence({authority,branches:[owner,clone],cohorts:[{
+    group:squad.id, roster:squad.members.map((member,i)=>({member,engineId:102+i,section}))
+  }]});
+  const seen=[];
+  const storyRegistry={attach:level=>level,isCurrent:()=>true,project(level,rows) {
+    seen.push(rows.map(r=>r.id));
+    return rows;
+  }};
+  const gate=createSquadPublication({authority,copyFence,storyRegistry});
+  const source=attachSquadPopulation(gate,owner), other=attachSquadPopulation(gate,clone);
+  const member='e102_123';
+  const actor=(id,tag)=>row(id,tag).replace(' s stock ',' s '+section+' ');
+  const witness=row('local','-',member);
+  const canonical=actor(member,proof(squad.commander));
+  assert.ok(other.ingest(frame(1,[actor(member,'-'),actor('e103_456',proof(squad.members[1])),witness],clone.epoch),1));
+  assert.deepEqual(seen.at(-1),['local']);
+  assert.equal(other.get(member,1),undefined);
+  assert.equal(other.get('local',1).target,'-');
+  assert.ok(source.ingest(frame(1,[canonical,witness],owner.epoch),1));
+  assert.equal(source.get('local',1).target,member);
+  // A rejected row claiming the same member still invalidates the duplicate.
+  assert.ok(source.ingest(frame(2,[canonical,actor('e999_123',proof(squad.commander)),witness]),2));
+  assert.equal(source.get(member,2),undefined);
+  assert.ok(source.ingest(frame(3,[canonical,witness]),3));
+  assert.ok(source.get(member,3));
+  assert.ok(authority.begin(squad.id,{source:owner,destination:clone,expectedRevision:1,checkpoint:'1'.repeat(64)}));
+  assert.equal(source.get(member,4),undefined);
+  // The raw row remains the immutable host observation. Only the scene
+  // exposed to other players should scrub its now-unavailable target.
+  assert.equal(source.get('local',4).target,member);
+  const visible=source.view({level:owner.level,x:0,y:0,z:0},4);
+  assert.deepEqual(visible.map(row=>[row.id,row.target]),[['local','-']]);
+  assert.equal(other.get(member,4),undefined);
+  assert.throws(()=>createSquadPublication({authority,copyFence:{}}),/copy fence/);
+});
+
+test('story world restores the verified branch filter before the first worker frame',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'zonem-seed-world-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const file=join(dir,'world.sqlite');
+  const authority=openSquadAuthority(file);
+  const roots=['cordon','garbage'].map(prefix=>{
+    const root=mkdtempSync(join(dir,prefix));
+    writeFileSync(join(root,'.zonem-host'),'ZoneM host worker\n');
+    return root;
+  });
+  const branches=['l01_escape','l02_garbage'].map((level,i)=>authority.worker(level,roots[i]));
+  authority.register(squad,branches[0]);
+  authority.close();
+  const section='sim_default_stalker_0';
+  const roster=squad.members.map((member,i)=>({member,engineId:102+i,section}));
+  const squadSeed={branches,cohorts:[{group:squad.id,roster}]};
+  assert.throws(()=>openStoryWorld(file,{squadSeed}),/require squadTracking/);
+  for(const seed of [squadSeed,undefined]){
+    const story=openStoryWorld(file,{squadTracking:true,squadSeed:seed});
+    try {
+      for(const [index,worker] of branches.entries()){
+        const boot=epoch(String(index+1));
+        const {squadBinding}=story.forWorker(worker.level,roots[index],boot);
+        const population=attachSquadPopulation({forWorker:()=>squadBinding},worker);
+        try {
+          const member='e102_123';
+          const actor=tag=>row(member,tag).replace(' s stock ',' s '+section+' ');
+          assert.ok(population.ingest(frame(1,[actor('-'),row('other','-')],boot),1));
+          assert.equal(population.get(member,1),undefined);
+          assert.ok(population.get('other',1));
+          assert.ok(population.ingest(frame(2,[actor(proof(squad.commander))],boot),2));
+          assert.equal(Boolean(population.get(member,2)),index===0);
+        } finally {population.close()}
+      }
+    } finally {story.close()}
+    assert.throws(()=>openStoryWorld(file),/managed squads/);
+    assert.throws(()=>openStoryWorld(file,{squadTracking:true,squadSeed:{...squadSeed,branches:branches.slice(0,1)}}),/retain/);
+  }
+});

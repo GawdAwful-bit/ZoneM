@@ -1,3 +1,4 @@
+import { openSquadSeedFence } from './squad-seed-store.mjs';
 import { openSquadAuthority } from './squad-authority.mjs';
 import { createSquadPublication } from './squad-publication.mjs';
 import {stockCatalogue} from './story-catalogue.mjs';
@@ -11,18 +12,22 @@ const sectionToken = /^[a-zA-Z0-9_.-]{1,96}$/;
 const validToken = (value, pattern) => typeof value === 'string' && value !== '-' && pattern.test(value);
 const validNative = (value) => Number.isInteger(value) && value >= 0 && value < 0xffffffff && value !== 65535;
 
-export function openStoryWorld(databasePath,{squadTracking=false}={}) {
+export function openStoryWorld(databasePath,{squadTracking=false,squadSeed}={}) {
+  if(squadSeed!==undefined && !squadTracking) throw Error('Squad seeds require squadTracking');
+  let authority;
   const db = new DatabaseSync(databasePath, { timeout: 5000 });
   try {
     if (db.prepare('PRAGMA journal_mode = WAL').get().journal_mode !== 'wal')
       throw Error('Story ownership requires a durable SQLite database in WAL mode');
     db.exec('PRAGMA synchronous = FULL');
     const registry = openMigration(db, stockCatalogue);
-    if(!squadTracking && db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='squad_authority'").get()
-        && db.prepare('SELECT 1 FROM squad_authority LIMIT 1').get())
+    if(!squadTracking && (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='squad_seed_fence'").get() ||
+        (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='squad_authority'").get()
+        && db.prepare('SELECT 1 FROM squad_authority LIMIT 1').get())))
       throw Error('This world has managed squads. Enable squadTracking before starting.');
-    const authority=squadTracking ? openSquadAuthority(databasePath) : undefined;
-    const publication=authority && createSquadPublication({authority,storyRegistry:registry});
+    authority=squadTracking ? openSquadAuthority(databasePath) : undefined;
+    const copyFence=authority && openSquadSeedFence(db,authority,squadSeed);
+    const publication=authority && createSquadPublication({authority,storyRegistry:registry,copyFence});
     let closed = false;
     return {
       registry,
@@ -41,7 +46,7 @@ export function openStoryWorld(databasePath,{squadTracking=false}={}) {
       },
     };
   } catch (error) {
-    db.close();
+    try { authority?.close() } finally { db.close() }
     throw error;
   }
 }

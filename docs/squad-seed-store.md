@@ -1,0 +1,29 @@
+# Persist the common-seed squad fence
+
+`openSquadSeedFence(db, authority, seed)` loads one versioned common-seed catalogue from the managed world SQLite database and returns the [squad copy fence](squad-copy-fence.md). The catalogue keeps native seed bindings available after process restart even when a copied NPC comes online with a new lifetime key or missing squad tags. `db` is the existing `DatabaseSync` connection and `authority` is the squad authority open against that same database. With no seed input and no stored catalogue, the call returns `undefined` without creating a table or changing the world database.
+
+Call it at managed world startup after opening squad authority and before opening publication. Initial `seed` is trusted controller evidence from a verified common checkpoint. The controller supplies every admitted initial branch and the original complete roster with native slots and stock sections, plus exact seed lifetime keys where available. The store verifies the branch world and level bindings in `squad_workers`, and the fence verifies the group memberships and current owners against squad authority. Pass the returned fence into the squad publication binding.
+
+```js
+const fence = openSquadSeedFence(db, authority, {
+  branches: [source, independentCopy], // { level, world }
+  cohorts: [{ group, roster }], // roster entries have member, engineId, section, optional lifetime
+});
+```
+
+On ordinary restart omit `seed`. To extend an installed catalogue, pass all stored branches and the new descendants with exactly the same cohorts and member bindings. Replay compares canonical values, so ordering can change. Every added worker must be directory-bound at its supplied level, and its recorded `squad_world_checkpoint_targets` ancestry must reach a stored branch through the supplied set. A reservation allows the fence to cover the receiver before it can publish. Ownership still depends on successful checkpoint adoption and the existing native publication checks. Keep the retired and independent branches in the catalogue so their known copies remain fenced. [Authority and reservation protocol](squad-world-checkpoint.md)
+
+The first install and each extension commit under a single SQLite writer transaction. A conflicting replay, an unbound world, broken ancestry, malformed metadata, or missing authoritative roster causes the call to throw. Treat that as a startup blocker for the managed world. A failed extension preserves the previous catalogue. The store uses the world DB's existing backup unit. Managed backup and restore with a populated seed catalogue, multi-controller startup, and a native publication run still need verification. The controller remains responsible for proving the initial seed and keeping the saved branch membership current before publishing any descendants. This store has no worker or client input path.
+
+## Reference decisions and verification
+
+- Original CoP `CALifeStorageManager::load` restores each saved object ID through `PerformIDgen` before registering the object. `xrServer::Process_event_ownership` checks the acting client and changes parentage in that server before broadcast. `PerformMigration` returns with no cross-match persistence. ZoneM stores verified shared-seed bindings because each managed worker loads its own native registry. [CoP ID restore](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/alife_storage_manager.cpp#L98) · [CoP ownership](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/xrServer_process_event_ownership.cpp#L48) · [CoP migration](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/xrServer_perform_migration.cpp)
+- xrRazom claims the host squad row on the peer before it links the members. `xrr_on_alife_save` saves the peer DB with the native save and `xrr_on_alife_ids_restored` rebinds after the native generator has restored its IDs. That path follows one host registry. ZoneM instead retains the common-seed bindings in the same SQLite DB as authority and checks the directory-bound forks individually. [xrRazom squad binding](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom/sync/xrr_squad_rows.cpp#L169) · [xrRazom save and restore](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom/net/xrr_net_level_change.cpp#L998)
+- Pinned Monolith `CALifeStorageManager::save` serializes the object and ALife registries together, and `load` restores the original IDs within the loaded registry. The existing controller verifies the native generation and Marshal pair for an ownership transfer. The seed store reuses its persisted worker and reservation bindings. [Monolith save](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/alife_storage_manager.cpp#L46) · [Monolith reload](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/alife_storage_manager.cpp#L136) · [Native cohort evidence](squad-cohort-live.md)
+
+```powershell
+$env:TEMP = $env:TMP = 'E:\ZoneM\.local\temp98'
+node --test --test-concurrency=1 test/squad-seed-store.test.mjs test/squad-copy-fence.test.mjs test/squad-world-checkpoint.test.mjs test/squad-publication.test.mjs
+```
+
+The fixtures use an actual SQLite world and the existing squad authority connections. They cover empty-world no-write behavior, exact replay, reopen after ownership changes, reserved and unrelated workers, immutable roster bindings, corrupted metadata, and rollback after an injected SQLite write failure. The reservation fixtures verify admission into the fence before any native process starts.
