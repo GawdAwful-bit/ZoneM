@@ -32,8 +32,19 @@ function pinned(path, expected) {
 
 export function renderTradeStartMenu(stock, tag) {
   need(stamp.test(tag) && sha256(stock) === menuHash, 'Expected tagged pinned stock main menu');
+  const menu = stock.toString('latin1');
+  const begin = menu.indexOf('function main_menu:StartGame()');
+  const end = menu.indexOf('\nend', begin);
+  need(begin >= 0 && end > begin, 'Expected stock new-game dispatcher');
+  const start = menu.slice(begin, end + 1);
+  const handoff = /(\texec_console_cmd\("start server\(all\/single\/alife\/new\) client\(localhost\)"\)\r?\n)\texec_console_cmd\("main_menu off"\)\r?\n$/;
+  need(handoff.test(start), 'Expected stock start and immediate menu close');
+  // The adapter runs inside CDialogHolder::OnFrame. Closing synchronously
+  // clears the holder's lists mid-update. The queued KERNEL:start already
+  // closes the menu when CApplication handles it outside that traversal.
+  const safeMenu = menu.slice(0, begin) + start.replace(handoff, '$1') + menu.slice(end + 1);
   const source = readFileSync(new URL('./portal-trade-start-menu.script', import.meta.url), 'utf8');
-  return Buffer.concat([stock, Buffer.from('\n' + source.replace('__TRADE_START_TAG__', tag), 'utf8')]);
+  return Buffer.concat([Buffer.from(safeMenu, 'latin1'), Buffer.from('\n' + source.replace('__TRADE_START_TAG__', tag), 'utf8')]);
 }
 
 export function stockMenuBoot(boot, options) {

@@ -1048,24 +1048,30 @@ local function mark_receipt(file,state)
     return f:close() and ok
 end
 
+-- Keep a receipt across scene resets if the bridge loses the native ACK.
+-- This table lives only in the current game. Fresh games restore from the server.
+local delivered_loot = {}
 local function receive_loot(t,acks)
     local id,scope=t[2],t[7]
-    local key='r'..id
     local persistent=scope and scope~='-'
     if persistent and (#id~=36 or #scope~=69 or not id:match('^[a-f0-9%-]+$') or not scope:match('^[a-f0-9%-]+$')) then return end
-    if not won[key] then
-            won[key]='applying'
-            local before=read_file('test.flag',1024) and native_inventory()
-            local ok,reason=grant_native(t[3],number(t[4]),number(t[5]),number(t[6]))
-            if not ok then printf('ZoneM item delivery failed %s',tostring(reason))
-            else won[key]='done' end
-            if before then
-                local n=before.items[t[3]] or 0
-                local amount=number(t[4])*math.max(1,number(t[6]))
-                loot_probe={section=t[3],before=n,expected=n+amount,ok=ok,reason=reason}
-            end
+    local receipts=persistent and delivered_loot or won
+    local key=persistent and (scope..id) or ('r'..id)
+    local signature=persistent and table.concat(t,' ',3,6) or 'done'
+    if not receipts[key] then
+        -- An interrupted or failed grant must not be retried on this actor.
+        receipts[key]=true
+        local before=read_file('test.flag',1024) and native_inventory()
+        local ok,reason=grant_native(t[3],number(t[4]),number(t[5]),number(t[6]))
+        if not ok then printf('ZoneM item delivery failed %s',tostring(reason))
+        else receipts[key]=signature end
+        if before then
+            local n=before.items[t[3]] or 0
+            local amount=number(t[4])*math.max(1,number(t[6]))
+            loot_probe={section=t[3],before=n,expected=n+amount,ok=ok,reason=reason}
+        end
     end
-    if persistent and won[key]=='done' then acks[#acks+1]='l '..id end
+    if persistent and receipts[key]==signature then acks[#acks+1]='l '..id end
 end
 
 local function loot_current(id)

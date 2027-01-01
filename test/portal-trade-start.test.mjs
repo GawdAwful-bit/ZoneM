@@ -9,6 +9,7 @@ const mainPath = '.local/unpacker/scripts/scripts/ui_main_menu.script';
 const stock = { skip: !existsSync(mainPath) || !existsSync('.local/portal-batch/combined-coverage.json') };
 const actorValues = '0 1000 10 7500 11 8400 12 8500';
 const menuValues = 'stalker rookie_village st_diff_1 st_econ_1 1000 1000 0';
+const stockStartMethod = /^function main_menu:StartGame\(\)\r?\n[\s\S]+?^end\r?$/m;
 
 test('removes the worker bootstrap and requires immutable creation and checkpoint evidence', () => {
   const switched = stockMenuBoot(['-fsltx', 'zonem-fs.ltx', '-start', 'server(all/single/alife/new)', 'client(localhost)'],
@@ -67,23 +68,40 @@ for (const mode of ['normal', 'wrong-price', 'extra-location']) {
   test(`stock menu adapter uses native selection callbacks with ${mode}`, stock, async () => {
     const original = readFileSync(mainPath);
     const overlay = renderTradeStartMenu(original, tag);
-    assert.ok(overlay.subarray(0, original.length).equals(original));
+    const stockText = original.toString('latin1');
+    const originalMethod = stockStartMethod.exec(stockText)[0];
+    const stagedMethod = stockStartMethod.exec(overlay.toString('latin1'))[0];
+    assert.equal(stagedMethod, originalMethod.replace(/^\texec_console_cmd\("main_menu off"\)\r?\n/m, ''));
+    const patched = Buffer.from(stockText.replace(originalMethod, stagedMethod), 'latin1');
+    assert.ok(overlay.subarray(0, patched.length).equals(patched));
     const lua = await Lua.create();
     try {
       lua.ctx.fullMenu = overlay.toString('latin1');
-      lua.ctx.source = overlay.subarray(original.length).toString('utf8');
+      lua.ctx.source = overlay.subarray(patched.length).toString('utf8');
+      lua.ctx.stagedMethod = stagedMethod;
       lua.ctx.tag = tag;
       lua.ctx.mode = mode;
       await lua.doString(String.raw`
         assert(loadstring(fullMenu))
         local files = {arm=tag..'\n'}
         local updates, starts, choices = 0, 0, {}
+        local in_update, pending_start, kernel_closes = false, false, 0
         function getFS() return {update_path=function(_,_,leaf) return leaf:match('portal%-trade%-start%-(.*)%.txt') end} end
         function io.open(name, access)
           if access == 'rb' and not files[name] then return end
           return {read=function() return files[name] end, write=function(_,data) files[name]=data; return true end, close=function() return true end}
         end
         function alife() return nil end
+        function device() return {pause=function(_,value) assert(in_update and value==false) end} end
+        function exec_console_cmd(command)
+          if command=='main_menu off' then
+            assert(not in_update, 'menu closed while the native dialog holder is updating')
+            kernel_closes=kernel_closes+1
+          else
+            assert(in_update and command=='start server(all/single/alife/new) client(localhost)' and not pending_start)
+            pending_start=true
+          end
+        end
         level={present=function() return false end}
         axr_main={config={}}
         USE_MARSHAL=true
@@ -105,15 +123,23 @@ for (const mode of ['normal', 'wrong-price', 'extra-location']) {
           assert(self.points_left>=0); choices[#choices+1]=item.section
           table.insert(self.CC.inventory.cell,item); table.remove(self.CC.loadout.cell,index)
         end
-        function menu:OnStartGame() assert(self.points_used==1000 and self.points_left==0); starts=starts+1 end
+        function menu:OnStartGame()
+          assert(self.points_used==1000 and self.points_left==0)
+          starts=starts+1
+          main_menu:StartGame()
+        end
         main_menu={Update=function() updates=updates+1 end,OnButton_new_game=function(self) self.new_game_dlg=menu end}
+        assert(loadstring(stagedMethod))()
         assert(loadstring(source))()
+        in_update=true
         main_menu:Update(); main_menu:Update()
+        in_update=false
+        if pending_start then exec_console_cmd('main_menu off') end -- CApplication::OnEvent(eStart)
         assert(updates==2)
         if mode=='normal' then
-          assert(starts==1 and choices[1]=='wpn_svt40' and choices[2]=='wpn_bm16')
+          assert(starts==1 and kernel_closes==1 and choices[1]=='wpn_svt40' and choices[2]=='wpn_bm16')
           assert(files.menu==tag..' stalker rookie_village st_diff_1 st_econ_1 1000 1000 0\n')
-        else assert(starts==0 and files.error==tag..' stock-character-creation-refused\n') end
+        else assert(starts==0 and kernel_closes==0 and files.error==tag..' stock-character-creation-refused\n') end
       `);
     } finally { lua.global.close(); }
   });

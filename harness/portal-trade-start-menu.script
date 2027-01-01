@@ -1,4 +1,5 @@
 -- Append to the pinned main menu in the disposable Game only.
+-- The staged StartGame queues the stock kernel event, which closes the menu after this frame update.
 local trade_start_tag = '__TRADE_START_TAG__'
 local trade_start_attempted = false
 local trade_start_update = main_menu.Update

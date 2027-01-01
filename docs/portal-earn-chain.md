@@ -4,6 +4,8 @@ The opt-in chain runs three disposable DX11 workers one at a time. The first cre
 
 Use a new work directory on E: and an archived stock DX11 Game directory. Run from `E:\ZoneM` with the pinned local stock extracts. `--timeout-ms` accepts 10,000–180,000 milliseconds and defaults to 120,000 per native phase. Each worker writes its own `report.json` under `start`, `earn`, or `purchase`. A nonzero exit leaves the reports completed so far. On success the command prints the purchase report path. Ctrl+C from the same console marks the chain interrupted and prevents the next phase from starting.
 
+The first rehearsal stopped in character creation with native worker exit `0xC0000005`. The stock menu handoff now leaves the close to the engine's queued start event. The chain reports a nonzero start-worker exit next to the failed checkpoint message and preserves the start report for diagnosis. Retry in a fresh work directory. The sale and purchase phases still require the verified starter checkpoint and the actual 8,000 RU stock quote and debit. [Menu handoff evidence](portal-trade-start.md#stock-menu-handoff-failure)
+
 ```powershell
 $env:TEMP = $env:TMP = 'E:\ZoneM\.local\temp98'
 $source = 'E:/Test/DisposableZoneM/Game'

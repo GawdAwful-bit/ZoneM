@@ -16,6 +16,12 @@ function stopped(report) {
   return report?.stop?.code === 0 && report.stop.signal === null && report.stop.lockReleased === true;
 }
 
+function workerExit(report) {
+  const code = report?.stop?.code;
+  if (!Number.isInteger(code) || code === 0 || code < -0x80000000 || code > 0xffffffff) return '';
+  return ` (worker exit 0x${(code >>> 0).toString(16).toUpperCase()}, see start/report.json)`;
+}
+
 async function nativeStage(name, args, reportPath) {
   const script = fileURLToPath(new URL(`./portal-${name}.mjs`, import.meta.url));
   const code = await new Promise((done, fail) => {
@@ -44,7 +50,7 @@ export async function runTradeChain({ source, work, timeoutMs = 120000, signal, 
   const checkpoint = start?.checkpoint;
   const save = join(saveFolder(startDir), `${checkpoint?.stem}.scop`);
   if (start?.ok !== true || !stopped(start) || !saveStem.test(checkpoint?.stem) || !matchesPath(checkpoint.save, save) || checkpoint.cash !== 1000)
-    throw Error('Fresh stock start did not produce a stopped 1,000 RU trade checkpoint');
+    throw Error('Fresh stock start did not produce a stopped 1,000 RU trade checkpoint' + workerExit(start));
 
   const earnDir = join(work, 'earn');
   const earn = await run('earn', earnDir, ['--save', save, '--sell']);

@@ -39,6 +39,9 @@ test('chains only the fresh stock save and newly funded checkpoint', async () =>
 
 for (const [name, change, message, phases] of [
   ['failed creation', r => { r['trade-start'].ok = false; }, /Fresh stock start/, 1],
+  ['native creation access violation', r => {
+    r['trade-start'] = { ok: false, stop: { code: 0xC0000005, signal: null, lockReleased: true } };
+  }, /worker exit 0xC0000005, see start\/report\.json/, 1],
   ['unrelated starting save', r => { r['trade-start'].checkpoint.save = join(work, 'other.scop'); }, /Fresh stock start/, 1],
   ['shortfall', r => { r.earn.trade.status = 'shortfall'; r.earn.trade.quote = 6999; }, /No sale was made/, 2],
   ['quote only', r => { r.earn.trade.status = 'quote'; }, /qualifying sale/, 2],
