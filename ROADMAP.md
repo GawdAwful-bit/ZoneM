@@ -108,7 +108,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Verify [compact scene recovery](docs/network-timing.md) after delayed and irregular transport with two real bridges and generated actor reports.
 - [x] Validate [compact NPC updates on both real clients](docs/network-timing.md#two-native-clients-on-065) across ten TLS sessions with forced transport loss, server restart, movement, a shared death, both search prompts and a single loot winner.
 - [x] [Replay measured NPC motion](docs/pacing-replay.md) and exercise the updated position blending on two native clients in a crowd.
-- [x] Add [native walking traces](docs/npc-walk-trace.md) during 32-player mixed runs. Compare true attachment motion with distinct native NPC updates. The live measurement remains pending.
+- [x] Add [native walking traces](docs/npc-walk-trace.md) during 32-player mixed runs. The [instrumented travel run](docs/mixed-stalls.md#instrumented-32-session-recovery) completed all 27 paired checks and recovered from controller loss in 30.59 seconds. The walking probe recorded no tracks at the northern exit, leaving the overall run unsuccessful. A separate populated run is needed.
 - [ ] Verify movement and combat timing over the internet, including visible frame pacing.
 
 - [x] Pin Monolith MT 2026.12.26 and independently load the Cordon graph and static collision files on the server. Keep game data outside source and release archives.
