@@ -1,0 +1,212 @@
+-- Disposable test driver. The source restriction, stock UI and engine own travel.
+local tag = '__DRIVE_TAG__'
+local routes = __DRIVE_ROUTES__
+local active, key, pressing, installed, failed, dialog, accepted, checking
+
+local function path(name)
+    return getFS():update_path('$app_data_root$', 'zonem/portal-drive-' .. name .. '.txt')
+end
+
+local function read(name)
+    local file = io.open(path(name), 'rb')
+    if not file then return end
+    local text = file:read(256)
+    file:close()
+    if text and #text < 256 then return text end
+end
+
+local function write(name, line)
+    local file = assert(io.open(path(name), 'wb'))
+    assert(file:write(line))
+    assert(file:close())
+end
+
+local function release()
+    if pressing then
+        pressing = false
+        level.release_action(key)
+    end
+end
+
+local function stop(reason)
+    if failed then return end
+    failed = true
+    pcall(release)
+    write('error', tag .. ' ' .. reason .. '\n')
+end
+
+local function find(name)
+    local match
+    for _, entry in pairs(db.storage) do
+        local object = entry.object
+        if object and object:name() == name then
+            if match then return end
+            match = object
+        end
+    end
+    return match
+end
+
+local function pose(x, y, z)
+    return vector():set(x, y, z)
+end
+
+local function distance(a, b)
+    local x, y, z = a.x-b.x, a.y-b.y, a.z-b.z
+    return math.sqrt(x*x + y*y + z*z)
+end
+
+local function graph_floor(x, y, z)
+    local vertex = level.vertex_id(pose(x, y, z))
+    if type(vertex) ~= 'number' or vertex < 0 or vertex >= 4294967295 then return end
+    local p = level.vertex_position(vertex)
+    if p and math.abs(p.y-y) <= 3 and math.abs(p.x-x) <= 0.65 and math.abs(p.z-z) <= 0.65 then return p end
+end
+
+local function approach(zone, route)
+    local x, y, z = route.trigger[1], route.trigger[2], route.trigger[3]
+    local center
+    for _, dy in ipairs({0, -2, -4, 2, -6}) do
+        local point = graph_floor(x, y+dy, z)
+        if point and zone:inside(point) then center = point; break end
+    end
+    if not center then return end
+    -- Try the side away from the handoff first. Follow neighboring native
+    -- navigation cells and require room outside the live restriction volume.
+    local directions = {{-1,0}, {0,-1}, {0,1}, {1,0}}
+    local hx, hz = route.handoff[1]-x, route.handoff[3]-z
+    table.sort(directions, function(a,b) return a[1]*hx+a[2]*hz < b[1]*hx+b[2]*hz end)
+    for _, d in ipairs(directions) do
+        local last, outside = center, nil
+        for offset = 0.5, 16, 0.5 do
+            local p = graph_floor(center.x+d[1]*offset, last.y, center.z+d[2]*offset)
+            if not p or math.abs(p.y-last.y) > 0.45 or distance(p, last) > 1.4 then break end
+            if zone:inside(p) then outside = nil else outside = outside or offset end
+            if outside and offset - outside >= 2.5 then return p, center end
+            last = p
+        end
+    end
+end
+
+local function launch_leg(actor, step, route)
+    local zone = (type(get_story_object) == 'function' and get_story_object(route.id)) or find(route.id)
+    local changer = find(route.changer)
+    if not zone or not changer then return end -- Allow stock binders to finish coming online.
+    if not changer:is_level_changer_enabled() then stop('named-changer-disabled'); return end
+    if level.top_input_receiver() or zone:inside(actor:position()) then stop('source-already-in-prompt-or-trigger'); return end
+    if alife_storage_manager.get_state().opened_routes == true then stop('open-all-routes-active'); return end
+    local faction = mlr_utils.load_var('routes_faction')
+    if not route.known[faction or ''] then faction = 'general' end
+    if not route.groups[faction] then stop('default-discovery-group-ineligible'); return end
+    local start, aim = approach(zone, route)
+    if not start then stop('no-stock-approach'); return end
+    write('reserved-' .. step, tag .. '\n')
+    active = { step = step, route = route, start = start, aim = aim, since = time_global(), phase = 'settle', stable = 0 }
+    -- The one test placement is on the source map, outside the stock shape.
+    actor:set_actor_position(start)
+end
+
+local function drive()
+    if read('quit') == tag .. '\n' then release(); get_console():execute('quit'); return end
+    if failed or not db.actor or device().precache_frame > 0 then return end
+    local actor, now, map = db.actor, time_global(), level.name()
+    if not actor:alive() or actor:get_current_holder() then stop('actor-unavailable'); return end
+    local command = read('arm')
+    local step = command and tonumber(command:match('^' .. tag .. ' ([12])\n$'))
+    local route = step and routes[step]
+    if not route or map ~= route.from then return end
+    if active and active.phase == 'submitted' and step == active.step + 1 and map == active.route.to then active = nil end
+    if not active then
+        if read('reserved-' .. step) ~= tag .. '\n' then launch_leg(actor, step, route) end
+        return
+    end
+    if active.step ~= step or active.phase == 'submitted' then return end
+    if level.top_input_receiver() then stop('unexpected-source-dialog'); return end
+    if now - active.since > 12000 then stop('native-approach-timed-out'); return end
+    local p = actor:position()
+    if active.phase == 'settle' then
+        if active.last_time and now - active.last_time < 120 then return end
+        active.last_time = now
+        active.stable = active.previous and distance(active.previous, p) < 0.06 and active.stable + 1 or 0
+        active.previous = pose(p.x, p.y, p.z)
+        if active.stable < 3 then return end
+        local zone = (type(get_story_object) == 'function' and get_story_object(route.id)) or find(route.id)
+        if not zone or zone:inside(p) or distance(p, active.start) > 0.65 then stop('placement-did-not-settle-outside'); return end
+        write('approach-' .. step, tag .. '\n')
+        active.phase = 'walk'
+    end
+    local dx, dz = active.aim.x-p.x, active.aim.z-p.z
+    if dx*dx+dz*dz < 0.04 then stop('stock-trigger-did-not-fire'); return end
+    actor:set_actor_direction(-pose(dx, 0, dz):getH(), 0)
+    if not pressing then pressing = true; level.press_action(key)
+    else level.hold_action(key) end
+end
+
+local function confirmation_candidate(npc, args)
+    local id = npc and npc:name()
+    if id and id:find(tostring(npc:id()), 1, true) then id = get_object_story_id(npc:id()) or id end
+    local route = active.route
+    return id == route.id and level.name() == route.from and not level.top_input_receiver() and db.actor and
+        npc:inside(db.actor:position()) and not (args and (args[1] or args[2])) and
+        alife_storage_manager.get_state().opened_routes ~= true
+end
+
+local function confirm(npc, expected)
+    local shown = expected and accepted and dialog and dialog:IsShown() and level.top_input_receiver()
+    checking, dialog = nil, nil
+    if not shown then stop('stock-confirmation-not-verified'); return end
+    local route = active.route
+    local bound = npc:spawn_ini()
+    local settings = ini_file('sr_teleport_sections.ltx')
+    local changer = find(route.changer)
+    if not bound or bound:r_string_ex('logic', 'cfg') ~= 'scripts\\sr_teleport_logic.ltx' or
+        settings:r_string_ex(route.id, 'enable') ~= 'true' or settings:r_string_ex(route.id, 'path') ~= route.path or
+        settings:r_string_ex(route.id, 'position') or settings:r_string_ex(route.id, 'item') or
+        not changer or not changer:is_level_changer_enabled() or
+        distance(patrol(route.path):point(0), pose(unpack(route.handoff))) > 0.05 then
+        stop('stock-handoff-prerequisite-failed'); return
+    end
+    active.phase = 'submitted'
+    -- Stays on the stock Yes/OK keyboard path for the dialog just created.
+    level.press_action(DIK_keys.DIK_RETURN)
+    level.release_action(DIK_keys.DIK_RETURN)
+    write('enter-' .. active.step, tag .. '\n')
+end
+
+function on_game_start()
+    if installed then return end
+    local effect = xr_effects and xr_effects.sr_teleport
+    local scan = txr_routes and txr_routes.scan_route
+    local class = ui_sr_teleport and ui_sr_teleport.msg_box_ui
+    local controls = class and class.InitControls
+    if type(effect) ~= 'function' or type(scan) ~= 'function' or type(controls) ~= 'function' or
+        not DIK_keys or type(DIK_keys.DIK_RETURN) ~= 'number' then stop('stock-input-hooks-unavailable'); return end
+    key = bind_to_dik(key_bindings.kFWD)
+    if type(key) ~= 'number' or key <= 0 then stop('forward-input-unavailable'); return end
+    installed = true
+    class.InitControls = function(self)
+        controls(self)
+        if checking and self.name == checking.route.id and not self.disable_msg and not self.item then
+            dialog = self.message_box
+        end
+    end
+    txr_routes.scan_route = function(id)
+        local result = scan(id)
+        if checking and id == checking.route.id then accepted = result == true end
+        return result
+    end
+    xr_effects.sr_teleport = function(actor, npc, args)
+        if failed or not active or active.phase ~= 'walk' then return effect(actor, npc, args) end
+        pcall(release)
+        local ok, expected = pcall(confirmation_candidate, npc, args)
+        expected = ok and expected
+        if expected then checking, accepted, dialog = active, false, nil end
+        local result = effect(actor, npc, args)
+        if not pcall(confirm, npc, expected) then checking, dialog = nil, nil; stop('stock-confirmation-input-failed') end
+        return result
+    end
+    RegisterScriptCallback('actor_on_update', function()
+        if not pcall(drive) then stop('native-driver-callback-failed') end
+    end)
+    RegisterScriptCallback('actor_on_net_destroy', function() pcall(release) end)
+end

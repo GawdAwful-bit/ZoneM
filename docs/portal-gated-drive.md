@@ -1,0 +1,36 @@
+# Autonomous Cordon–Darkscape portal rehearsal
+
+This opt-in harness drives `esc_space_restrictor_to_darkscape_1` and `ds_space_restrictor_to_escape` in one disposable native worker. Each leg begins with one source-side placement outside the live restrictor, on a short approach selected from the native navigation graph. The actor settles there, turns and walks into the restrictor using the bound forward key. The driver sends Enter only after the expected stock dialog appears and stock default discovery succeeds. The return is armed after the independent observer proves the outward arrival.
+
+## Run the rehearsal
+
+Run from `E:\ZoneM`. The first command after setting the temporary directory prints the plan offline. Set `$source` to a verified disposable copy of the compatible DX11 `Game` directory. Live mode provisions a fresh worker with local appdata in a new E: work folder. Use a new work path for each run. The source and work folders must be separate.
+
+```powershell
+$env:TEMP = $env:TMP = 'E:\ZoneM\.local\temp98'
+node harness/portal-gated-drive.mjs
+$source = 'E:/Test/DisposableZoneM/Game'
+$work = 'E:/ZoneM/.local/portal-gated-drive-darkscape'
+node harness/portal-gated-drive.mjs --live --source $source --work $work
+Get-Content -Raw "$work/report.json"
+```
+
+The driver stops at the first failed prerequisite or observer check. The default timeout is 120 seconds per leg. `--timeout-ms` accepts 10000 to 180000. On completion or failure the parent requests worker shutdown and records the exit and lock status. `report.json` contains the driver receipts and independent per-leg results. The full trace is under `worker/appdata/zonem`, and the tagged plan is under `stage`.
+
+## What counts as a pass
+
+- The driver finds the actual source restrictor and named enabled changer. It requires a living actor on foot, no active modal or open-all-routes state, and an eligible default discovery group.
+- The expected source restrictor runs `xr_effects.sr_teleport`. At contact, the driver checks the live LTX binding, stock confirmation mode, stock `txr_routes.scan_route` result, the visible stock Yes/No dialog, and the audited handoff waypoint. The saved discovery fallback alone cannot authorize the driver's Enter input.
+- The [gated batch observer](portal-gated-batch.md) independently requires sampled approach, the stock confirmation callback, the expected native packet and a settled arrival for the same actor. A key receipt alone cannot pass a leg. The overall run also requires a clean worker exit.
+
+## Reference comparison and evidence
+
+- CoP PvP `xrGame/level_changer.cpp` invokes the local actor's stock contact path and sends `M_CHANGE_LEVEL`. `Level_network_messages.cpp` handles reconnect and load. `ui/UIMessageBoxEx.cpp` dispatches Enter through `OnYesOk`. This gives the native contact, UI and load sequence. [Pinned PvP source](https://github.com/OpenXRay/xray-16/tree/39c7348e42ff94b45c0924d093100af588664268/xrGame)
+- xrRazom `src/xrGame/xrRazom/net/xrr_net_level_change.cpp` suppresses peer requests during loading and forwards accepted requests to the host. The host propagates the level change and resets readiness. `src/xrGame/ui/UIMessageBoxEx.cpp` retains Enter handling. This rehearsal uses a single native actor and active level and measures no replicated peer travel. [xrRazom level change](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom/net/xrr_net_level_change.cpp)
+- Pinned Monolith `level_script.cpp` dispatches `LevelPressAction`, `LevelHoldAction` and `LevelReleaseAction` through normal `IR_OnKeyboard` input. `UIDialogHolder.cpp` delivers input to the top dialog. `script_game_object.cpp` exposes the source restrictor's actual `inside` check. Stock `ui_sr_teleport.script` creates the Yes/No box, registers `OnMsgOk` for its Yes event and schedules the authored handoff. `movement-obstructions.script` supplies the ZoneM forward-input precedent. [Pinned Monolith source](https://github.com/themrdemonized/xray-monolith/tree/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame) · [Reference guide](references.md)
+
+The dry plan resolves both exact stock directions. Focused tests exercise exterior placement, walking input, passing and rejected confirmation, saved discovery fallback, missing modal, wrong waypoint and return authorization. The rehearsal still needs a native run to verify both physical approaches, the dialog keyboard dispatch and clean shutdown on the actual game build. This pair is the only live itinerary implemented here.
+
+```powershell
+node --test --test-concurrency=1 test/portal-gated-drive.test.mjs test/portal-gated-batch.test.mjs test/portal-contact.test.mjs
+```
