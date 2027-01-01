@@ -57,6 +57,9 @@ jobs:
       - name: Enable optional alternate shadow mesh bypass on the offscreen worker
         if: matrix.mode == 'worker'
         run: node native/worker-renderer-fast-geometry.mjs engine --apply
+      - name: Enable optional suppression of repeated worker loading frames
+        if: matrix.mode == 'worker'
+        run: node native/worker-load-draw.mjs engine --apply
       - name: Trace stock aim and dispersion on request
         if: matrix.mode == 'worker'
         run: node native/worker-aim-trace.mjs engine --apply

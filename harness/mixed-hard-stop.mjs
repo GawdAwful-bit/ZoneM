@@ -39,8 +39,9 @@ async function childMain() {
   if (basename(root) !== 'private-server' || start?.kind !== 'start' ||
       typeof start.owner !== 'string' || readFileSync(join(root,markerName),'utf8') !== start.owner)
     throw Error('Unowned mixed controller root');
-  const entryUrl = pathToFileURL(join(root,'server.mjs')).href;
-  const workerUrl = pathToFileURL(join(root,'worker.mjs')).href;
+  const entryUrl = start.workerCrash === true ? new URL('../dedicated/server.mjs',import.meta.url).href :
+    pathToFileURL(join(root,'server.mjs')).href;
+  const workerUrl = new URL('./worker.mjs',entryUrl).href;
   const hooks = registerHooks({
     resolve(specifier,context,next) {
       const result = next(specifier,context);
@@ -78,7 +79,8 @@ async function childMain() {
         cfg.persistCharacters !== true || cfg.persistSimulation !== true || cfg.nativeLootReceipts || cfg.npcCombat ||
         cfg.database !== join(root,'data','world.sqlite') || cfg.simulationGame !== start.workers.l01_escape ||
         cfg.garbageGame !== start.workers.l02_garbage || cfg.agropromGame || cfg.darkscapeGame ||
-        Object.keys(cfg.additionalWorkers).length || ![cfg.accounts,cfg.log,cfg.tlsKey,cfg.tlsCert].every(path=>localPath(root,path)))
+        Object.keys(cfg.additionalWorkers).length || ![cfg.accounts,cfg.log,cfg.tlsKey,cfg.tlsCert].every(path=>localPath(root,path)) ||
+        (start.workerCrash === true && (cfg.snapshotSeconds !== 3600 || !cfg.tlsKey || !cfg.tlsCert)))
       throw Error('Mixed controller requires a private persistent TLS package with the owned workers');
     app = await run(root);
     if (stopping || !process.connected) { await app.stop(); return; }
@@ -154,7 +156,7 @@ async function within(promise,ms,signal) {
 }
 
 export function createMixedHardStop({
-  disposable,root,workers,database,port,ids,observerIds,signal,nativeStart,evidence = {},
+  disposable,root,workers,database,port,ids,observerIds,signal,nativeStart,evidence = {},workerCrash,
 } = {}) {
   if (disposable !== true || typeof nativeStart !== 'function' || !Array.isArray(ids) || ids.length < 2 ||
       new Set(ids).size !== ids.length || ids.some((id) => !playerPattern.test(id)) ||
@@ -184,6 +186,10 @@ export function createMixedHardStop({
     return record.stopping ??= Promise.resolve().then(() => record.worker.stop());
   }
 
+  function releaseWorker(record) {
+    return workerCrash ? workerCrash.cleanup(record,() => stopWorker(record)) : stopWorker(record);
+  }
+
   async function workerOperation(generation,msg) {
     if (generation !== current || generation.dead || generation.draining)
       throw Error('Worker request from an inactive controller');
@@ -205,12 +211,14 @@ export function createMixedHardStop({
       const record = { id: randomUUID(),generation,level,path };
       records.set(level,record);
       try {
+        await workerCrash?.beforeBoot(record,expected);
         const worker = record.worker = await nativeStart(path,options);
         const { child,dir,clockEpoch,squadEpoch,squadEnrollment,receiptEpoch } = worker;
         const epoch = readFileSync(join(dir,'worker-epoch.txt'),'utf8').trim();
         assert.match(epoch,/^\d{29}$/);
         evidence.workerBoots.push({ level,epoch,pid: child.pid,checkpoint: expected?.stem ?? null });
         child.once('close',(code,signal) => send(generation.child,{ kind: 'worker-exit',id: record.id,code,signal }));
+        await workerCrash?.afterBoot(record,epoch,expected);
         return { id: record.id,pid: child.pid,exitCode: child.exitCode,signalCode: child.signalCode,
           dir,clockEpoch,squadEpoch,squadEnrollment,receiptEpoch };
       } catch (error) {
@@ -220,9 +228,12 @@ export function createMixedHardStop({
     }
     const record = [...records.values()].find(({ id }) => id === msg.id);
     if (!record?.worker || record.generation !== generation) throw Error('Unknown owned native worker');
-    if (msg.action === 'snapshot') return record.worker.snapshot();
+    if (msg.action === 'snapshot') {
+      if (workerCrash) throw Error('Automatic snapshots are fenced in the two-worker crash trial');
+      return record.worker.snapshot();
+    }
     if (msg.action === 'stop') {
-      await stopWorker(record);
+      await releaseWorker(record);
       records.delete(record.level);
       return;
     }
@@ -266,7 +277,7 @@ export function createMixedHardStop({
         void operation.finally(() => operations.delete(operation));
       }
     });
-    send(child,{ kind: 'start',owner,port,workers: Object.fromEntries(paths) });
+    send(child,{ kind: 'start',owner,port,workers: Object.fromEntries(paths),workerCrash: Boolean(workerCrash) });
     if (!await within(ready.promise,125_000,startSignal))
       throw generation.error ?? Error('Owned dedicated controller failed to start '+generation.logs.trim());
     const view = {
@@ -290,15 +301,23 @@ export function createMixedHardStop({
       throw Error('Expected one active private controller crash with a pinned world');
     restartSignal?.throwIfAborted();
     const generation = current;
+    if (workerCrash && operations.size) throw Error('Native worker RPC is still in flight');
     generation.draining = true;
+    const workersAtCut = [...records.values()];
+    if (workerCrash) await workerCrash.preflight(workersAtCut);
+    restartSignal?.throwIfAborted();
     if (!generation.child.kill('SIGKILL')) throw Error('Could not terminate the owned dedicated controller');
+    const workerExits = workerCrash?.cut(workersAtCut);
+    // Reap the workers even if the controller exit cannot be confirmed.
+    const nativeExits = workerExits ? await Promise.allSettled([workerExits]) : [];
     const exit = await within(generation.done,5_000);
     if (!exit || (exit.signal !== 'SIGKILL' && !(process.platform === 'win32' && exit.code)))
       throw Error('Owned dedicated controller did not report a hard exit');
     evidence.hardExit = { pid: generation.child.pid,...exit };
     await Promise.allSettled(operations);
     const workersAtExit = [...records.values()];
-    const saved = await Promise.all(workersAtExit.map(async (record) => {
+    if (workerCrash && nativeExits[0].status === 'rejected') throw nativeExits[0].reason;
+    const saved = workerCrash ? nativeExits[0].value : await Promise.all(workersAtExit.map(async (record) => {
       const before = inspectMixedWorkerCheckpoint(record.path,record.level);
       let shutdownError;
       try {
@@ -309,7 +328,8 @@ export function createMixedHardStop({
       return { before,after,...(shutdownError && { shutdownError }) };
     }));
     evidence.workerCheckpoints = saved;
-    const missing = saved.find(({ before,after,shutdownError }) => shutdownError || after.status !== 'present' || before.stem === after.stem);
+    const missing = saved.find(({ before,after,shutdownError }) => shutdownError || after.status !== 'present' ||
+      (workerCrash ? before.stem !== after.stem : before.stem === after.stem));
     if (!saved.some(({ after }) => after.level === 'l01_escape') || missing) {
       evidence.refusal = { code: 'MIXED_CRASH_MISSING_WORKER_CHECKPOINT',
         level: missing?.after.level ?? 'l01_escape',
@@ -351,13 +371,20 @@ export function createMixedHardStop({
         } else if (clean.code !== 0 || clean.signal) errors.push(current.error ?? Error('Dedicated child failed graceful cleanup'));
       }
       await Promise.allSettled(operations);
-      const stopped = await Promise.allSettled([...records.values()].filter(({ worker }) => worker).map(stopWorker));
+    const stopped = await Promise.allSettled([...records.values()].filter(({ worker }) => worker).map(releaseWorker));
       for (const result of stopped) if (result.status === 'rejected') errors.push(result.reason);
       if (errors.length) throw new AggregateError(errors,'Owned mixed controller or native worker cleanup failed');
     })();
   }
 
-  return { start,restart,verifyWelcome,close };
+  return { start,restart,verifyWelcome,close,
+    ...(workerCrash && { workersReady: () => !current?.dead && !operations.size && records.size === paths.size &&
+      [...records.values()].every(record => record.generation === current && record.worker?.child.exitCode === null &&
+        record.worker.child.signalCode === null), checkpointWorkers: () => {
+      if (!current || current.dead || current.draining || operations.size) throw Error('Expected two idle native workers');
+      return workerCrash.capture([...records.values()]);
+    } }),
+  };
 }
 
 if (import.meta.main && process.argv[2] === '--controller') await childMain();
