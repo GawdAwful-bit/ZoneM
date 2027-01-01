@@ -39,6 +39,7 @@ ui_main_menu.main_menu:OnButton_load_clicked()
 test('first aid prompt follows aim and range with a rebound key, obstructions and native interactions',()=>check(
 'aid=(function()', 'local strike_ack',`
 local scene_key,refreshed,downed=true,0,false
+local stash_view={focus=function()return nil end,use=function()return false end}
 local peers={{id='closer',x=0,y=0,z=1},{id='chosen',x=0,y=0,z=2.5,label='Bravo'}}
 local ally_hp={closer=0,chosen=0}
 local origin={x=0,y=0,z=0}
@@ -91,6 +92,7 @@ assert(not hint)
 test('corpse hint uses stock search text, live Use key and the same target as opening the panel',()=>check(
 'aid=(function()', 'local strike_ack',`
 local scene_key,refreshed,downed=true,0,false
+local stash_view={focus=function()return nil end,use=function()return false end}
 local peers,ally_hp={},{}
 local nearest_body,object,opened,hint,free='body',nil,nil,nil,true
 local loot_request,loot_queue,loot_ui
