@@ -7,7 +7,10 @@
 | **character** | [First-join form](packages/zm_character/README.md) with the host's faction and a gear review |
 | **pda_chat** | [Global in PDA Messages](packages/zm_pda_chat/README.md) with the native chat composer |
 | **housing** | [Rookie Village property](packages/zm_housing/README.md) with a server-side deed and protected locker |
-| **community** | All three |
+| **business** | [Buy 100 Rads or open a stall](packages/zm_business/README.md), supply goods and collect sales |
+| **community** | All four features |
+
+Housing and businesses include [shared server settings](packages/zm_estate/README.md) for property taxes and NPC commission. All charges default to zero.
 
 For an unmodified copy of this release's **community** set on b102, select the set, click **Prepare server layout…** and use the resulting filesystem argument on the dedicated server. Use a disposable world while testing. Give players the address and the link below. The public listing can carry the same link. The main branch URL tracks the latest set, so pin the matching Git commit in place of `main` when keeping an older server build. Modified sets need their own export.
 

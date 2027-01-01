@@ -17,13 +17,13 @@ foreach ($pack in $assets.project.frameworks['net8.0-windows7.0'].downloadDepend
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Advertise.ps1'), (Join-Path $root 'README.md') -Destination $publish
 [void][IO.Directory]::CreateDirectory((Join-Path $publish 'server'))
-foreach ($file in @('README.md','coop_new_world.ltx')) {
+foreach ($file in @('README.md','coop_new_world.ltx','zonem_properties.cfg')) {
     Copy-Item -LiteralPath (Join-Path $root "server/$file") -Destination (Join-Path $publish "server/$file")
 }
 $files = @('README.md', 'DESIGNS.md', 'sets/example.json', 'sets/character.json', 'sets/housing.json',
-    'sets/pda_chat.json', 'sets/community.json', 'packages/zonem_example/module.json',
+    'sets/pda_chat.json', 'sets/community.json','sets/business.json', 'packages/zonem_example/module.json',
     'packages/zonem_example/gamedata/scripts/zonem_example.script')
-foreach ($id in @('zm_housing','zm_character','zm_pda_chat')) {
+foreach ($id in @('zm_housing','zm_character','zm_pda_chat','zm_estate','zm_business')) {
     $files += "packages/$id/README.md", "packages/$id/module.json"
     $dir = Join-Path $root "modules/packages/$id/gamedata"
     Get-ChildItem -LiteralPath $dir -File -Recurse | ForEach-Object {

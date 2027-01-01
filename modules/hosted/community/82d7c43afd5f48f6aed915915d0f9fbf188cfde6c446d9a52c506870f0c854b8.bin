@@ -1,0 +1,126 @@
+<w>
+  <counter x="202" y="172" width="620" height="424" stretch="1">
+    <texture r="17" g="21" b="19" a="248">coop_ally_white</texture>
+    <header x="0" y="0" width="620" height="76" stretch="1">
+      <texture r="31" g="39" b="34" a="255">coop_ally_white</texture>
+    </header>
+    <divider x="0" y="76" width="620" height="2" stretch="1">
+      <texture r="188" g="150" b="87" a="255">coop_ally_white</texture>
+    </divider>
+    <card x="22" y="96" width="576" height="77" stretch="1">
+      <texture r="33" g="43" b="37" a="255">coop_ally_white</texture>
+    </card>
+    <footer x="0" y="369" width="620" height="55" stretch="1">
+      <texture r="28" g="34" b="30" a="255">coop_ally_white</texture>
+    </footer>
+    <title x="22" y="12" width="484" height="33">
+      <text align="l" vert_align="c" font="letterica25" r="240" g="205" b="136"/>
+    </title>
+    <role x="22" y="48" width="484" height="19">
+      <text align="l" vert_align="c" font="letterica16" r="205" g="218" b="204"/>
+    </role>
+    <product x="84" y="106" width="316" height="27">
+      <text align="l" vert_align="c" font="letterica18" r="240" g="237" b="222"/>
+    </product>
+    <availability x="84" y="138" width="380" height="21">
+      <text align="l" vert_align="c" font="letterica16" r="196" g="215" b="199"/>
+    </availability>
+    <tax x="22" y="187" width="576" height="21">
+      <text align="l" vert_align="c" font="letterica18" r="236" g="202" b="134"/>
+    </tax>
+    <due x="22" y="209" width="576" height="18">
+      <text align="l" vert_align="c" font="letterica16" r="199" g="207" b="191"/>
+    </due>
+    <till x="22" y="236" width="244" height="23">
+      <text align="l" vert_align="c" font="letterica18" r="235" g="235" b="221"/>
+    </till>
+    <commission x="268" y="237" width="330" height="22">
+      <text align="r" vert_align="c" font="letterica16" r="199" g="207" b="191"/>
+    </commission>
+    <acquisition x="22" y="236" width="244" height="23">
+      <text align="l" vert_align="c" font="letterica18" r="235" g="235" b="221"/>
+    </acquisition>
+    <name_label x="22" y="277" width="126" height="31">
+      <text align="l" vert_align="c" font="letterica16" r="199" g="207" b="191"/>
+    </name_label>
+    <name_input x="148" y="277" width="450" height="31" max_symb_count="32" stretch="1">
+      <text x="8" font="letterica18" vert_align="c" r="243" g="240" b="225"/>
+      <texture>ui_inGame2_edit_box_1</texture>
+    </name_input>
+    <price_label x="22" y="277" width="126" height="31">
+      <text align="l" vert_align="c" font="letterica16" r="199" g="207" b="191"/>
+    </price_label>
+    <unit_input x="148" y="277" width="96" height="31" max_symb_count="9" num_only="1" stretch="1">
+      <text x="8" font="letterica18" vert_align="c" r="243" g="240" b="225"/>
+      <texture>ui_inGame2_edit_box_1</texture>
+    </unit_input>
+    <status x="22" y="377" width="461" height="40">
+      <text complex_mode="1" align="l" vert_align="t" font="letterica16" r="240" g="210" b="153"/>
+    </status>
+    <close x="512" y="22" width="86" height="31" stretch="1">
+      <text font="letterica16" align="c" vert_align="c"/>
+      <text_color><e r="235" g="230" b="212"/><h r="255" g="218" b="145"/><d r="134" g="147" b="135"/></text_color>
+      <texture>ui_button_ordinary</texture>
+    </close>
+    <refresh x="496" y="381" width="102" height="31" stretch="1">
+      <text font="letterica16" align="c" vert_align="c"/>
+      <text_color><e r="235" g="230" b="212"/><h r="255" g="218" b="145"/><d r="134" g="147" b="135"/></text_color>
+      <texture>ui_button_ordinary</texture>
+    </refresh>
+    <prev x="32" y="118" width="44" height="32" stretch="1">
+      <text font="letterica16" align="c" vert_align="c"/>
+      <text_color><e r="235" g="230" b="212"/><h r="255" g="218" b="145"/><d r="134" g="147" b="135"/></text_color>
+      <texture>ui_button_ordinary</texture>
+    </prev>
+    <next x="544" y="118" width="44" height="32" stretch="1">
+      <text font="letterica16" align="c" vert_align="c"/>
+      <text_color><e r="235" g="230" b="212"/><h r="255" g="218" b="145"/><d r="134" g="147" b="135"/></text_color>
+      <texture>ui_button_ordinary</texture>
+    </next>
+    <purchase x="418" y="118" width="117" height="32" stretch="1">
+      <text font="letterica16" align="c" vert_align="c"/>
+      <text_color><e r="235" g="230" b="212"/><h r="255" g="218" b="145"/><d r="134" g="147" b="135"/></text_color>
+      <texture>ui_button_ordinary</texture>
+    </purchase>
+    <acquire x="423" y="322" width="175" height="34" stretch="1">
+      <text font="letterica16" align="c" vert_align="c"/>
+      <text_color><e r="235" g="230" b="212"/><h r="255" g="218" b="145"/><d r="134" g="147" b="135"/></text_color>
+      <texture>ui_button_ordinary</texture>
+    </acquire>
+    <confirm x="407" y="322" width="191" height="34" stretch="1">
+      <text font="letterica16" align="c" vert_align="c"/>
+      <text_color><e r="235" g="230" b="212"/><h r="255" g="218" b="145"/><d r="134" g="147" b="135"/></text_color>
+      <texture>ui_button_ordinary</texture>
+    </confirm>
+    <cancel x="300" y="322" width="98" height="34" stretch="1">
+      <text font="letterica16" align="c" vert_align="c"/>
+      <text_color><e r="235" g="230" b="212"/><h r="255" g="218" b="145"/><d r="134" g="147" b="135"/></text_color>
+      <texture>ui_button_ordinary</texture>
+    </cancel>
+    <stock x="380" y="277" width="104" height="31" stretch="1">
+      <text font="letterica16" align="c" vert_align="c"/>
+      <text_color><e r="235" g="230" b="212"/><h r="255" g="218" b="145"/><d r="134" g="147" b="135"/></text_color>
+      <texture>ui_button_ordinary</texture>
+    </stock>
+    <reclaim x="493" y="277" width="105" height="31" stretch="1">
+      <text font="letterica16" align="c" vert_align="c"/>
+      <text_color><e r="235" g="230" b="212"/><h r="255" g="218" b="145"/><d r="134" g="147" b="135"/></text_color>
+      <texture>ui_button_ordinary</texture>
+    </reclaim>
+    <price x="253" y="277" width="118" height="31" stretch="1">
+      <text font="letterica16" align="c" vert_align="c"/>
+      <text_color><e r="235" g="230" b="212"/><h r="255" g="218" b="145"/><d r="134" g="147" b="135"/></text_color>
+      <texture>ui_button_ordinary</texture>
+    </price>
+    <withdraw x="22" y="322" width="159" height="34" stretch="1">
+      <text font="letterica16" align="c" vert_align="c"/>
+      <text_color><e r="235" g="230" b="212"/><h r="255" g="218" b="145"/><d r="134" g="147" b="135"/></text_color>
+      <texture>ui_button_ordinary</texture>
+    </withdraw>
+    <enter x="190" y="322" width="175" height="34" stretch="1">
+      <text font="letterica16" align="c" vert_align="c"/>
+      <text_color><e r="235" g="230" b="212"/><h r="255" g="218" b="145"/><d r="134" g="147" b="135"/></text_color>
+      <texture>ui_button_ordinary</texture>
+    </enter>
+  </counter>
+</w>

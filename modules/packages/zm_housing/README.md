@@ -10,6 +10,8 @@ The owner's first entry places one dedicated Anomaly inventory box inside. The r
 
 ## Configure
 
+For optional taxes see [server settings](../zm_estate/README.md). A zero home tax keeps houses indefinitely. Legacy deeds receive a full period on first enabling tax. After an unpaid deadline and grace period, the old locker is sealed and the new owner gets an empty one. Sealed contents remain in the world with no automatic recovery. Back up the world before enabling taxes.
+
 Edit [zm_properties.script](gamedata/scripts/zm_properties.script) in the source package. Each property needs a permanent unique ID, level name, display name, price in whole RU, doorway, outside position, inside entry, locker position and interior bounds. Coordinates use X, Y, Z. Choose clear points on the same level. Keep bounds disjoint and exclude public paths, occupied camps, quest areas and existing stashes. Avoid changing IDs or moving lockers in a live world. Version the package and set together, re-export and distribute the new manifest.
 
 ## Persistence and checks

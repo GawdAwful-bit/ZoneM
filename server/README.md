@@ -9,6 +9,8 @@ The [RayLink-Coop fork](https://github.com/GawdAwful-bit/ZoneM-RayLink) is pinne
 3. For a new world, create the server appdata directory if needed and copy [coop_new_world.ltx](coop_new_world.ltx) there. Edit the title and faction as desired. Never point the server at player appdata. For an existing world, skip creation and use the load command below.
 4. From the game directory, substitute the filename displayed by ZoneM for LAYOUT.ltx in the RayLink command. Choose the UDP port you want. Starting the server may expose its UDP listener on all interfaces.
 
+For **business**, **housing** or **community**, copy [zonem_properties.cfg](zonem_properties.cfg) to the server appdata directory to customize charges. Set `npc_commission_percent` to a whole percentage from 0 to 100. Only sales handled by a clerk at a player-owned shop incur commission. Each property tax is independently disabled at zero, including repossession. All rates default to zero. Restart after edits. See the [payment and grace rules](../modules/packages/zm_estate/README.md).
+
 First creation only
 
 ```powershell

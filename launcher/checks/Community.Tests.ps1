@@ -4,7 +4,7 @@
 param(
     [Parameter(Mandatory)][string]$Game,
     [Parameter(Mandatory)][string]$Zip,
-    [ValidatePattern('^[a-f0-9]{40}$')][string]$Revision = '88b784970d2aa02424e9ccd7a9c0fce8fbe237e8'
+    [ValidatePattern('^[a-f0-9]{40}$')][string]$Revision
 )
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path "$PSScriptRoot/../..").Path
@@ -19,6 +19,10 @@ $test=Join-Path $work ("community-package-" + [guid]::NewGuid())
 [void](New-Item -ItemType Directory -Path $test)
 Push-Location -LiteralPath $root
 try {
+    if (!$Revision) {
+        $Revision = git log -1 --format=%H -- modules/hosted/community/manifest.json
+        if ($Revision -cnotmatch '^[a-f0-9]{40}$') { throw "No published manifest revision" }
+    }
     Expand-Archive -LiteralPath $Zip -DestinationPath $test
     $folder=Join-Path $test 'ZoneM'
     foreach($file in Get-ChildItem -LiteralPath $folder -Recurse -File){

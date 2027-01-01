@@ -3,6 +3,7 @@ local api = rawget(_G, "coop")
 local EVENT, SAVE, BOX = "zm.housing", "zm_housing_v1", "zm_home_box"
 local houses, deeds, grants, lockers, expelled = {}, {}, {}, {}, {}
 local blocked, ready, loaded, tick, next_box = false, false, false, 0, 0
+local retired,turns,next_tax={},{},0
 local function world() return coop_mode.decides_world() end
 local function point(p) return vector():set(p[1],p[2],p[3]) end
 local function near(p,c,r)
@@ -15,11 +16,7 @@ end
 local function valid_price(n) return type(n)=="number" and n>=0 and n<=100000000 and n%1==0 end
 local function valid_owner(d) return type(d)=="string" and #d>0 and #d<=128 end
 local function snapshot()
-    local copy = {}
-    for id,d in pairs(deeds) do
-        copy[id] = {owner=d.owner, token=d.token, cost=d.cost, balance=d.balance, pending=d.pending}
-    end
-    return {version=1, deeds=copy}
+    return zm_estate.copy({version=1,deeds=deeds,retired=retired,turns=turns})
 end
 local function save(md)
     if not world() then return end
@@ -29,6 +26,7 @@ local function save(md)
     else md[SAVE]=blocked end
 end
 local function load(md)
+    retired,turns,next_tax={},{},0
     grants, lockers, expelled, loaded, tick, next_box = {}, {}, {}, false, 0, 0
     if coop_mode.follows_world() then return end
     deeds, blocked = {}, false
@@ -40,7 +38,33 @@ local function load(md)
             type(d.token)~="string" or not valid_price(d.cost) or type(d.balance)~="number" or
             type(d.pending)~="boolean" then blocked=s return end
     end
-    deeds=s.deeds
+    if (s.retired and type(s.retired)~="table") or (s.turns and type(s.turns)~="table") then blocked=s return end
+    deeds,retired,turns=zm_estate.copy(s.deeds),zm_estate.copy(s.retired or {}),zm_estate.copy(s.turns or {})
+end
+-- Retain forfeited storage in the world, inaccessible to later owners.
+local function expire(id,h)
+    local sim=alife()
+    local boxes={}
+    sim:iterate_objects(function(se)
+        if se:section_name()==BOX and coop_util.level_of_gvid(se.m_game_vertex_id,true)==h.map and near(se.position,h.locker,1.25) then
+            boxes[#boxes+1]=se.id
+        end
+    end)
+    for _,n in ipairs(boxes) do
+        retired[tostring(n)]=true
+        sim:set_switch_online(n,false)
+        sim:set_switch_offline(n,true)
+    end
+    turns[id]=(turns[id] or 0)+1
+    deeds[id]=nil
+end
+local function tax(now)
+    if not world() or blocked or now<next_tax then return end
+    next_tax=now+1000
+    local players=zm_estate.players()
+    for id,d in pairs(deeds) do
+        if houses[id] and zm_estate.assess(d,"home",players[d.owner],os.time()) then expire(id,houses[id]) end
+    end
 end
 local function who(peer,h)
     local pl=coop_npc_players.player(peer)
@@ -66,11 +90,15 @@ local function serve(peer,a)
     local h=houses[a.id]
     local owner=who(peer,h)
     if not owner then return false,"Stand by the entrance" end
+    tax(time_global())
+    local revision=h.price+100000001*(turns[a.id] or 0)
     local d=deeds[a.id]
+    if d and d.review then return false,"Tax payment needs review" end
     if d and d.pending and d.owner==owner then settle(peer,a.id,d) d=deeds[a.id] end
     if d and d.pending then return false,"Payment pending review" end
     if a.op=="view" then
-        return true,{state=not d and "available" or d.owner==owner and "mine" or "occupied",price=h.price,revision=h.price}
+        return true,zm_estate.terms({state=not d and "available" or d.owner==owner and "mine" or "occupied",
+            price=h.price,revision=revision},"home",d)
     end
     if a.op=="enter" then
         if not d or d.owner~=owner then return false,"Private property" end
@@ -84,10 +112,11 @@ local function serve(peer,a)
         if d.owner==owner and d.token==a.token then return true,"Purchase confirmed" end
         return false,"Already owned"
     end
-    if a.revision~=h.price then return false,"Price changed" end
+    if a.revision~=revision then return false,"Price changed" end
     local balance=api.money_of(peer)
     if type(balance)~="number" or balance<h.price then return false,"Insufficient funds" end
     d={owner=owner,cost=h.price,token=a.token,balance=balance,pending=true}
+    zm_estate.renew(d,"home",os.time())
     deeds[a.id]=d
     if h.price==0 then d.pending=false
     else
@@ -112,10 +141,12 @@ local function access()
             end
         end
     end
-    return {homes=result,ok=not blocked}
+    return {homes=result,ok=not blocked,retired=zm_estate.copy(retired)}
 end
 local function receive(s)
     if world() or type(s)~="table" or type(s.homes)~="table" then return end
+    retired=s.retired or {}
+    for id,n in pairs(lockers) do if retired[tostring(n)] then lockers[id]=nil end end
     grants,loaded=s.homes,s.ok==true
 end
 local function granted(id,peer,avatar)
@@ -124,6 +155,7 @@ local function granted(id,peer,avatar)
 end
 local function box_id(obj)
     if not obj or obj:section_name()~=BOX then return nil end
+    if retired[tostring(obj.id)] then return false end
     for id,h in pairs(houses) do
         if h.map==level.name() and near(obj.position,h.locker,1.25) then return id end
     end
@@ -246,13 +278,14 @@ local function update_ui(now)
     if confirm and now>confirm then confirm=nil end
     if not waiting and not confirm and now>=(refresh or 0) then ask("view") end
     local key="["..(dik_to_keyname(bind_to_dik(key_bindings.kUSE),true) or "Use").."] "
+    local fee=offer and offer.tax>0 and ("   |   Tax "..offer.tax.." RU / "..offer.days.."d") or ""
     if waiting then paint("Checking property...")
     elseif notice then paint(notice)
     elseif not offer then paint("Checking property...")
-    elseif offer.state=="mine" then paint(key.."Enter your home")
+    elseif offer.state=="mine" then paint(key.."Enter your home"..fee..(offer.tax>0 and offer.remaining<=0 and " overdue" or ""))
     elseif offer.state=="occupied" then paint("Occupied")
-    elseif confirm then paint(key.."Confirm purchase for "..offer.price.." RU   /   Look away to cancel")
-    else paint(key.."View property   /   "..offer.price.." RU") end
+    elseif confirm then paint(key.."Confirm purchase for "..offer.price.." RU"..fee)
+    else paint(key.."View property   /   "..offer.price.." RU"..fee) end
 end
 local function press(key)
     if pressed or not focus or not offer or waiting or dik_to_bind(key)~=key_bindings.kUSE or aimed()~=focus then return end
@@ -268,6 +301,7 @@ local function update()
     local now=time_global()
     if now<tick then return end
     tick=now+125
+    tax(now)
     patrol(now)
     if coop_mode.actor_is_player() then update_ui(now) end
 end

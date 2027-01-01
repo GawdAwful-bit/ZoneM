@@ -197,16 +197,21 @@ static class PackChecks
         var library = Path.GetFullPath("modules");
         var distinct = new HashSet<string>();
         int beforeCommunity = 0;
-        foreach (var set in new[] { "character", "housing", "pda_chat", "community" })
+        var available = new[] { "zm_estate", "zm_business", "zm_character", "zm_housing", "zm_pda_chat" };
+        foreach (var set in new[] { "character", "housing", "pda_chat", "business", "community" })
         {
             var bundle = ServerPacks.Export(library, set, hostLayout, Path.Combine(root,"Publish"));
             fake.Folder = bundle.Directory;
             var installed = await Sync();
             Check(bundle.Layout.Fingerprint == installed.Fingerprint && distinct.Add(installed.Fingerprint), set);
-            var expected = set == "community" ? new[] { "zm_character","zm_housing","zm_pda_chat" } : new[] { "zm_"+set };
-            Check(installed.Packages.SequenceEqual(expected.Select(x => x+"@1.0.0")), "wrong set "+set);
+            var expected = set switch {
+                "community" => available,
+                "business" or "housing" => new[] { "zm_estate", "zm_"+set },
+                _ => new[] { "zm_"+set }
+            };
+            Check(installed.Packages.SequenceEqual(expected.Select(x => x+(x=="zm_housing"?"@1.1.0":"@1.0.0"))), "wrong set "+set);
             var actual = Path.Combine(root, "zm_"+installed.Fingerprint[..20]);
-            foreach (var package in new[] { "zm_character","zm_housing","zm_pda_chat" })
+            foreach (var package in available)
             {
                 var assets = Path.Combine(library,"packages",package,"gamedata");
                 foreach (var src in Directory.EnumerateFiles(assets,"*",SearchOption.AllDirectories))

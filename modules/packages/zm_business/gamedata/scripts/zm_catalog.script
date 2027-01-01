@@ -1,0 +1,10 @@
+-- Whole, single-use Anomaly goods only. No weapons, attachments or partial stacks.
+products={
+    {section="beer",label="Beer",price=1349},
+    {section="energy_drink",label="Energy drink",price=610},
+    {section="water_drink",label="Water",price=613},
+    {section="bread",label="Bread",price=600},
+    {section="kolbasa",label="Sausage",price=874},
+    {section="conserva",label="Canned food",price=620},
+    {section="tushonka",label="Canned meat",price=990}
+}

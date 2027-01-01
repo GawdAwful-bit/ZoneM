@@ -6,10 +6,11 @@ const lua = await Lua.create();
 try {
   await lua.doString(`
     local props = [==[${src('zm_properties')}]==]
+    local estate = [==[${readFileSync(new URL('../../modules/packages/zm_estate/gamedata/scripts/zm_estate.script',import.meta.url),'utf8')}]==]
     local script = [==[${src('zm_housing')}]==]
     local function run(env,body) setfenv(assert(loadstring(body)),env)() end
     local function point(x,y,z) return {x=x,y=y,z=z} end
-    local now=1000
+    local now,wall=1000,1000000
     local function vector() return {set=function(_,...) return point(...) end} end
     local id="rookie_west"
     local actors,peer,keys,objects,balance={},{},{}, {},{}
@@ -25,7 +26,10 @@ try {
         objects[n]={id=n,section_name=function() return sec end,position=pos,m_game_vertex_id=1}
         return objects[n]
     end
+    local sealed={}
     local sim={
+        set_switch_online=function(_,n,on) assert(not on) sealed[n]=true end,
+        set_switch_offline=function(_,n,on) assert(on and sealed[n]) end,
         level_name=function(_,n) return n==1 and "l01_escape" or "l02_garbage" end,
         object=function(_,id) return objects[id] end,
         iterate_objects=function(_,f) for _,v in pairs(objects) do f(v) end end
@@ -86,6 +90,11 @@ try {
         env.bind_to_dik=env.dik_to_bind
         env.dik_to_keyname=function() return "F" end
         env.dir=point(1,0,0) env.device=function() return {cam_dir=env.dir} end
+        env.os={time=function() return wall end}
+        env.getFS=function() return {update_path=function() return "config" end} end
+        env.io={open=function() end}
+        env.zm_estate=setmetatable({},{__index=env})
+        run(env.zm_estate,estate)
         run(env.zm_properties,props) run(env,script) env.on_game_start()
         env.tick=function() now=now+200 env.callbacks.actor_on_update() end
         return env
@@ -157,6 +166,27 @@ try {
     assert(not world.serve(7,buy))
     world.callbacks.load_state({})
     assert(select(2,world.serve(7,view)).state=="available")
+    -- Migrate legacy deeds without a retroactive bill. Foreclose only after grace.
+    receipt.pending=false receipt.taxPlan=nil receipt.due=nil
+    world.callbacks.load_state(state)
+    world.zm_estate.policy().home_tax=500
+    world.tick()
+    wall=wall+7*86400 now=now+1200 world.tick()
+    assert(balance.A==39500)
+    peer[7]=nil
+    wall=wall+21*86400-1 now=now+1200 world.tick()
+    assert(world.get().homes[id] and not sealed[90])
+    wall=wall+1 now=now+1200 world.tick()
+    assert(not world.get().homes[id] and sealed[90] and not sealed[91])
+    assert(not world.serve(1,buy))
+    buy.revision=select(2,world.serve(1,view)).revision
+    assert(world.serve(1,buy))
+    map.receive(world.get())
+    peer[1].pos=objects[90].position
+    assert(map.rule(15,31,0,0,90)==false,"new owner opened former owner's locker")
+    world.zm_estate.policy().home_tax=0
+    now=now+1200 world.tick() wall=wall+86400*1000 now=now+1200 world.tick()
+    assert(balance.C==40000-price and world.get().homes[id])
   `);
   console.log('PASS housing UI, host checks, interrupted payments, exclusive purchase, reconnect, map entry and native locker rules');
 } finally { lua.global.close(); }

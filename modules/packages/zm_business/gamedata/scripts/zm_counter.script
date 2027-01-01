@@ -1,0 +1,323 @@
+-- Native counter window. The world validates and performs every transaction.
+local EVENT = "zm.business"
+local UI_NAME = "UIZoneMBusinessCounter"
+local REPLY_MS = 32000
+local MAX_PRICE = 10000000
+local serial = 0
+
+local function rubles(amount)
+    local digits = string.format("%.0f", amount)
+    local spaced = digits:reverse():gsub("(%d%d%d)", "%1 "):reverse()
+    return (spaced:gsub("^ ", "")) .. " RU"
+end
+
+local function tax_terms(view)
+    if view.tax == 0 then return "No business tax" end
+    return rubles(view.tax) .. " every " .. view.days .. (view.days == 1 and " day" or " days")
+end
+
+local function tax_status(view)
+    if view.tax == 0 then return "" end
+    local hours = math.ceil(math.abs(view.remaining) / 3600)
+    if view.remaining <= 0 then
+        return "Tax due now. Grace period: " .. view.grace .. (view.grace == 1 and " day." or " days.")
+    end
+    if hours >= 48 then
+        return "Next tax payment in " .. math.ceil(hours / 24) .. " days."
+    end
+    return "Next tax payment in " .. hours .. (hours == 1 and " hour." or " hours.")
+end
+
+local function button_state(button, visible, enabled)
+    button:Show(visible)
+    button:Enable(visible and enabled)
+end
+
+local function stock_item(section)
+    if not db.actor then return nil end
+    local id
+    db.actor:iterate_inventory(function(_, item)
+        if not id and item:section() == section and item:condition() >= 0.99999 then
+            id = coop.to_host_id(item:id())
+        end
+    end, nil)
+    return id
+end
+
+class "UIZoneMBusinessCounter" (CUIScriptWnd)
+
+function UIZoneMBusinessCounter:__init() super()
+    self:SetWndRect(Frect():set(0, 0, 1024, 768))
+    self:AllowMovement(false)
+    self:AllowCursor(true)
+
+    local xml = CScriptXmlInit()
+    xml:ParseFile("zm_counter.xml")
+    self.root = xml:InitStatic("counter", self)
+    for _, name in ipairs({"header", "divider", "card", "footer"}) do
+        xml:InitStatic("counter:" .. name, self.root)
+    end
+    for _, name in ipairs({"title", "role", "product", "availability", "tax", "due", "till", "commission",
+        "acquisition", "name_label", "price_label", "status"}) do
+        self[name] = xml:InitTextWnd("counter:" .. name, self.root)
+    end
+    self.buttons = {}
+    local function button(name, label, action)
+        local control = xml:Init3tButton("counter:" .. name, self.root)
+        control:TextControl():SetText(label)
+        self.buttons[name] = control
+        self:Register(control, name)
+        self:AddCallback(name, ui_events.BUTTON_CLICKED, action, self)
+    end
+    button("close", "Close", self.Close)
+    button("refresh", "Refresh", function(window) window:Refresh() end)
+    button("prev", "<", function(window) window:Select(-1) end)
+    button("next", ">", function(window) window:Select(1) end)
+    button("purchase", "Buy one", function(window) window:Transact("purchase") end)
+    button("acquire", "Buy business", self.ConfirmAcquisition)
+    button("confirm", "Confirm purchase", function(window) window:Transact("buy") end)
+    button("cancel", "Cancel", self.CancelAcquisition)
+    button("stock", "Stock one", function(window) window:Transact("stock") end)
+    button("reclaim", "Take one", function(window) window:Transact("reclaim") end)
+    button("price", "Set price", function(window) window:Transact("price") end)
+    button("withdraw", "Withdraw sales", function(window) window:Transact("withdraw") end)
+    button("enter", "Serve at counter", function(window) window:Transact("enter") end)
+
+    self.name_input = xml:InitEditBox("counter:name_input", self.root)
+    self.unit_input = xml:InitEditBox("counter:unit_input", self.root)
+    self:Register(self.name_input, "name_input")
+    self:Register(self.unit_input, "unit_input")
+    self.name_label:SetText("Business name")
+    self.price_label:SetText("Unit price (RU)")
+end
+
+function UIZoneMBusinessCounter:Open(id, site)
+    self.id, self.site, self.index = id, site, 1
+    self.view, self.pending, self.confirmation, self.notice = nil, nil, nil, nil
+    self.name_input:SetText("")
+    self.unit_input:SetText("")
+    self:ShowDialog(true)
+    Register_UI(UI_NAME, "zm_counter")
+    self:Refresh()
+end
+
+function UIZoneMBusinessCounter:Close()
+    self.pending, self.confirmation = nil, nil
+    self.name_input:CaptureFocus(false)
+    self.unit_input:CaptureFocus(false)
+    if self:IsShown() then self:HideDialog() end
+    Unregister_UI(UI_NAME)
+end
+
+function UIZoneMBusinessCounter:OnKeyboard(dik, action)
+    local handled = CUIScriptWnd.OnKeyboard(self, dik, action)
+    if action == ui_events.WINDOW_KEY_PRESSED and dik == DIK_keys.DIK_ESCAPE then
+        if self.confirmation then self:CancelAcquisition() else self:Close() end
+        return true
+    end
+    return handled
+end
+
+function UIZoneMBusinessCounter:Update()
+    CUIScriptWnd.Update(self)
+    if self.pending and time_global() >= self.pending.expires then
+        self.pending.answer(false, "timeout")
+    end
+end
+
+function UIZoneMBusinessCounter:Render()
+    local view = self.view
+    local products = zm_catalog.products
+    local product = products[self.index]
+    local ready = not self.pending and not self.confirmation
+    local mine = view and view.state == "mine"
+    local available = view and view.state == "available"
+    local founding = available and not self.site.clerk
+    local confirming = self.confirmation ~= nil
+    local buttons = self.buttons
+
+    self.title:SetText(view and view.name or self.site.name)
+    local role = "Business counter"
+    if mine then
+        role = view.staffed and "You are serving at this counter" or "Your business"
+    elseif available then
+        role = founding and "Vacant business site" or "Business for sale"
+    elseif view then
+        role = view.open == false and "Counter closed" or view.staffed and "Player serving at this counter" or "Clerk serving at this counter"
+    end
+    self.role:SetText(role)
+    self.product:SetText(product.label .. "   [" .. self.index .. "/" .. #products .. "]")
+    self.availability:SetText(view and (view.count .. " in stock   |   " .. rubles(view.unit) .. " each")
+        or (self.pending and "Checking stock..." or "Stock unavailable"))
+    self.tax:SetText(view and ((view.tax > 0 and "Business tax   " or "") .. tax_terms(view)) or "")
+    self.due:SetText(mine and tax_status(view) or "")
+    self.till:SetText(mine and ("Sales balance   " .. rubles(view.till)) or "")
+    local commission = ""
+    if (mine or available) and self.site.clerk then
+        commission = "Clerk commission   " .. (view.commission or 0) .. "%"
+        if mine and view.fees then commission = commission .. "   |   " .. rubles(view.fees) .. " paid" end
+    elseif mine or available then
+        commission = "Owner-operated. Closed while you are away."
+    end
+    self.commission:SetText(commission)
+
+    self.acquisition:SetText(available and ((founding and "Founding cost   " or "Purchase price   ") .. rubles(view.price)) or "")
+    self.name_label:Show(founding and not confirming or false)
+    button_state(self.name_input, founding and not confirming or false, ready)
+    self.price_label:Show(mine or false)
+    button_state(self.unit_input, mine or false, ready)
+    buttons.acquire:TextControl():SetText(founding and "Found business" or "Buy business")
+    buttons.confirm:TextControl():SetText(founding and "Confirm founding" or "Confirm purchase")
+
+    button_state(buttons.prev, true, ready and self.index > 1)
+    button_state(buttons.next, true, ready and self.index < #products)
+    button_state(buttons.refresh, true, ready)
+    button_state(buttons.purchase, view ~= nil and not mine and not available, ready and view ~= nil and view.open ~= false and view.count > 0)
+    button_state(buttons.acquire, available and not confirming or false, ready)
+    button_state(buttons.confirm, confirming, not self.pending)
+    button_state(buttons.cancel, confirming, not self.pending)
+    button_state(buttons.stock, mine or false, ready)
+    button_state(buttons.reclaim, mine or false, ready and mine and view.count > 0 or false)
+    button_state(buttons.price, mine or false, ready)
+    button_state(buttons.withdraw, mine or false, ready and mine and view.till > 0 or false)
+    button_state(buttons.enter, mine or false, ready and mine and not view.staffed or false)
+
+    local status = self.notice or ""
+    if confirming then
+        status = "Confirm " .. self.confirmation.display .. " for " .. rubles(view.price) .. "."
+    elseif self.pending then
+        status = self.pending.op == "view" and "Refreshing counter..." or "Waiting for the world server..."
+        if self.notice and self.pending.op == "view" then status = self.notice end
+    end
+    self.status:SetText(status)
+end
+
+function UIZoneMBusinessCounter:Send(args)
+    local pending = {op = args.op, expires = time_global() + REPLY_MS}
+    pending.answer = function(ok, result)
+        if self.pending ~= pending then return end
+        self.pending = nil
+        if args.op == "view" then
+            if ok and type(result) == "table" then
+                self.view = result
+                self.unit_input:SetText(tostring(result.unit))
+            else
+                self.view = nil
+                local message = "Could not load counter. " .. (result or "Use Refresh to retry.")
+                self.notice = self.notice and (self.notice .. " " .. message) or message
+            end
+            self:Render()
+            return
+        end
+        if result == "timeout" then
+            self.notice = "No transaction reply. Check the refreshed counter before retrying."
+        else
+            self.notice = result or (ok and "Transaction complete." or "Transaction declined.")
+        end
+        self:Refresh(true)
+    end
+    self.pending = pending
+    self:Render()
+    local ok, reason = coop.sync.request(EVENT, args, pending.answer)
+    if not ok then pending.answer(false, reason) end
+end
+
+function UIZoneMBusinessCounter:Refresh(keep_notice)
+    if self.pending or self.confirmation then return end
+    self.view = nil
+    if not keep_notice then self.notice = nil end
+    self.unit_input:CaptureFocus(false)
+    self:Send({id = self.id, op = "view", index = self.index})
+end
+
+function UIZoneMBusinessCounter:Select(direction)
+    if self.pending or self.confirmation then return end
+    local index = self.index + direction
+    if index < 1 or index > #zm_catalog.products then return end
+    self.index = index
+    self:Refresh()
+end
+
+function UIZoneMBusinessCounter:ConfirmAcquisition()
+    if self.pending or self.confirmation or not self.view or self.view.state ~= "available" then return end
+    local name, display
+    if self.site.clerk then
+        display = "purchase of " .. self.view.name
+    else
+        name = self.name_input:GetText():match("^%s*(.-)%s*$")
+        if #name < 2 or #name > 32 or not name:match("^[A-Za-z0-9][A-Za-z0-9 '&._%-]*$") then
+            self.notice = "Enter a business name with 2-32 letters, numbers or simple punctuation."
+            self:Render()
+            self.name_input:CaptureFocus(true)
+            return
+        end
+        display = "founding " .. name
+    end
+    self.name_input:CaptureFocus(false)
+    self.confirmation = {name = name, display = display}
+    self.notice = nil
+    self:Render()
+end
+
+function UIZoneMBusinessCounter:CancelAcquisition()
+    self.confirmation = nil
+    self:Render()
+end
+
+function UIZoneMBusinessCounter:Transact(op)
+    local view = self.view
+    if self.pending or not view or (self.confirmation ~= nil) ~= (op == "buy") then return end
+    local args = {id = self.id, op = op, index = self.index, revision = view.revision, version = view.version}
+    if op == "buy" then
+        if view.state ~= "available" then return end
+        args.name = self.confirmation.name
+    elseif op == "purchase" then
+        if view.state == "mine" or view.count == 0 then return end
+        args.unit = view.unit
+    else
+        if view.state ~= "mine" then return end
+        if op == "stock" or op == "price" then
+            local entered = self.unit_input:GetText()
+            args.unit = entered:match("^%d+$") and tonumber(entered)
+            if not args.unit or args.unit < 1 or args.unit > MAX_PRICE then
+                self.notice = "Enter a whole unit price from 1 to 10 000 000 RU."
+                self:Render()
+                return
+            end
+        end
+        if op == "stock" then
+            local product = zm_catalog.products[self.index]
+            args.item = stock_item(product.section)
+            if not args.item then
+                self.notice = "You need one full " .. product.label .. " in your inventory to stock it."
+                self:Render()
+                return
+            end
+        elseif (op == "withdraw" and view.till <= 0) or (op == "reclaim" and view.count <= 0)
+            or (op == "enter" and view.staffed) then
+            return
+        end
+    end
+
+    serial = serial + 1
+    args.token = string.format("%.0f-%.0f", time_global() % 4294967296, serial)
+    self.confirmation, self.notice = nil, nil
+    self.unit_input:CaptureFocus(false)
+    self:Send(args)
+end
+
+function open(id, site)
+    if not coop or not coop.sync or not zm_catalog or #zm_catalog.products == 0 then return false end
+    if not GUI then GUI = UIZoneMBusinessCounter() end
+    if GUI:IsShown() then return GUI.id == id end
+    GUI:Open(id, site)
+    return true
+end
+
+function close()
+    if is_open() then GUI:Close() end
+end
+
+function is_open()
+    return GUI ~= nil and GUI:IsShown()
+end

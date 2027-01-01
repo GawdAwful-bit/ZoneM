@@ -40,8 +40,16 @@ ZoneM runs Freeplay on a narrow [RayLink server fork](server/README.md). RayLink
 - [x] [Package checks](launcher/checks/PackChecks.cs) installed the three individual sets and the combined community set with byte comparisons, isolation and no duplicate downloads. The harness separately exercises updates and server switching.
 - [x] [Portable ZIP check](launcher/checks/Community.Tests.ps1) selected the published community pack in WPF, installed 11 assets from GitHub over HTTPS, handed Join to the capture client and reproduced the same b102 content on the server side with separate appdata. A second download reused all assets.
 
-  To repeat locally, run `dotnet build launcher/checks -c Release` from the repository root. In PowerShell 7 on Windows, use `./launcher/checks/Community.Tests.ps1 -Game PATH_TO_B102 -Zip PATH_TO_LOCAL_BUILD`. The default URL pins the [tested pack](https://raw.githubusercontent.com/GawdAwful-bit/ZoneM/88b784970d2aa02424e9ccd7a9c0fce8fbe237e8/modules/hosted/community/manifest.json). For a new published pack provide its full commit with `-Revision`.
+  To repeat locally, run `dotnet build launcher/checks -c Release` from the repository root. In PowerShell 7 on Windows, use `./launcher/checks/Community.Tests.ps1 -Game PATH_TO_B102 -Zip PATH_TO_LOCAL_BUILD`. This uses the most recent commit to the community manifest in the checkout. To pin another matching revision, supply its full commit with `-Revision`.
 
 - [ ] In a disposable live world verify the character form and focus, Messages input in 2D and 3D, cross-map chat, purchase and locker use by two identities, and recovery from an actual server restart. These checks need a game session. The automated checks use simulated engine interfaces.
 - [ ] Restore launcher updates from compatible ZoneM release packages.
-- [ ] Use native administration interfaces where needed. Keep businesses and PDA missions separate and opt-in.
+- [ ] Use native administration interfaces where needed. Keep PDA missions separate and opt-in.
+
+## 6. Business ownership and property taxes
+
+- [x] [Businesses](modules/packages/zm_business/README.md) support acquiring 100 Rads and founding a named owner-operated East Yard stall. [Map checks](server/checks/business-ground.mjs) verified both sites against local Rostok geometry and spawn data. [Clerk checks](server/checks/zm_clerk.mjs) cover reversible squad recall and release.
+- [x] [Transaction tests](server/checks/zm_business.mjs) cover real-item intake rules, sale races, refunds, simulated restart and single withdrawal. The [counter](server/checks/zm_counter.mjs) shows the NPC commission before acquisition and the owner's balance and fees. The server applies whole percentages from 0 through 100 only on clerk sales.
+- [x] [Property settings](server/zonem_properties.cfg) default to no charges. Housing and business checks cover online billing, offline expiry, former owners' assets and zero-rate retention.
+- [x] Launcher checks install standalone and combined modules, resolve the shared dependency and compare all 23 community assets with the export.
+- [ ] Verify dialogue, clerk disappearance and return, direct and offline sales, tax expiry and physical stock and locker transfers on a disposable dedicated server with real clients. Automated checks use simulated game interfaces.

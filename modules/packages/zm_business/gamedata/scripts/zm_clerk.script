@@ -1,0 +1,87 @@
+-- RayLink owns the clerk and the smart-terrain job. Its map server can return
+-- a squad to the world and temporarily keep it offline using levels.recall.
+local BAR_BARMAN = "bar_visitors_barman_stalker_trader"
+local PIN_MS = 3000
+local RENEW_MS = 1000
+local pins = {}
+
+local function recall_api()
+    if coop and coop.is_map_server and coop.is_map_server() and coop.levels then
+        return coop.levels.recall
+    end
+end
+
+local function story_id(site)
+    -- bar_barman is the stock job name, distinct from the stock NPC story ID.
+    if site.map == "l05_bar" and site.clerk == "bar_barman" then return BAR_BARMAN end
+    return site.clerk
+end
+
+local function squad_of(sim, story, map)
+    local clerk = get_story_se_object(story)
+    if not clerk or not clerk.alive or not clerk:alive() or
+        coop_util.level_of_gvid(clerk.m_game_vertex_id, true) ~= map then return end
+
+    local squad = clerk.group_id and clerk.group_id ~= 65535 and sim:object(clerk.group_id)
+    if not squad or not squad.squad_members then return end
+
+    -- RayLink recalls the entire squad. Only a squad dedicated to this clerk is safe.
+    local found = false
+    for member in squad:squad_members() do
+        if member.id ~= clerk.id then return end
+        found = true
+    end
+    if found then return squad.id, clerk.id end
+end
+
+local function in_use(clerk_id)
+    -- The map decider keeps the lock through dialogue and trade opened from it.
+    if coop.talk_holder(clerk_id) ~= nil then return true end
+    local clerk = level.object_by_id(clerk_id)
+    return clerk and clerk:is_talking()
+end
+
+local function release(recall, sim, story, pin)
+    local squad_id, clerk_id = squad_of(sim, story, pin.map)
+    if squad_id == pin.squad and clerk_id == pin.clerk then recall(squad_id, 0) end
+    -- If the record is gone or changed squads, the engine pin expires by itself.
+    pins[story] = nil
+end
+
+function reset()
+    local recall, sim = recall_api(), alife()
+    if recall and sim then
+        for story, pin in pairs(pins) do release(recall, sim, story, pin) end
+    end
+    pins = {}
+end
+
+function update(sites, staffed)
+    local recall = recall_api()
+    if not recall or not coop.talk_holder then return end
+    local sim = alife()
+    if not sim then return end
+
+    local map = level.name()
+    local wanted = {}
+    for id, site in pairs(sites) do
+        if staffed[id] == true and site.map == map and site.clerk then
+            wanted[story_id(site)] = true
+        end
+    end
+
+    for story, pin in pairs(pins) do
+        if not wanted[story] or pin.map ~= map then release(recall, sim, story, pin) end
+    end
+
+    local now = time_global()
+    for story in pairs(wanted) do
+        local pin = pins[story]
+        if not pin or now >= pin.renew then
+            local squad_id, clerk_id = squad_of(sim, story, map)
+            if squad_id and not in_use(clerk_id) and recall(squad_id, PIN_MS) then
+                pins[story] = {squad = squad_id, clerk = clerk_id, map = map, renew = now + RENEW_MS}
+            end
+        end
+    end
+end

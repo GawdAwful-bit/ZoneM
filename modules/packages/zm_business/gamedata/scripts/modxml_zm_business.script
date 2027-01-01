@@ -1,0 +1,18 @@
+-- Append an optional question to Barkeep's existing dialogue tree.
+local function dialog(file,xml)
+    if file~=[[gameplay\dialogs.xml]] or #xml:query("dialog[id=zm_bar_offer]")>0 then return end
+    xml:insertFromXMLString([[
+<dialog id="zm_bar_offer">
+    <phrase_list>
+        <phrase id="0"><text>st_zm_bar_ask</text><action>zm_business.ask</action><next>1</next></phrase>
+        <phrase id="1"><text>st_zm_bar_reply</text></phrase>
+    </phrase_list>
+</dialog>]])
+end
+function on_xml_read()
+    if not rawget(_G,"coop") then return end
+    RegisterScriptCallback("on_xml_read",dialog)
+    RegisterScriptCallback("on_specific_character_dialog_list",function(id,list)
+        if id=="bar_visitors_barman_stalker_trader" and not list:has("zm_bar_offer") then list:add_first("zm_bar_offer") end
+    end)
+end

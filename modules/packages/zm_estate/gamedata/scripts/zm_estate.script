@@ -1,0 +1,105 @@
+-- World-only configuration and payment rules shared by homes and businesses.
+local config
+local bounds={home_tax=100000000,business_tax=100000000,period_days=3650,grace_days=3650,npc_commission_percent=100}
+local function defaults()
+    return {home_tax=0,business_tax=0,period_days=7,grace_days=14,npc_commission_percent=0}
+end
+function parse(text)
+    local result,seen=defaults(),{}
+    for line in (text:gsub("^\239\187\191","").."\n"):gmatch("([^\n]*)\n") do
+        line=line:gsub("[#;].*$","")
+        if line:find("%S") then
+            local k,v=line:match("^%s*([a-z_]+)%s*=%s*(%d+)%s*$")
+            local n=tonumber(v)
+            if not bounds[k] or not n or n>bounds[k] or seen[k] or (k=="period_days" and n==0) then
+                return nil,"Invalid or repeated option in zonem_properties.cfg"
+            end
+            result[k],seen[k]=n,true
+        end
+    end
+    return result
+end
+function policy()
+    if config then return config end
+    local ok,result=pcall(function()
+        local path=getFS():update_path("$app_data_root$","zonem_properties.cfg")
+        local f=io.open(path,"rb")
+        if not f then return defaults() end
+        local text=f:read(16385) or ""
+        f:close()
+        if #text>16384 then return nil end
+        return parse(text)
+    end)
+    if not ok or not result then
+        printf("! ZoneM property configuration invalid. Taxes, repossession and commissions disabled.")
+    end
+    config=ok and result or defaults()
+    return config
+end
+function copy(t)
+    local out={}
+    for k,v in pairs(t) do out[k]=type(v)=="table" and copy(v) or v end
+    return out
+end
+function inside(p,h)
+    return p and p.x>=h.low[1] and p.x<=h.high[1] and p.y>=h.low[2] and p.y<=h.high[2]
+        and p.z>=h.low[3] and p.z<=h.high[3]
+end
+function players()
+    local by_key={}
+    for _,p in ipairs(coop_util.players()) do
+        local key=p.avatar_id and coop.sync.player_digest(p.id)
+        if key then by_key[key]=p end
+    end
+    return by_key
+end
+-- Confirm the exact amount, including ledger caps and lost replies.
+function adjust(peer,amount)
+    if amount==0 then return true end
+    local before=coop.money_of(peer)
+    if not before or before+amount<0 or before+amount>4294967295 then return false end
+    pcall(coop.money_grant,peer,amount)
+    local after=coop.money_of(peer)
+    if after==before+amount then return true end
+    if after==before then return false end
+    return nil -- ambiguous. Freeze the affected transaction for operator review.
+end
+local function plan(kind)
+    local c=policy()
+    local amount=c[kind.."_tax"]
+    return amount,c.period_days*86400,c.grace_days*86400,table.concat({amount,c.period_days,c.grace_days},"/")
+end
+function renew(d,kind,now)
+    local amount,period,_,signature=plan(kind)
+    d.taxPlan=signature
+    d.due=amount>0 and now+period or nil
+end
+-- One period on purchase or policy change. Offline time counts toward the
+-- deadline, but never debit an offline character or charge multiple catch-up fees.
+function assess(d,kind,player,now)
+    if d.pending or d.review then return false end
+    local amount,period,grace,signature=plan(kind)
+    if d.taxPlan~=signature or amount==0 or type(d.due)~="number" then
+        renew(d,kind,now)
+        return false
+    end
+    if now<d.due then return false end
+    local expired=now>=d.due+grace
+    if expired and (not player or grace>0) then return true end
+    if player and coop.sync.player_digest(player.id)==d.owner then
+        local ok=adjust(player.id,-amount)
+        if ok then d.due=now+period return false end
+        if ok==nil then d.review="tax" return false end
+    end
+    return expired
+end
+function terms(view,kind,d)
+    local c=policy()
+    view.tax,view.days,view.grace=c[kind.."_tax"],c.period_days,c.grace_days
+    view.remaining=d and d.due and d.due-os.time() or 0
+    return view
+end
+function split(price,clerk)
+    local fee=clerk and math.floor(price*policy().npc_commission_percent/100) or 0
+    return price-fee,fee
+end

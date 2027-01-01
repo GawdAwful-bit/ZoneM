@@ -1,0 +1,288 @@
+-- Only the dedicated world can acquire, stock, sell or withdraw.
+local api=rawget(_G,"coop")
+local EVENT, SAVE="zm.business","zm_business_v1"
+local sites,book,invalid,grants={},nil,nil,{}
+local next_update,next_sweep,evicted=0,0,{}
+local function world() return coop_mode.decides_world() end
+local function point(c) return vector():set(c[1],c[2],c[3]) end
+local function at_counter(p,h)
+    return p and ((p.x-h.counter[1])^2+(p.z-h.counter[3])^2<=2.65^2
+        and math.abs(p.y-h.counter[2])<2.5 or zm_estate.inside(p,h))
+end
+local function clerk_id(h)
+    return h.clerk=="bar_barman" and "bar_visitors_barman_stalker_trader" or h.clerk
+end
+local function clerk_present(h)
+    local se=h.clerk and get_story_se_object(clerk_id(h))
+    return se and se:alive() and coop_util.level_of_gvid(se.m_game_vertex_id,true)==h.map
+end
+local function position(p,h)
+    if not p or not p.avatar_id or not p.level or alife():level_name(p.level)~=h.map then return end
+    local pos,_,_,map=coop_bounty.position_of(p.avatar_id)
+    if map==p.level and coop_npc_players.standing(p.avatar_id) then return pos end
+end
+local function staffed(d,h,players)
+    return d and zm_estate.inside(position(players[d.owner],h),h) or false
+end
+local function new_book()
+    return {v=1,deeds={},revision={},returns={}}
+end
+local function save(md)
+    if not world() then return end
+    if api.saving_for_join() then md[SAVE]=nil
+    else md[SAVE]=zm_estate.copy(invalid or book) end
+end
+local function valid(b)
+    if type(b)~="table" or b.v~=1 or type(b.deeds)~="table" or type(b.revision)~="table" or type(b.returns)~="table" then return false end
+    for id,n in pairs(b.revision) do
+        if type(id)~="string" or type(n)~="number" or n<0 or n%1~=0 then return false end
+    end
+    for id,d in pairs(b.deeds) do
+        if not b.revision[id] or not zm_market.valid(d) then return false end
+    end
+    for _,d in pairs(b.returns) do if not zm_market.valid(d) then return false end end
+    return true
+end
+local function load(md)
+    book,invalid,grants,next_sweep,next_update,evicted=new_book(),nil,{},0,0,{}
+    if coop_mode.follows_world() or md[SAVE]==nil then return end
+    if valid(md[SAVE]) then book=zm_estate.copy(md[SAVE]) else invalid=md[SAVE] or true end
+end
+local function bump(id)
+    book.revision[id]=(book.revision[id] or 0)+1
+end
+local function assess(id,d,players,now)
+    if zm_estate.assess(d,"business",players[d.owner],now) then
+        table.insert(book.returns,d)
+        book.deeds[id]=nil
+        bump(id)
+    end
+end
+local function sweep(players)
+    local now=os.time()
+    for id,d in pairs(book.deeds) do
+        if sites[id] then assess(id,d,players,now) end
+    end
+    for i=#book.returns,1,-1 do
+        local old=book.returns[i]
+        local p=players[old.owner]
+        if p and zm_market.return_assets(old,p.id) then table.remove(book.returns,i) end
+    end
+end
+local function acquire(peer,key,h,a)
+    if a.version~=0 then return false,"Offer expired" end
+    local name=h.name
+    if h.clerk then
+        if not clerk_present(h) then return false,"Clerk unavailable" end
+    else
+        name=type(a.name)=="string" and a.name:match("^%s*(.-)%s*$") or ""
+        if #name<2 or #name>32 or not name:match("^[A-Za-z0-9][A-Za-z0-9 '&._%-]*$") then
+            return false,"Use 2-32 letters, numbers or simple punctuation"
+        end
+        for _,d in pairs(book.deeds) do
+            if d.name:lower()==name:lower() then return false,"Name already in use" end
+        end
+        for _,site in pairs(sites) do
+            if site.clerk and name:lower()==site.name:lower() then return false,"Reserved name" end
+        end
+    end
+    local d={owner=key,name=name,stock={},till=0,fees=0,version=1}
+    zm_estate.renew(d,"business",os.time())
+    local paid=zm_estate.adjust(peer,-h.price)
+    if paid==false then return false,"Insufficient funds" end
+    if paid==nil then d.review="acquisition" end
+    book.deeds[a.id]=d
+    bump(a.id)
+    if d.review then return false,"Payment needs review" end
+    return true,"Business acquired"
+end
+local function serve(peer,a)
+    if not world() or invalid then return false,"Business unavailable" end
+    local h=type(a)=="table" and sites[a.id]
+    if not h then return false,"Unknown location" end
+    local players=zm_estate.players()
+    local key=api.sync.player_digest(peer)
+    local p=players[key]
+    if not key or not p or p.id~=peer or not at_counter(position(p,h),h) then return false,"Stand at the counter" end
+    local d=book.deeds[a.id]
+    if d then assess(a.id,d,players,os.time()) d=book.deeds[a.id] end
+    if d and d.review then return false,"Transaction needs review" end
+    local mine=d and d.owner==key
+    local human=staffed(d,h,players)
+    local revision=book.revision[a.id] or 0
+    if a.op=="view" then
+        local view=zm_estate.terms({state=not d and "available" or mine and "mine" or "occupied",
+            name=d and d.name or h.name,price=h.price,revision=revision,staffed=human},"business",d)
+        view.open=human or clerk_present(h) or false
+        return zm_market.view(view,d,mine,a.index)
+    end
+    if type(a.token)~="string" or #a.token>48 or not a.token:match("^%d+%-%d+$") or a.revision~=revision then
+        return false,"Offer expired"
+    end
+    if not d then
+        if a.op=="buy" then return acquire(peer,key,h,a) end
+        return false,"No business here"
+    end
+    if a.op=="enter" then
+        if not mine then return false,"Staff only" end
+        if not coop_mods_core.teleport(peer,point(h.entry)) then return false,"Entry unavailable" end
+        return true,"Serving at the counter"
+    end
+    return zm_market.transact(peer,key,p.avatar_id,d,a,human,not human and clerk_present(h))
+end
+
+local function permissions()
+    local players,out=zm_estate.players(),{}
+    for id,h in pairs(sites) do
+        local d=book.deeds[id]
+        local p=d and players[d.owner]
+        if d and not d.review then
+            out[id]={peer=p and p.id or -1,avatar=p and p.avatar_id or -1,staffed=staffed(d,h,players)}
+        end
+    end
+    return out
+end
+local function host_update(now)
+    if invalid or now<next_sweep then return end
+    next_sweep=now+1000
+    sweep(zm_estate.players())
+    for id,h in pairs(sites) do
+        local owned=book.deeds[id]~=nil
+        local key="zm.business."..id
+        if api.sync.get("session",key)~=owned then api.sync.set("session",key,owned) end
+    end
+end
+
+-- RayLink's ordinary trading window must not sell its generated inventory after acquisition.
+local trade_state={}
+local function lock_trade(h,owned)
+    if not h.clerk then return end
+    local se=get_story_se_object(clerk_id(h))
+    local npc=se and level.object_by_id(se.id)
+    if not npc then return end
+    if owned then
+        if trade_state[se.id]==nil then trade_state[se.id]=npc:is_trade_enabled() end
+        if npc:is_trade_enabled() then npc:disable_trade() end
+    elseif trade_state[se.id]~=nil then
+        if trade_state[se.id] then npc:enable_trade() end
+        trade_state[se.id]=nil
+    end
+end
+local function map_update(now)
+    local human={}
+    for id,h in pairs(sites) do
+        if h.map==level.name() then
+            local row=grants[id]
+            lock_trade(h,row~=nil)
+            if row then
+                for _,p in ipairs(coop_util.players()) do
+                    local actor=p.avatar_id and level.object_by_id(p.avatar_id)
+                    if actor and p.level and alife():level_name(p.level)==h.map and zm_estate.inside(actor:position(),h) then
+                        if p.id==row.peer and p.avatar_id==row.avatar then
+                            human[id]=coop_npc_players.standing(p.avatar_id)
+                        elseif now>=(evicted[p.id] or 0) then
+                            evicted[p.id]=now+1500
+                            coop_mods_core.teleport(p.id,point(h.outside))
+                        end
+                    end
+                end
+            end
+        end
+    end
+    zm_clerk.update(sites,human)
+end
+local function wrap_trade()
+    local win=coop_trade_window
+    local original=win and win.host_price
+    if not original then return end
+    win.host_price=function(character,trader,...)
+        for id,h in pairs(sites) do
+            if grants[id] and h.clerk then
+                local se=get_story_se_object(clerk_id(h))
+                if se and se.id==trader then return nil,"Use the business counter" end
+            end
+        end
+        return original(character,trader,...)
+    end
+end
+
+local prompt,requested
+local function hide()
+    if prompt then get_hud():RemoveDialogToRender(prompt.window) prompt=nil end
+end
+local function find_site()
+    if not db.actor or not db.actor:alive() or not api.is_live() then return end
+    for id,h in pairs(sites) do
+        if level.name()==h.map and at_counter(db.actor:position(),h) then return id,h end
+    end
+end
+local function open_site()
+    local id,h=find_site()
+    if id and not zm_counter.is_open() and not Check_UI() then
+        hide()
+        zm_counter.open(id,h)
+    end
+end
+function ask()
+    if not coop_mode.actor_is_player() then return end
+    requested=time_global()+30000
+end
+local function client_update(now)
+    local id,h=find_site()
+    for name,site in pairs(sites) do
+        if level.name()==site.map and site.clerk then
+            lock_trade(site,api.sync.get("session","zm.business."..name)==true)
+        end
+    end
+    if not id then requested=nil hide() zm_counter.close() return end
+    if requested and now>requested then requested=nil end
+    if zm_counter.is_open() or Check_UI() then hide() return end
+    if requested then requested=nil open_site() return end
+    if not prompt then
+        local win=CUIScriptWnd()
+        win:SetWndRect(Frect():set(0,0,1024,768))
+        win:Enable(false)
+        local xml=CScriptXmlInit()
+        xml:ParseFile("zm_business_hint.xml")
+        local panel=xml:InitStatic("hint",win)
+        prompt={window=win,line=xml:InitTextWnd("hint:line",panel)}
+        get_hud():AddDialogToRender(win)
+    end
+    local owned=api.sync.get("session","zm.business."..id)
+    prompt.line:SetText(h.name.."    [F7]  "..(owned and "Open counter" or h.clerk and "Ask about acquisition" or "Found a business"))
+end
+local function update()
+    local now=time_global()
+    if now<next_update then return end
+    next_update=now+200
+    if world() then host_update(now)
+    elseif coop_mode.leads_here() then map_update(now)
+    elseif coop_mode.actor_is_player() then client_update(now) end
+end
+local function reset()
+    hide()
+    requested=nil
+    zm_counter.close()
+    zm_clerk.reset()
+    trade_state,evicted={},{}
+end
+function on_game_start()
+    if not api or not api.sync then return end
+    sites,book=zm_sites.sites,new_book()
+    for id,h in pairs(sites) do
+        assert(type(h.price)=="number" and h.price%1==0 and h.price>=0 and h.price<=100000000 and
+            id:match("^[a-z][a-z0-9_]+$") and zm_estate.inside(point(h.entry),h),"Invalid business site")
+    end
+    RegisterScriptCallback("save_state",save)
+    RegisterScriptCallback("load_state",load)
+    coop_mode.when_srv(function()
+        coop_mode.share_down("zm_business_v1",permissions,function(v) grants=v end,400)
+        if api.sync.handler(EVENT,serve) then api.sync.limit(EVENT,10,4) end
+        if coop_mode.leads_here() then wrap_trade() end
+        RegisterScriptCallback("actor_on_update",update)
+        RegisterScriptCallback("actor_on_net_destroy",reset)
+        RegisterScriptCallback("on_key_press",function(key)
+            if key==DIK_keys.DIK_F7 and coop_mode.actor_is_player() then open_site() end
+        end)
+    end)
+end
