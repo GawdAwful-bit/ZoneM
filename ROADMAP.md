@@ -41,6 +41,7 @@ For every task and follow-up, trace the [original PvP and xrRazom paths](docs/re
 - [x] Pass the [paired stock rifle check](docs/loadout-live.md) in two DX11 games. Verify the native AK-74 has zero upgrades, the peer hides all three addons, the gun follows the hand during walking and the original gear survives cleanup.
 - [x] Relay the [Drought and Predator outfits and three additional shotguns](docs/renderer-loadout.md#additional-stock-outfits-and-shotguns). Match their stock models and reload animations in asset and scene tests. Check hand placement and reload interruption during live play.
 - [x] Choose [nearby equipment and wounded state](docs/crowd.md#nearest-player-selection) with the same distance ordering as movement. Test a late wounded arrival among 121 peers and a one-peer cap over TCP.
+- [x] Automate the [MP-133 reload and outfit swap](docs/loadout-live.md#paired-mp-133-reload-and-outfit-handoff) on a private pair, including interruption and cleanup. The offline harness passed. Real game verification remains open.
 - [ ] Match additional outfits, aiming, other reload styles and held weapons. Confirm remote representations cannot independently fight, talk, loot, alter saves or block simulation. Test large crowds and define visual budgets.
 
 ## 1B. Installation and server browser · playtest
@@ -265,6 +266,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] [Compare rendered aim with server decisions](docs/shot-rewind.md) for moving targets in five modeled latency profiles. A fixed time offset still credited 16 of 23 deliberate misses in one profile. Keep it out of live combat.
 - [x] [Replay the poses sent for a single connection](docs/shot-revisions.md). Across five modeled profiles, the prototype accepted 89 of 115 centered shots and zero of 230 deliberate misses. The live client lacks a verified timing window and applied scene sequence.
 - [x] Add an opt-in [native shot timing observer](docs/shot-revision-probe.md#paired-game-test) to the two-game lethal trial. Verify the staging, timing and replay restrictions in isolation. Paired live confirmation remains open.
+- [x] Compare [original contacts and sampled two-frame presentations](docs/shot-revision-evaluation.md) in the private harness. The evaluator uses the client Lua renderer offline and leaves damage unchanged. A native paired capture remains open.
 - [ ] Validate weapon use, ammunition, damage, hazards, healing, death and corpse state on the server. Test simultaneous hits and latency compensation.
 - [x] Add a [read-only task probe](docs/progression.md) for Fanatic’s tutorial with Lua and log tests. Native validation remains open.
 - [x] Confirm the [Fanatic tutorial acceptance callbacks](docs/progression.md) in a real isolated Cordon worker with a separate observer for Lua status, native task state and story flags.

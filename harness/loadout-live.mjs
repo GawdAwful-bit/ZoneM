@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const protocol = 'ZM_LOADOUT_LIVE_1';
-const script = new URL('./loadout-live.script', import.meta.url);
+const shotgunProtocol = 'ZM_LOADOUT_SHOTGUN_1';
 const flagName = 'loadout-live.flag';
 const runPattern = /^[a-f0-9]{32}$/;
 const idPattern = /^[A-Za-z0-9_-]{1,40}$/;
@@ -43,7 +43,7 @@ function checkAliases(root) {
   }
 }
 
-export function stageLoadoutLive(game, { disposable } = {}) {
+export function stageLoadoutLive(game, { disposable, shotgun = false } = {}) {
   if (disposable !== true) throw Error('Stage the live loadout probe only on a disposable game');
   const root = directory(resolve(game));
   checkAliases(root);
@@ -57,6 +57,7 @@ export function stageLoadoutLive(game, { disposable } = {}) {
       throw Error('Stage the loadout overlay before launching the disposable clients');
   }
   const target = join(scripts, 'zonem_loadout_live.script');
+  const script = new URL(shotgun ? './loadout-live-shotgun.script' : './loadout-live.script', import.meta.url);
   const bytes = readFileSync(script, 'utf8');
   writeFileSync(target, bytes, { flag: 'wx' });
   return () => {
@@ -127,13 +128,17 @@ function privateMailbox(client) {
   return dir;
 }
 
-function channel(dir, run, role, peer) {
+function channel(dir, run, role, peer, shotgun = false) {
   const flag = join(dir, flagName);
   const report = join(dir, `loadout-live-${run}.report`);
   const restore = join(dir, `loadout-live-${run}.restore`);
-  const flagText = [protocol, run, role, ...(peer ? [peer] : [])].join(' ') + '\n';
+  const format = shotgun ? shotgunProtocol : protocol;
+  const flagText = [format, run, role, ...(peer ? [peer] : [])].join(' ') + '\n';
   const restoreText = run + '\n';
-  if ([flag, report, restore].some(entry)) throw Error('Loadout probe mailbox already exists');
+  const commandPaths = new Map((shotgun && role === 'alpha' ? ['reload', 'swap', 'reload-crouched', 'interrupt'] : [])
+    .map((command) => [command, join(dir, `loadout-live-${run}.${command}`)]));
+  const written = [];
+  if ([flag, report, restore, ...commandPaths.values()].some(entry)) throw Error('Loadout probe mailbox already exists');
   let armed = false, restored = false;
   return {
     arm() {
@@ -142,8 +147,15 @@ function channel(dir, run, role, peer) {
     },
     get armed() { return armed; },
     read() {
-      try { return parseLoadoutLiveReport(bounded(report, 1024), { run, role, peer }); }
+      const parse = shotgun ? parseShotgunLoadoutReport : parseLoadoutLiveReport;
+      try { return parse(bounded(report, 1024), { run, role, peer }); }
       catch (error) { if (!retryable.has(error.code)) throw error; }
+    },
+    command(name) {
+      const path = commandPaths.get(name);
+      if (!path || !armed || bounded(flag, 160) !== flagText) throw Error('Loadout command lost its fixture scope');
+      writeFileSync(path, restoreText, { flag: 'wx' });
+      written.push(path);
     },
     restore() {
       if (!armed || bounded(flag, 160) !== flagText) throw Error('Loadout restore lost its fixture scope');
@@ -157,6 +169,7 @@ function channel(dir, run, role, peer) {
         try {
           if (bounded(flag, 160) === flagText) unlinkSync(flag);
           if (restored && bounded(restore, 64) === restoreText) unlinkSync(restore);
+          for (const path of written) if (bounded(path, 64) === restoreText) unlinkSync(path);
           if (bounded(report, 1024) !== undefined) unlinkSync(report);
           break;
         } catch (error) {
@@ -255,6 +268,142 @@ export async function exerciseLoadoutLive({ alpha, bravo, moveAlpha, restoreAlph
       try {
         replica.restore();
         await waitFor('Bravo to stop observing the AK-74', () => replica.read()?.kind === 'closed', 2000);
+      } catch (error) { failures.push(error); }
+    }
+    for (const side of [native, replica]) {
+      try { await side.close(); }
+      catch (error) { failures.push(error); }
+    }
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, failures.map(({ message }) => message).join(' / '));
+  return result;
+}
+
+const drought = 'stalker_drought_outfit', predator = 'stalker_predator_outfit';
+const nativePhases = new Set(['drought', 'first', 'first-done', 'changing', 'predator', 'second', 'stowing', 'stowed']);
+
+export function parseShotgunLoadoutReport(text, { run, role, peer }) {
+  if (typeof text !== 'string' || !text.endsWith('\nEND\n')) return;
+  const [header, row, end, trailing, ...extra] = text.split('\n');
+  const seq = Number(header.split(' ').at(-1));
+  if (!runPattern.test(run) || !['alpha', 'bravo'].includes(role) ||
+      header !== [shotgunProtocol, run, role, seq].join(' ')) return;
+  if (extra.length || end !== 'END' || trailing !== '' || !Number.isSafeInteger(seq) || seq < 1)
+    throw Error('Malformed shotgun loadout report');
+  const [kind, ...fields] = row.split(' ');
+  if (kind === 'error' && fields.length === 1 && /^[a-z0-9-]{1,40}$/.test(fields[0]))
+    return { seq, kind, reason: fields[0] };
+  if (role === 'alpha' && ['native', 'clean'].includes(kind)) {
+    const [phase, ...rest] = kind === 'native' ? fields : [null, ...fields];
+    const fixtureFields = rest.slice(0, 4), counters = rest.slice(4);
+    if (fixtureFields.length === 4 && fixtureFields.every((id) => /^(?:0|[1-9]\d{0,4})$/.test(id) && +id < 65535 ||
+        kind === 'clean' && id === '-')) {
+      const fixtures = fixtureFields.map((id) => id === '-' ? null : +id);
+      if (new Set(fixtures.filter((id) => id !== null)).size === fixtures.filter((id) => id !== null).length) {
+        if (kind === 'clean' && counters.length === 0) return { seq, kind, fixtures };
+        if (kind === 'native' && nativePhases.has(phase) && counters.length === 6 &&
+            counters.every((part) => /^(?:0|[1-9]\d{0,2})$/.test(part))) {
+          const [state, substate, loaded, reserve, crouched, seen] = counters.map(Number);
+          if (state <= 255 && substate <= 255 && loaded <= 6 && reserve <= 10 && crouched <= 1 && seen <= 7) {
+            return { seq, kind, phase, fixtures, state, substate, loaded, reserve, crouched: crouched === 1, seen };
+          }
+        }
+      }
+    }
+  }
+  if (role === 'bravo' && kind === 'closed' && fields.length === 0) return { seq, kind };
+  if (role === 'bravo' && idPattern.test(peer ?? '') && fields[0] === peer) {
+    if (kind === 'stowed' && fields.length === 1) return { seq, kind, peer };
+    const [, outfit, clip, grip, alignment] = fields;
+    if (kind === 'drawn' && fields.length === 5 && [drought, predator].includes(outfit) && /^[a-z0-9_]{1,64}$/.test(clip) &&
+        [grip, alignment].every((value) => /^-?\d+\.\d{6}$/.test(value)) && +grip >= 0 && +grip <= 2 && Math.abs(+alignment) <= 1.001) {
+      return { seq, kind, peer, outfit, clip, grip: +grip, alignment: +alignment };
+    }
+  }
+  throw Error('Malformed shotgun loadout report row');
+}
+
+function shotgunDraw(row, outfit) {
+  return row?.kind === 'drawn' && row.outfit === outfit && row.grip >= 0.075 && row.grip <= 0.125 && row.alignment >= 0.94;
+}
+
+function reloadCycles(outfit, stance, length, after) {
+  const samples = [];
+  return (row) => {
+    if (row?.seq > (samples.at(-1)?.seq ?? after) && shotgunDraw(row, outfit) &&
+        row.clip === `${stance}_torso_9_reload_${samples.length}` && samples.length < length) samples.push(row);
+    if (samples.length === length) return samples;
+  };
+}
+
+const sameFixtures = (a, b) => a?.length === 4 && a.every((id, index) => id === b?.[index]);
+
+export async function exerciseShotgunLoadoutLive({ alpha, bravo, disposable, signal, timeoutMs = 12000 }) {
+  if (disposable !== true || !idPattern.test(alpha?.id ?? '') || !idPattern.test(bravo?.id ?? '') ||
+      alpha.id === bravo.id || !Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 60000)
+    throw Error('Use two separate disposable peers for the shotgun loadout probe');
+  signal?.throwIfAborted();
+  const left = privateMailbox(alpha), right = privateMailbox(bravo);
+  if (left === right) throw Error('Use separate disposable game mailboxes');
+  const run = randomBytes(16).toString('hex');
+  const native = channel(left, run, 'alpha', null, true);
+  const replica = channel(right, run, 'bravo', alpha.id, true);
+  const result = {}, failures = [];
+  const wait = (label, poll) => waitFor(label, () => {
+    const source = observed(native, 'Alpha'), peer = observed(replica, 'Bravo');
+    if (result.standing && source?.kind === 'native' && !sameFixtures(source.fixtures, result.standing.source.fixtures))
+      throw Error('Alpha changed the shotgun or outfit fixture IDs');
+    return source && peer && poll(source, peer);
+  }, timeoutMs, signal);
+  const drawn = (source, peer, phase, outfit, crouched, reserve) => source.kind === 'native' && source.phase === phase &&
+    source.state === 0 && source.loaded === 0 && source.reserve === reserve && source.crouched === crouched &&
+    shotgunDraw(peer, outfit) && !peer.clip.includes('_reload_') && { source, peer };
+  try {
+    replica.arm();
+    native.arm();
+    result.standing = await wait('native Drought outfit and standing MP-133 draw on Bravo',
+      (source, peer) => drawn(source, peer, 'drought', drought, false, 10));
+    const standingReload = reloadCycles(drought, 'norm', 3, result.standing.peer.seq);
+    native.command('reload');
+    result.reload = await wait('native six-shell reload and the three standing peer cycles', (source, peer) => {
+      const cycles = standingReload(peer);
+      if (source.kind === 'native' && source.phase === 'first-done' && source.state === 0 && source.seen === 7 &&
+          source.loaded === 6 && source.reserve === 4 && cycles) return { source, cycles };
+    });
+    native.command('swap');
+    result.crouched = await wait('stock Predator body swap with the same shotgun and native crouch',
+      (source, peer) => drawn(source, peer, 'predator', predator, true, 4));
+    const crouchedReload = reloadCycles(predator, 'cr', 2, result.crouched.peer.seq);
+    native.command('reload-crouched');
+    result.crouchedReload = await wait('live crouched reload with native and peer loading in progress', (source, peer) => {
+      const cycles = crouchedReload(peer);
+      if (source.kind === 'native' && source.phase === 'second' && source.crouched && source.state === 7 && source.substate === 1 && cycles)
+        return { source, cycles };
+    });
+    native.command('interrupt');
+    result.interrupted = await wait('native weapon stowed and the old peer gun removed', (source, peer) => {
+      if (source.kind === 'native' && source.phase === 'stowed' && source.state !== 7 && peer.kind === 'stowed' &&
+          source.seq > result.crouchedReload.source.seq && peer.seq > result.crouchedReload.cycles.at(-1).seq &&
+          source.loaded < 4 && source.loaded + source.reserve === 4) return { source, peer };
+    });
+  } catch (error) {
+    failures.push(error);
+  } finally {
+    if (native.armed) {
+      try {
+        native.restore();
+        result.cleanup = await waitFor('Alpha to release its shotgun, ammunition and outfits and restore the original slots', () => {
+          const row = native.read();
+          if (row?.kind === 'error' && row.reason.startsWith('restore-')) throw Error('Alpha shotgun probe reported ' + row.reason);
+          return row?.kind === 'clean' && (!result.standing || sameFixtures(row.fixtures, result.standing.source.fixtures)) && row;
+        }, 6000);
+      } catch (error) { failures.push(error); }
+    }
+    if (replica.armed) {
+      try {
+        replica.restore();
+        await waitFor('Bravo to stop observing the shotgun', () => replica.read()?.kind === 'closed', 2000);
       } catch (error) { failures.push(error); }
     }
     for (const side of [native, replica]) {

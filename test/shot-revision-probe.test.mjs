@@ -209,3 +209,32 @@ test('staging matches production hook anchors and Lua freezes the pair at the sh
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('evaluation overlays observe the actual scene contact without replacing it', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'zonem-revision-eval-'));
+  const overlay = join(directory, 'overlay');
+  try {
+    const [server, , , scene, simulation, zones] = stageShotRevisionProbe(overlay, { evaluation: true });
+    assert.match(readFileSync(join(overlay, server), 'utf8'), /observeShot: shotRevisionProbe\?\.capture/);
+    assert.match(readFileSync(join(overlay, simulation), 'utf8'), /shotRevisionAuthority\(pose,now,rows\)/);
+    assert.match(readFileSync(join(overlay, zones), 'utf8'), /at\(pose\?\.level\)\?\.shotRevisionAuthority/);
+    const source = readFileSync(join(overlay, scene), 'utf8').replace(/'\.\/([^']+)'/g,
+      (_, path) => JSON.stringify(new URL(`../src/${path}`, import.meta.url).href));
+    const { createScene } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+    const observations = [], dispatched = [];
+    const contact = { authority: { target: 'stock-42' } };
+    const pose = { id: 'alpha', level: 'l01_escape', x: 1, y: 0, z: 3, yaw: 0 };
+    const geometry = { clearShot: () => true };
+    const runtime = createScene(geometry, { captureShot: () => contact, shoot: (...args) => dispatched.push(args),
+      view: () => [], collect: () => [] }, undefined, undefined, undefined, { observeShot: (...args) => observations.push(args) });
+    const inventory = { weapon: 'wpn_pm', hp: 1, loaded: 8, reserve: 16 };
+    runtime.update(pose, { inventory, actions: [], seq: 1 }, 10);
+    runtime.update(pose, { inventory: { ...inventory, loaded: 7 }, actions: [shot], seq: 2 }, 25);
+    assert.equal(observations.length, 1);
+    assert.equal(dispatched.length, 1);
+    assert.deepEqual(observations[0], [pose, shot, 25, geometry, contact]);
+    assert.strictEqual(observations[0][4], dispatched[0][4]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

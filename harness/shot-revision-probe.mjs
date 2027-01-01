@@ -7,9 +7,16 @@ const maxRevisions = 32;
 const maxActions = 6;
 const maxEvidenceAge = 650;
 const maxFireWindow = 350;
+const maxEvaluations = 8;
 const tokenPattern = /^[a-f0-9]{32}$/;
 const positive = (n) => Number.isSafeInteger(n) && n > 0 && n <= 2147483647;
 const paths = ['src/server.mjs', 'client/bridge.mjs', 'client/gamedata/scripts/zonem.script'];
+const evaluationPaths = ['src/scene.mjs', 'src/simulation.mjs', 'src/zones.mjs'];
+const trustedGeometry = new WeakMap();
+
+export function shotRevisionEvidenceContext(evidence) {
+  return trustedGeometry.get(evidence);
+}
 
 function replaceOne(source, before, after) {
   const at = source.indexOf(before);
@@ -53,10 +60,9 @@ export function buildShotRevisionOverlays({ server, bridge, lua }) {
     ['    scene_key,scene_seq,scene_serial,scene_last,scene_actions,won,sound_seen=nil,0,0,nil,{},{},{}',
       `    revision_probe.reset()
     scene_key,scene_seq,scene_serial,scene_last,scene_actions,won,sound_seen=nil,0,0,nil,{},{},{}`],
-    ['    zonem_render.accept_population(rows,now)\n    replica_probe()',
+    ['    zonem_render.accept_population(rows,now)\n',
       `    zonem_render.accept_population(rows,now)
-    revision_probe.apply(data)
-    replica_probe()`],
+    revision_probe.apply(data)\n`],
     ['        stash_view.append(lines)\n        f:write(table.concat(lines,',
       `        stash_view.append(lines)
         revision_probe.append(lines,scene_actions)
@@ -69,16 +75,63 @@ export function buildShotRevisionOverlays({ server, bridge, lua }) {
   return [apply(server, edits), apply(bridge, bridgeEdits), apply(lua, luaEdits)];
 }
 
-export function stageShotRevisionProbe(output) {
-  const [server, bridge, lua] = paths.map((name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8'));
+// Apply to the staged core server and matching private copies only.
+export function buildShotRevisionEvaluationOverlays(sources) {
+  const { server, scene, simulation, zones } = Object.fromEntries(
+    Object.entries(sources).map(([key, code]) => [key, code.replaceAll('\r\n', '\n')]),
+  );
+  return [
+    replaceOne(replaceOne(server,
+      '{ visibilityRadius, maxVisible }) : undefined;',
+      '{ visibilityRadius, maxVisible, observeShot: shotRevisionProbe?.capture }) : undefined;'),
+    'shotRevisionProbe?.scene(player, packet, frame, m)',
+    `shotRevisionProbe?.scene(player, packet, frame, m,
+            () => (zones?.simulation ?? simulation)?.shotRevisionAuthority?.(player.pose, now, frame.rows))`),
+    replaceOne(replaceOne(scene, '{ visibilityRadius = 150, maxVisible = 47 } = {}) {',
+      '{ visibilityRadius = 150, maxVisible = 47, observeShot } = {}) {'),
+    'const capture = simulation?.captureShot && ((p,a)=>simulation.captureShot(p,a,now,geometry));',
+    `const capture = simulation?.captureShot && ((p,a) => {
+        const contact = simulation.captureShot(p,a,now,geometry);
+        observeShot?.(p,a,now,geometry,contact);
+        return contact;
+      });`),
+    replaceOne(simulation, '    captureShot,', `    shotRevisionAuthority(pose,now,rows) {
+      if (pose.level !== level || !population.ready(now)) return;
+      const identities = new Map();
+      for (const row of rows) {
+        const live = population.get(row.id,now);
+        if (live?.storyKey !== undefined && live.migrationRevision !== undefined)
+          identities.set(row.id, [live.storyKey, live.migrationRevision]);
+      }
+      return { worker: source, identities };
+    },
+    captureShot,`),
+    replaceOne(zones, '    captureShot(pose,...args) {', `    shotRevisionAuthority(pose,...args) {
+      return at(pose?.level)?.shotRevisionAuthority?.(pose,...args);
+    },
+    captureShot(pose,...args) {`),
+  ];
+}
+
+export function stageShotRevisionProbe(output, { evaluation = false } = {}) {
+  const readSource = (name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
+  const [server, bridge, lua] = paths.map(readSource);
   const files = buildShotRevisionOverlays({ server, bridge, lua });
+  const names = paths.slice();
+  if (evaluation) {
+    const [scene, simulation, zones] = evaluationPaths.map(readSource);
+    const [core, ...runtime] = buildShotRevisionEvaluationOverlays({ server: files[0], scene, simulation, zones });
+    files[0] = core;
+    files.push(...runtime);
+    names.push(...evaluationPaths);
+  }
   mkdirSync(output);
-  for (const [index, name] of paths.entries()) {
+  for (const [index, name] of names.entries()) {
     const file = join(output, name);
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, files[index], { flag: 'wx' });
   }
-  return paths.slice();
+  return names;
 }
 
 function parseRecords(text, sequence, generation) {
@@ -111,12 +164,27 @@ function wireShot(action) {
   return JSON.stringify([action.id, action.count, ...action.ray]);
 }
 
+function evaluationRows(rows, authority, lifetimes) {
+  return Object.freeze(rows.map(({ id,x,y,z,yaw,hp,kind,section,model,target,impact,attack,held }) => {
+    const identity = authority?.identities.get(id);
+    let lifetime;
+    if (identity && typeof identity[0] === 'string' && Number.isSafeInteger(identity[1])) {
+      const [key, revision] = identity;
+      let index = lifetimes.findIndex((entry) => entry.worker === authority.worker && entry.key === key && entry.revision === revision);
+      if (index < 0) index = lifetimes.push({ worker: authority.worker, key, revision }) - 1;
+      lifetime = index + 1;
+    }
+    return Object.freeze({ id,x,y,z,yaw,hp,kind,section,model,target:target || '-',impact,attack,held,lifetime });
+  }));
+}
+
 // Both adapters are instantiated by the same trusted local controller. Only
 // the scene receipt crosses the network. Native readback stays process-local.
-export function createShotRevisionProbe({ disposable, playerId, clock = () => performance.now() } = {}) {
+export function createShotRevisionProbe({ disposable, playerId, evaluation = false, clock = () => performance.now() } = {}) {
   if (disposable !== true || !/^[a-zA-Z0-9_-]{1,40}$/.test(playerId ?? '')) throw Error('Use an explicit disposable revision-probe character');
   let scope, local, epoch = 0;
   const findings = [];
+  const evaluations = [];
   function result(value) {
     findings.push(value);
     if (findings.length > 256) findings.shift();
@@ -141,7 +209,24 @@ export function createShotRevisionProbe({ disposable, playerId, clock = () => pe
     const published = ctx.published.get(record.rev);
     return published && published.token === record.token ? published : undefined;
   }
-  function auditIngress(message, at) {
+  function saveEvaluation(action, pending, at, rows, authority) {
+    const capture = pending.capture;
+    if (!capture || capture.at < pending.readUntil || capture.at > at) return;
+    const lifetimes = [];
+    const frames = pending.frames.map((frame) => Object.freeze({
+      revision: frame.rev, applied: Object.freeze([frame.publishedAt, frame.seenAt]),
+      rows: evaluationRows(frame.rows, frame.authority, lifetimes),
+    }));
+    const evidence = Object.freeze({ epoch: scope.epoch, seq: action.seq, serverReceivedAt: capture.at,
+      pose: capture.pose, ray: capture.ray, originalTarget: capture.target,
+      fireWindowMs: Object.freeze([pending.fireFrom, pending.readUntil]), frames: Object.freeze(frames),
+      ingressRows: evaluationRows(rows, authority, lifetimes),
+    });
+    trustedGeometry.set(evidence, Object.freeze({ geometry: capture.geometry }));
+    evaluations.push(evidence);
+    if (evaluations.length > maxEvaluations) evaluations.shift();
+  }
+  function auditIngress(message, at, rows, authority) {
     for (const action of (Array.isArray(message?.actions) ? message.actions : []).slice(0, maxActions)) {
       const wire = wireShot(action);
       if (!wire || action.seq <= scope.lastShot) continue;
@@ -154,10 +239,22 @@ export function createShotRevisionProbe({ disposable, playerId, clock = () => pe
         accepted: true, revisions: pending.revisions, applications: pending.applications,
         fireWindowMs: [pending.fireFrom, pending.readUntil], nativeExportWindowMs: pending.exportWindowMs, serverReceivedAt: at,
       }) });
+      if (evaluation && !reason) saveEvaluation(action, pending, at, rows, authority);
     }
   }
   const server = {
-    scene(player, packet, frame, message) {
+    capture(pose, action, at, geometry, contact) {
+      if (!evaluation || !scope || local?.scope !== scope || pose.id !== playerId || pose.level !== scope.level) return;
+      const pending = local.pending.get(action.seq);
+      if (!pending || pending.reason || pending.capture || pending.wire !== wireShot(action) || !Number.isFinite(at) ||
+          (contact !== null && typeof contact?.authority?.target !== 'string')) return;
+      const { id, level, x, y, z, yaw } = pose;
+      pending.capture = {
+        pose: Object.freeze({ id, level, x, y, z, yaw }), ray: Object.freeze(action.ray.slice()),
+        at, geometry, target: contact?.authority.target ?? null,
+      };
+    },
+    scene(player, packet, frame, message, readAuthority) {
       if (!(player?.pose?.id === playerId && player.characterId && player.controls && positive(packet?.npcRev))) return packet;
       const at = clock();
       if (!Number.isFinite(at)) return packet;
@@ -165,13 +262,23 @@ export function createShotRevisionProbe({ disposable, playerId, clock = () => pe
         if (packet.npcRev !== 1) { scope = undefined; return packet; }
         scope = { player, epoch: ++epoch, level: player.pose.level, issued: new Map(), lastRev: 0, lastShot: 0 };
       }
-      auditIngress(message, at);
       if (packet.npcRev !== scope.lastRev + 1 || !Array.isArray(frame?.rows) || frame.rows.length > 112) {
         scope = undefined;
         return packet;
       }
+      let authority;
+      if (evaluation) {
+        try {
+          const observed = readAuthority?.();
+          if (typeof observed?.worker === 'symbol' && observed.identities instanceof Map && observed.identities.size <= 112)
+            authority = observed;
+        } catch {
+          // A missing authority sample withholds lifetime verification.
+        }
+      }
+      auditIngress(message, at, frame.rows, authority);
       const rev = packet.npcRev, token = randomBytes(16).toString('hex');
-      scope.issued.set(rev, { rev, token, issuedAt: at,
+      scope.issued.set(rev, { rev, token, issuedAt: at, authority,
         rows: Object.freeze(frame.rows.map((row) => Object.freeze({ ...row }))) });
       scope.lastRev = rev;
       trim(scope.issued);
@@ -242,20 +349,21 @@ export function createShotRevisionProbe({ disposable, playerId, clock = () => pe
         ctx.pending.set(action.seq, { wire, nativeSequence: message.seq, reason, ...(reason ? {} : {
           revisions: [first.rev, last.rev], applications: [[first.publishedAt, first.seenAt], [last.publishedAt, last.seenAt]],
           fireFrom: last.publishedAt, issuedFrom: first.issuedAt, readUntil: at, exportWindowMs: [lastRead ?? startedAt, at],
+          ...(evaluation && { frames: [first, last] }),
         }) });
         trim(ctx.pending);
       }
     },
   };
-  return { server, client, results: () => structuredClone(findings), snapshot(rev, requestedEpoch) {
+  return { server, client, results: () => structuredClone(findings), evaluationEvidence: () => evaluations.slice(), snapshot(rev, requestedEpoch) {
     return scope?.epoch === requestedEpoch ? scope.issued.get(rev)?.rows : undefined;
   } };
 }
 
 if (import.meta.main) {
   try {
-    const { values } = parseArgs({ options: { stage: { type: 'string' } } });
-    if (!values.stage) throw Error('Use --stage NEW_DISPOSABLE_OVERLAY_DIRECTORY');
-    console.log(JSON.stringify(stageShotRevisionProbe(values.stage)));
+    const { values } = parseArgs({ options: { stage: { type: 'string' }, evaluation: { type: 'boolean' } } });
+    if (!values.stage) throw Error('Use --stage NEW_DISPOSABLE_OVERLAY_DIRECTORY [--evaluation]');
+    console.log(JSON.stringify(stageShotRevisionProbe(values.stage, { evaluation: values.evaluation })));
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }

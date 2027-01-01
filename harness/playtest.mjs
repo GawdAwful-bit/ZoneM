@@ -40,6 +40,7 @@ const { values } = parseArgs({
     mixed: {type:'string'},
     'mixed-seconds': {type:'string'},
     loadout: {type:'boolean',default:false},
+    'loadout-shotgun': {type:'boolean',default:false},
     pacing: {type:'boolean',default:false},
     background: {type:'boolean',default:false},
     'mixed-restart': {type:'boolean',default:false},
@@ -63,6 +64,7 @@ const { values } = parseArgs({
     combat: { type: 'boolean', default: false },
     'lethal-pair': { type: 'boolean', default: false },
     'shot-revisions': { type: 'boolean', default: false },
+    'shot-evaluation': { type: 'boolean', default: false },
     worker: { type: 'string' },
     darkscape: { type: 'string' },
     'portal-dir': { type: 'string' },
@@ -106,9 +108,10 @@ if (values['peer-light']) {
   if(!values.patrols) throw Error('Use --peer-light with --patrols and a compatible worker');
 }
 const lethalPair = values['lethal-pair'];
+if (values['shot-evaluation']) values['shot-revisions'] = true;
 if (values['shot-revisions'] && !lethalPair) throw Error('Use --shot-revisions with --lethal-pair');
 if (lethalPair) {
-  const allowed = new Set(['alpha','bravo','server','worker','geometry','spawn','background','native','lethal-pair','shot-revisions']);
+  const allowed = new Set(['alpha','bravo','server','worker','geometry','spawn','background','native','lethal-pair','shot-revisions','shot-evaluation']);
   if (!values.native || !values.worker || !values.geometry || !values.spawn ||
       Object.entries(values).some(([name,value])=>value && !allowed.has(name)))
     throw Error('Use --lethal-pair alone with private --native clients, --worker, --geometry and --spawn');
@@ -152,6 +155,12 @@ if(values.rejoin||values.contest) values.combat=true;
 if(values.loadout && (!values.native || values.internet || values.garbage || values.gear || values.rejoin ||
     values.mixed || values.pacing || values.stash || stashPair || stashUse || values.combat || values.patrols || values.duplicate))
   throw Error('Use --loadout in a disposable private native Cordon game without combat or other inventory trials');
+const shotgunLoadout = values['loadout-shotgun'];
+if (shotgunLoadout) {
+  const allowed = new Set(['alpha','bravo','server','worker','native','background','loadout-shotgun']);
+  if (!values.native || !values.worker || Object.entries(values).some(([name,value])=>value && !allowed.has(name)))
+    throw Error('Use --loadout-shotgun alone with two disposable private --native Cordon clients and --worker');
+}
 if(values.pacing && (!values.native || values.internet || values.garbage || values.gear || values.rejoin)) throw Error('Use --pacing in a disposable private native Cordon game without a cold client restart');
 if(values.compact && (!values.lag || !values.native)) throw Error('Use --compact with --native --lag');
 if(values.lag && (values.internet||(values.garbage && !values.mixed && !pairedRoute))) throw Error('Use --lag with a private Cordon, mixed or Darkscape fixture');
@@ -192,7 +201,7 @@ let shotObserver;
 if (values['shot-revisions']) {
   mkdirSync(report, { recursive: true });
   const { stageShotObserver } = await import('./shot-revision-live.mjs');
-  shotObserver = stageShotObserver({ disposable: true, source: clients[0].path, server: values.server, report });
+  shotObserver = stageShotObserver({ disposable: true, evaluation: values['shot-evaluation'], source: clients[0].path, server: values.server, report });
   clients[0].path = shotObserver.out;
 }
 for (const c of clients) {
@@ -632,9 +641,9 @@ try {
     }
     if (values.joints)
       c.removeJoints = stageNpcReactionLive(join(c.path,'Game'), {disposable:true});
-    if(values.loadout) {
+    if(values.loadout || shotgunLoadout) {
       const {stageLoadoutLive}=await import('./loadout-live.mjs');
-      c.removeLoadout=stageLoadoutLive(join(c.path,'Game'),{disposable:true});
+      c.removeLoadout=stageLoadoutLive(join(c.path,'Game'),{disposable:true,shotgun:shotgunLoadout});
     }
     if(values.pacing) {
       const {stagePacing}=await import('./frame-pacing.mjs');
@@ -1015,6 +1024,14 @@ try {
         moveAlpha:()=>issue(a,'walk'),restoreAlpha:()=>issue(a,'restore')
       });
       await check('stock AK-74 has no upgrades or remote attachments while walking',()=>!!result.loadout);
+    }
+    if (shotgunLoadout) {
+      const {exerciseShotgunLoadoutLive}=await import('./loadout-live.mjs');
+      await check('both native peers visible for shotgun and outfit inspection',both);
+      result.loadoutShotgun=await exerciseShotgunLoadoutLive({alpha:a,bravo:b,disposable:true,signal});
+      await check('MP-133 loaded six native shells and the peer played all three stages',()=>!!result.loadoutShotgun.reload);
+      await check('Predator body kept the MP-133 grip and a crouched reload stopped on stow',()=>!!result.loadoutShotgun.interrupted);
+      await check('shotgun, ammunition and both outfit fixtures were cleaned up',()=>!!result.loadoutShotgun.cleanup);
     }
     if(mixed) await exerciseMixed();
     if(values.pacing && !mixed) await sleep(20000);
@@ -1782,6 +1799,20 @@ try {
   simulation?.close();
   storyWorld?.close();
   try { await worker?.stop(); } finally { removeStashWorker?.(); }
+  if (shotObserver) {
+    result.shotRevisions = shotObserver.observer.results();
+    if (values['shot-evaluation']) {
+      try {
+        result.shotRevisionEvaluation = await shotObserver.evaluate();
+        if (!result.shotRevisionEvaluation.results.length) throw Error('No verified server contact comparison');
+      } catch (error) {
+        result.ok = false;
+        result.shotEvaluationError = error.message;
+        console.error(error.message);
+        process.exitCode = 1;
+      }
+    }
+  }
   if (worker && values['peer-light']) {
     try {
       const {checkSchedule}=await import('./native-duel.mjs');

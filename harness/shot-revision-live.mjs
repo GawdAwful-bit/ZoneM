@@ -2,7 +2,7 @@ import { constants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, read
   readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { provisionWorker } from '../dedicated/worker.mjs';
-import { buildShotRevisionOverlays, createShotRevisionProbe } from './shot-revision-probe.mjs';
+import { buildShotRevisionEvaluationOverlays, buildShotRevisionOverlays, createShotRevisionProbe } from './shot-revision-probe.mjs';
 
 function replace(source, needle, edit) {
   if (source.split(needle).length !== 2) throw Error('Unexpected private shot controller source');
@@ -29,7 +29,7 @@ function text(file) {
 
 // Always instrument a new private copy. Keep both installed games, their
 // profiles, and the build's ordinary script verification logic untouched.
-export function stageShotObserver({ disposable, source, server, report }) {
+export function stageShotObserver({ disposable, source, server, report, evaluation = false }) {
   if (disposable !== true) throw Error('Shot revision tracing requires an isolated playtest');
   const base = realpathSync(source);
   const game = join(base, 'Game');
@@ -43,6 +43,9 @@ export function stageShotObserver({ disposable, source, server, report }) {
   const core = text(join(server, 'src/server.mjs'));
   const files = buildShotRevisionOverlays({ server: core, bridge: text(join(payload, 'client/bridge.mjs')),
     lua: text(join(payload, 'client', lua)) });
+  const dependencies = evaluation ? ['scene', 'simulation', 'zones'] : [];
+  const originals = Object.fromEntries(dependencies.map(key => [key, text(join(server, 'src', key + '.mjs'))]));
+  const patches = evaluation ? buildShotRevisionEvaluationOverlays({ server: files[0], ...originals }) : [files[0]];
   const controllers = instrumentControllers(text(join(base, 'controller.mjs')), text(join(server, 'server.mjs')));
   mkdirSync(out);
   cpSync(payload, join(out, 'payload'), { recursive: true, force: false, errorOnExist: true, filter(path) {
@@ -66,14 +69,21 @@ export function stageShotObserver({ disposable, source, server, report }) {
       throw Error('The source game and launcher payload disagree');
     copyFileSync(join(scriptRoot, file), join(scripts, file), constants.COPYFILE_EXCL);
   }
-  const observer = createShotRevisionProbe({ disposable: true, playerId: 'alpha' });
+  const observer = createShotRevisionProbe({ disposable: true, playerId: 'alpha', evaluation });
   return {
     out, observer,
+    async evaluate() {
+      const evidence = observer.evaluationEvidence();
+      if (!evidence.length) return { results: [] };
+      const { evaluateShotRevisions } = await import('./shot-revision-evaluation.mjs');
+      return evaluateShotRevisions(evidence, { rendererSource:text(join(scripts, 'zonem_render.script')) });
+    },
     installServer(root) {
       if (realpathSync(root) !== join(realpathSync(report), 'private-server') ||
+          dependencies.some(key => text(join(root, 'src', key + '.mjs')) !== originals[key]) ||
           text(join(root, 'src/server.mjs')) !== core || text(join(root, 'server.mjs')) !== text(join(server, 'server.mjs')))
         throw Error('Expected the fresh playtest server copy');
-      writeFileSync(join(root, 'src/server.mjs'), files[0]);
+      ['server', ...dependencies].forEach((name, i) => writeFileSync(join(root, 'src', name + '.mjs'), patches[i]));
       writeFileSync(join(root, 'server.mjs'), controllers.server);
     },
   };

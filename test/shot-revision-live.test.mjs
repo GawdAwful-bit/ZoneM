@@ -25,6 +25,7 @@ test('shot timing instrumentation only touches the fresh observer and report con
     put(join(source, name));
   put(join(server, 'server.mjs'), 'dedicated/server.mjs');
   put(join(server, 'src/server.mjs'), 'src/server.mjs');
+  for (const part of ['scene', 'simulation', 'zones']) put(join(server,'src',part+'.mjs'), 'src/'+part+'.mjs');
   cpSync(server, out, { recursive: true });
   const opts = { source, report, server, disposable: true };
   assert.throws(() => stageShotObserver({ ...opts, disposable: false }), /isolated/);
@@ -43,4 +44,16 @@ test('shot timing instrumentation only touches the fresh observer and report con
   for (const name of ['Servers','Profile','Game/appdata']) assert.equal(existsSync(join(trial.out, name)), false);
   assert.throws(() => stageShotObserver(opts), /EEXIST/);
   assert.throws(() => instrumentControllers('', ''), /Unexpected/);
+  const extended = join(base, 'evaluation'), staged = join(extended, 'private-server');
+  cpSync(server, staged, {recursive:true});
+  const review = stageShotObserver({...opts,report:extended,evaluation:true});
+  const file = join(staged,'src/zones.mjs');
+  writeFileSync(file, 'drift');
+  assert.throws(() => review.installServer(staged), /fresh playtest/);
+  assert.equal(text(join(staged,'src/server.mjs')),text(join(server,'src/server.mjs')));
+  copyFileSync(join(server,'src/zones.mjs'),file);
+  review.installServer(staged);
+  assert.match(text(join(staged,'src/scene.mjs')), /observeShot/);
+  assert.match(text(join(staged,'src/simulation.mjs')), /shotRevisionAuthority/);
+  assert.match(text(file), /shotRevisionAuthority/);
 });
