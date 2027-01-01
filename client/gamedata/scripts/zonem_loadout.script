@@ -17,9 +17,14 @@ local outfits = {
     svoboda_novice_outfit = [[actors\stalker_freedom\stalker_freedom_0]],
 }
 
--- Fixed world models and grip transforms from the stock weapon sections.
--- These models have no optional addons. Slot 3 uses a single reload cycle,
--- while slots 9 and 10 use the renderer's existing three-stage reload.
+-- The L85A1 has a baked SUSAT. Only the optional suppressor has visible
+-- geometry on an addon bone. The A2 uses different world meshes.
+local function l85(suffix)
+    return { model=[[dynamics\weapons\wpn_l85\wpn_l85]] .. suffix,
+        slot=2, offset={-0.026,-0.135,0}, pitch=0, suppressor_only=true }
+end
+
+-- Exact stock world models and grip transforms.
 local stock_weapons = {
     wpn_bm16_full = { model=[[dynamics\weapons\wpn_bm16\wpn_bm16_full]],
         slot=3, offset={-0.026,-0.096,0.045}, pitch=30 },
@@ -27,6 +32,10 @@ local stock_weapons = {
         slot=9, offset={-0.024,-0.097,0}, pitch=-4 },
     wpn_protecta_camo = { model=[[dynamics\weapons\wpn_protecta\wpn_protecta_sk1]],
         slot=10, offset={-0.024,-0.097,0}, pitch=-4 },
+    wpn_l85 = l85(""),
+    wpn_l85_alt = l85("_sk3"),
+    wpn_l85_custom = l85("_sk1"),
+    wpn_l85_modern = l85("_sk2"),
 }
 
 local rifles = {}
@@ -82,9 +91,11 @@ local function bit(mask, weight) return math.floor(mask / weight) % 2 == 1 end
 -- ZoneM scene order is scope=1, suppressor=2, launcher=4. This order is
 -- distinct from the native CSE bitfield. Only the exact held section owns it.
 function weapon_mask(section, scene_section, scene_mask, launcher_upgrade)
-    local spec = type(section) == "string" and rifles[section]
-    if not spec then return end
+    if type(section) ~= "string" then return end
+    local spec, stock = rifles[section], stock_weapons[section]
+    if not spec and not (stock and stock.suppressor_only) then return end
     local mask = section == scene_section and valid_mask(scene_mask) and scene_mask or 0
+    if not spec then return bit(mask,2) and 2 or 0 end
     -- A legacy native IsGrenadeLauncherAttached report already implies the
     -- stock attachment slot is enabled. An explicit absent upgrade vetoes it.
     local launcher = (launcher_upgrade == nil or launcher_upgrade == true) and bit(mask,4)

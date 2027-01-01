@@ -1,10 +1,10 @@
 # Remote outfits and held weapons
 
-[`zonem_loadout.script`](../client/gamedata/scripts/zonem_loadout.script) resolves fixed stock world models from reported section names. It applies addon visibility for the AK-74 family and supplies grip and animation data for three additional shotguns. It maps 15 stock outfit sections to their exact `actor_visual` models. The scene forwards all 15 sections.
+The loadout script resolves fixed stock world models from reported section names. It applies addon visibility for the AK-74 and L85A1 families and supplies grip and animation data for three additional shotguns. It maps 15 stock outfit sections to their exact `actor_visual` models. The scene forwards all 15 sections. [Loadout script](../client/gamedata/scripts/zonem_loadout.script)
 
 ## How the renderer chooses parts
 
-The scene accepts 15 local outfit identifiers and requires the outfit pose flag. Unknown paths and missing assets use the existing actor fallback. Player gear preserves the exact held section, including the optic and weapon variant. The model is first mounted hidden. For the AK-74 family, the renderer checks all three addon bones before it makes the child visible. An unsuccessful addon update hides the child until the next successful readback.
+The scene accepts 15 local outfit identifiers and requires the outfit pose flag. Unknown paths and missing assets use the existing actor fallback. Player gear preserves the exact held section, including the optic and weapon variant. The model is first mounted hidden. For the AK-74 and L85A1 families, the renderer checks all three addon bones before it makes the child visible. An unsuccessful addon update hides the child until the next successful readback.
 
 The scene mask uses 1 for a scope, 2 for a suppressor and 4 for a launcher. A scope on the plain AK-74 section stays hidden even if that bit is stale. The explicit PSO-1 variant uses the scope bone. A different section cannot supply an attachment mask. The full script ships in the payload and is checked by installation, startup and updates. The local stock mesh audit and Lua tests cover mounting, masking, failed updates and recovery. Verify the models on both players' PCs before claiming visual parity.
 
@@ -51,6 +51,23 @@ All 58 focused tests passed with the stock fixtures. Run them with `node --test 
 | `ZONEM_LOADOUT_CONFIGS` | Stock `configs` directory, with `defines.ltx` and `items/` |
 | `ZONEM_LOADOUT_MESHES` | Stock `meshes` directory, with the five world OGFs at the paths above |
 | `ZONEM_LOADOUT_MOTION_INDEX` | Existing local motion index JSON with `motionIndex['actors/stalker_animation.omf'].clips` |
+
+## L85A1 variants and the MP-133 grip audit
+
+| Stock section | World mesh under `dynamics/weapons/wpn_l85/` |
+| --- | --- |
+| `wpn_l85` | `wpn_l85.ogf` |
+| `wpn_l85_alt` | `wpn_l85_sk3.ogf` |
+| `wpn_l85_custom` | `wpn_l85_sk1.ogf` |
+| `wpn_l85_modern` | `wpn_l85_sk2.ogf` |
+
+All four resolve through `w_l85.ltx` to animation slot 2, `hand_dependence = 1`, position `(-0.026, -0.135, 0)` and zero orientation. The stock actor bank has a finite `reload_0` in both stances. The world-model skin audit found the body and SUSAT surfaces weighted to `wpn_body`, and the NATO suppressor weighted to `wpn_silencer`. The `up_fiftha_l85` upgrade enables installing that suppressor. The renderer only shows it when the exact held section reports the attached bit. The L85A2 uses different multi-link world meshes that still need a skin audit.
+
+The MP-133 config has a six-shell tube and native three-stage reload. Its world mesh has one `wpn_body` bone and one surface. The Drought and Predator meshes both have the chain `bip01_r_hand` → `bip01_r_finger1` → `bip01_r_finger11`. With the stock offset `(-0.024, -0.097, 0)` and pitch `-4°`, the rigid grip predicts an anchor offset of 0.100 m and forward alignment of about 0.998. The paired probe samples those quantities and reads the owner's actual magazine and reserve. The L85A1 world mesh contains a `magazin` bone with no surfaces weighted to it. The MP-133 and L85A1 are rendered as rigid attachments. [Paired probe](loadout-live.md#paired-mp-133-reload-and-outfit-handoff)
+
+CoP and pinned Monolith both use the secondary right-hand bone in `CWeapon::UpdateXForm` for `hand_dependence = 1` and choose the actor's reload cycle from the native weapon state. xrRazom creates a native weapon mirror in `CXrrPeerAvatar::apply_equipped` and applies sender-checked reload substates through `WPN_STATE_EDGE`. ZoneM uses the same right-hand basis with a local rigid mesh. It uses one stock slot-2 torso cycle for the L85A1 and the existing staged slot-9 cycles for the MP-133. The scene's coarse reload flag supplies no shell-by-shell animation or first-person magazine timing. [CoP weapon transform](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/Weapon.cpp#L95-L158) · [CoP reload](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/ActorAnimation.cpp#L470-L487) · [xrRazom equipment mirror](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom/player/xrr_peer_avatar.cpp#L565-L591) · [xrRazom relay](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom/net/xrr_rpc_player_sync.cpp#L1435-L1453) · [Monolith weapon transform](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/Weapon.cpp#L184-L250) · [Monolith shotgun states](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/WeaponShotgun.cpp#L115-L153).
+
+All 59 focused tests passed with the private stock fixtures. For a targeted rerun, use `node --test test/renderer-stock-l85.test.mjs test/renderer-loadout.test.mjs test/renderer.test.mjs`. For the stock asset check, point `ZONEM_L85_CONFIGS` at the unpacked `configs` directory and `ZONEM_L85_MESHES` at the private `meshes` directory. Include the four L85A1 OGFs, the MP-133 OGF and the two outfit OGFs at their stock relative paths. Set `ZONEM_L85_MOTION_INDEX` to the extracted stock actor motion index JSON. Native L85A1 grip and reload playback still need a paired DX11 run.
 
 ## Local inventory report
 

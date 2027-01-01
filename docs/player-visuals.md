@@ -5,7 +5,7 @@ The third-person renderer uses `equip(id, section, attack, aim, now, reload)`. F
 | Stock animation slot | Allowed sections | Reload animation |
 | --- | --- | --- |
 | 1 | `wpn_pm`, `wpn_pm_actor`, `wpn_pb`, `wpn_fort`, `wpn_beretta`, `wpn_colt1911` | Single cycle |
-| 2 | `wpn_ak74`, `wpn_fal`, `wpn_g3`, `wpn_g3sg1`, `wpn_scar`, `wpn_svd`, `wpn_saiga12s` | Single cycle |
+| 2 | `wpn_ak74`, `wpn_fal`, `wpn_g3`, `wpn_g3sg1`, `wpn_scar`, `wpn_svd`, `wpn_saiga12s`, `wpn_l85`, `wpn_l85_alt`, `wpn_l85_custom`, `wpn_l85_modern` | Single cycle |
 | 3 | `wpn_bm16`, `wpn_bm16_full`, `wpn_toz34` | Single cycle |
 | 8 | `wpn_ak74u`, `wpn_bizon`, `wpn_mp5`, `wpn_mp7`, `wpn_p90`, `wpn_ump45`, `wpn_vityaz` | Single cycle |
 | 9 | `wpn_mp133`, `wpn_mp153`, `wpn_spas12`, `wpn_remington870` | Open, load, close |

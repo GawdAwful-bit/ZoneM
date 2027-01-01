@@ -51,15 +51,20 @@ function motionReferences(model) {
   });
 }
 
-function addonEvidence(model, bones) {
+const isAddonTexture = (texture) => /^wpn_addon_(scope_|sil_|grenade_launcher)/.test(texture);
+
+function skinEvidence(model, bones, inspectSurfaces) {
   const entries = [];
   for (const child of chunks(model.get(9) ?? Buffer.alloc(0)).values()) {
     const data = chunks(child);
-    if (!data.has(2)) continue;
+    if (!data.has(2)) {
+      if (inspectSurfaces) throw Error('Unverified weapon material');
+      continue;
+    }
     const texture = stringAt(data.get(2), 0).split('\\').at(-1);
-    if (!/^wpn_addon_(scope_|sil_|grenade_launcher)/.test(texture)) continue;
+    if (!inspectSurfaces && !isAddonTexture(texture)) continue;
     const vertices = data.get(3);
-    // Pinned AK world meshes use one-link skinned child vertices, 60 bytes each.
+    // The audited meshes use one-link skinned child vertices, 60 bytes each.
     if (!vertices || vertices.length < 8 || ![1, 0x12071980].includes(vertices.readUInt32LE(0)) ||
         vertices.length !== vertices.readUInt32LE(4) * 60 + 8) throw Error('Unverified weapon skin layout');
     const used = new Set();
@@ -73,15 +78,18 @@ function addonEvidence(model, bones) {
   return entries;
 }
 
-export function inspectModel(bytes) {
+export function inspectModel(bytes, { inspectSurfaces = false } = {}) {
   const model = chunks(bytes);
   const header = model.get(1);
   if (!header || header[0] !== 4 || ![3, 10].includes(header[1])) throw Error('Expected a stock OGF v4 skeleton');
   const bones = boneNames(model.get(13));
   const animated = header[1] === 3;
+  const surfaces = animated ? [] : skinEvidence(model, bones, inspectSurfaces);
   return { type: header[1], boneCount: bones.length,
     bones: animated ? bones.filter(({ name }) => ['bip01_r_finger1', 'bip01_r_finger11', 'bip01_head'].includes(name)) : bones,
-    motions: motionReferences(model), addonGeometry: animated ? [] : addonEvidence(model, bones) };
+    motions: motionReferences(model),
+    addonGeometry: inspectSurfaces ? surfaces.filter(({ texture }) => isAddonTexture(texture)) : surfaces,
+    ...(inspectSurfaces && { surfaces }) };
 }
 
 if (import.meta.main) {
