@@ -122,5 +122,10 @@
       <text_color><e r="235" g="230" b="212"/><h r="255" g="218" b="145"/><d r="134" g="147" b="135"/></text_color>
       <texture>ui_button_ordinary</texture>
     </enter>
+    <staffing x="374" y="322" width="224" height="34" stretch="1">
+      <text font="letterica16" align="c" vert_align="c"/>
+      <text_color><e r="235" g="230" b="212"/><h r="255" g="218" b="145"/><d r="134" g="147" b="135"/></text_color>
+      <texture>ui_button_ordinary</texture>
+    </staffing>
   </counter>
 </w>

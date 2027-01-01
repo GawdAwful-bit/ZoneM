@@ -209,7 +209,7 @@ static class PackChecks
                 "business" or "housing" => new[] { "zm_estate", "zm_"+set },
                 _ => new[] { "zm_"+set }
             };
-            Check(installed.Packages.SequenceEqual(expected.Select(x => x+(x=="zm_housing"?"@1.1.0":"@1.0.0"))), "wrong set "+set);
+            Check(installed.Packages.SequenceEqual(expected.Select(x => x+(x is "zm_housing" or "zm_business" ? "@1.1.0" : "@1.0.0"))), "wrong set "+set);
             var actual = Path.Combine(root, "zm_"+installed.Fingerprint[..20]);
             foreach (var package in available)
             {

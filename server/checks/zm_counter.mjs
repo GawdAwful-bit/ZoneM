@@ -143,6 +143,9 @@ try {
     reply("buy", 1, false, "Insufficient funds")
     reply("view", 1, true, view({state = "occupied", count = 2, open = false}))
     assert(widgets.role.text == "Counter closed" and not widgets.purchase.enabled)
+    local closed = #requests
+    callbacks.purchase()
+    assert(#requests == closed)
     assert(not widgets.acquire.visible and widgets.status.text == "Insufficient funds")
     assert(widgets.commission.text == "")
     click("next")
@@ -168,11 +171,33 @@ try {
     assert(mutation("buy", 1, "yard").name == "East Yard Tap")
     reply("buy", 1, true, "Business founded")
     local owner = view({name = "East Yard Tap", state = "mine", count = 3, till = 9000,
-        commission = 8, fees = 240, remaining = -50})
+        commission = 8, fees = 0, remaining = -50, hireable = true, hired = false, open = false})
     reply("view", 1, true, owner)
     assert(widgets.till.text:find("9 000 RU", 1, true) and widgets.due.text:find("Tax due now", 1, true))
-    assert(widgets.commission.text:find("Owner-operated", 1, true))
+    assert(widgets.commission.text:find("8%%") and widgets.staffing.text == "Hire clerk")
+    assert(widgets.role.text:find("Counter closed", 1, true))
     assert(not widgets.purchase.visible and widgets.unit_input.text == "1349")
+    click("staffing")
+    local hire = mutation("hire", 1, "yard")
+    assert(hire.unit == nil and hire.item == nil and not widgets.staffing.enabled)
+    local hiring = #requests
+    callbacks.staffing()
+    assert(#requests == hiring)
+    reply("hire", 1, false, "No clerk available")
+    reply("view", 1, true, owner)
+    assert(widgets.staffing.enabled and widgets.status.text == "No clerk available")
+    click("staffing")
+    mutation("hire", 1, "yard")
+    reply("hire", 1, true, "Clerk hired")
+    owner.hired = true
+    reply("view", 1, true, owner)
+    assert(widgets.staffing.text == "Dismiss clerk")
+    assert(widgets.role.text == "Counter closed. Waiting for clerk shift.")
+    click("refresh")
+    owner.open, owner.fees = true, 240
+    reply("view", 1, true, owner)
+    assert(widgets.role.text == "Your clerk is serving at this counter")
+    assert(widgets.till.text:find("9 000 RU", 1, true) and widgets.commission.text:find("240 RU", 1, true))
     click("stock")
     assert(widgets.status.text:find("inventory", 1, true) and latest("view", 1).args.id == "yard")
     inventory = {item(6, "bread", 1), item(7, "beer", 0.5), item(8, "beer", 1), item(9, "beer", 1)}
@@ -198,10 +223,17 @@ try {
         reply(action, 1, true, "Done")
         reply("view", 1, true, owner)
     end
-    owner.staffed, owner.commission, owner.fees = true, nil, nil
+    owner.staffed = true
     click("refresh")
     reply("view", 1, true, owner)
-    assert(not widgets.enter.enabled and widgets.commission.text:find("Owner-operated", 1, true))
+    assert(not widgets.enter.enabled and widgets.role.text:find("Clerk covers when you leave", 1, true))
+    click("staffing")
+    mutation("dismiss", 1, "yard")
+    reply("dismiss", 1, true, "Clerk dismissed")
+    owner.hired = false
+    reply("view", 1, true, owner)
+    assert(widgets.staffing.text == "Hire clerk" and widgets.commission.text:find("240 RU", 1, true))
+    assert(widgets.role.text == "You are serving at this counter")
 
     click("withdraw")
     local late = latest("withdraw", 1)
@@ -226,8 +258,19 @@ try {
     reply("view", 1, false, "Rate limited")
     assert(widgets.refresh.enabled and widgets.status.text:find("Rate limited", 1, true))
     click("refresh")
-    reply("view", 1, true, view({state = "mine", commission = 8, fees = 240}))
+    reply("view", 1, true, view({state = "mine", commission = 8, fees = 240, hireable = true}))
     assert(widgets.commission.text:find("8%%") and widgets.commission.text:find("240 RU", 1, true))
+    assert(not widgets.staffing.visible)
+    local no_barkeep_change = #requests
+    callbacks.staffing()
+    assert(#requests == no_barkeep_change)
+    env.close()
+    assert(env.open("yard", yard))
+    reply("view", 1, true, view({state = "occupied", count = 3, hireable = true, hired = true, open = false}))
+    assert(not widgets.staffing.visible and widgets.role.text == "Counter closed" and not widgets.purchase.enabled)
+    local no_customer_change = #requests
+    callbacks.staffing()
+    assert(#requests == no_customer_change)
     env.close()
     assert(not env.is_open() and not registered)
   `);

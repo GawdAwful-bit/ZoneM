@@ -8,7 +8,7 @@ end
 function valid(d)
     if not (type(d)=="table" and type(d.owner)=="string" and d.owner~="" and type(d.name)=="string"
         and whole(d.version,0,2^52) and whole(d.till,0,4294967295) and whole(d.fees,0,2^52)
-        and type(d.stock)=="table") then return false end
+        and type(d.stock)=="table" and (d.hired==nil or type(d.hired)=="boolean")) then return false end
     for section,row in pairs(d.stock) do
         if type(section)~="string" or type(row)~="table" or not whole(row.count,0,10000)
             or not whole(row.unit,1,10000000) then return false end

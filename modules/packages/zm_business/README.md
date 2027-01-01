@@ -5,9 +5,17 @@ Choose **business** or **community** when preparing the b102 dedicated layout. B
 | Rostok site | Cost | How to start | Coverage |
 | --- | ---: | --- | --- |
 | 100 Rads | 50,000 RU | Ask Barkeep about the business and close dialogue, or press **F7** at the bar. | Barkeep covers the counter while the owner is away, including offline. |
-| East Yard | 25,000 RU | Press **F7** near X 170, Z 83 and name the stall. | No resident clerk. The owner must serve for sales to go through. |
+| East Yard | 25,000 RU | Press **F7** near X 170, Z 83 and name the stall. | Optional hired clerk. Without one, the owner must serve. |
 
 Review the price, tax and clerk terms and confirm. Names accept 2–32 English letters, digits, spaces and simple punctuation. Start with a letter or digit.
+
+## Hiring at a player-founded business
+
+Open your counter with **F7**, check the displayed commission and choose **Hire clerk**. Existing stalls start without a hire. The clerk takes over when you leave the staff area, including when you disconnect. There is no upfront charge. Both hired workers and Barkeep use the server's `npc_commission_percent`. Your sales while serving remain commission-free.
+
+The job persists across restarts. When the map is active, customers can buy once the worker is at the counter. Use **Refresh** if the window opened while the clerk was arriving. **Dismiss clerk** ends coverage and leaves stock and earnings intact. Repossession ends the hire. A new owner chooses their own staffing.
+
+The hired worker uses a dedicated NPC section and a fixed, protected service post. Keep the module installed in worlds containing this NPC, or restore a backup taken before enabling it.
 
 ## Working the counter
 
@@ -21,6 +29,6 @@ The dedicated world stores ownership by RayLink identity, stock, prices, unclaim
 
 ## Extending and verifying
 
-Edit [sites](gamedata/scripts/zm_sites.script) and [goods](gamedata/scripts/zm_catalog.script) in the source package, version it and re-export. Keep IDs and existing goods stable for saved worlds. Clerk recall requires a dedicated single-member squad. Check counter heights, player clearance and NPC jobs against the map.
+Edit [sites](gamedata/scripts/zm_sites.script) and [goods](gamedata/scripts/zm_catalog.script) in the source package, version it and re-export. Keep IDs and existing goods stable for saved worlds. Resident clerk recall requires a dedicated single-member squad. Each hireable site needs a unique [worker section](gamedata/configs/mod_system_zm_business.ltx) and a [station](gamedata/configs/scripts/zm_east_yard_clerk.ltx) within its staff area. Check counter heights, player clearance and NPC jobs against the map.
 
 Run `node server/checks/zm_business.mjs`, `node server/checks/zm_counter.mjs` and `node server/checks/zm_clerk.mjs` from the repository. The optional [map check](../../../server/checks/business-ground.mjs) uses local extracted data. The checks simulate engine callbacks. Verify the dialogue, counter, clerk transitions, physical transfers and restart in an actual disposable game before enabling this on an established world.

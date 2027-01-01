@@ -15,6 +15,7 @@ sites = {
     rostok_east_yard = {
         name = "Rostok East Yard",
         map = "l05_bar",
+        worker = "zm_east_yard_clerk",
         -- Vacant wall-side pitch on the east lane, with the customer side facing the yard.
         counter = {169.1, 1.1, 82.6},
         outside = {170.1, 0.0, 82.6},

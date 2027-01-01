@@ -4,7 +4,7 @@ Housing and businesses share this dependency. Copy **server/zonem_properties.cfg
 
 | Setting | Default | Meaning |
 | --- | ---: | --- |
-| `npc_commission_percent` | 0 | Whole percent from 0 to 100 kept on each NPC sale at a player-owned business |
+| `npc_commission_percent` | 0 | Whole percent from 0 to 100 kept on each sale by a hired or resident clerk at a player-owned business |
 | `home_tax` | 0 | RU per house per period |
 | `business_tax` | 0 | RU per business per period |
 | `period_days` | 7 | Real days between payments, 1–3650 |

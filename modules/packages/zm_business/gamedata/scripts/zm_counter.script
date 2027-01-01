@@ -82,6 +82,9 @@ function UIZoneMBusinessCounter:__init() super()
     button("price", "Set price", function(window) window:Transact("price") end)
     button("withdraw", "Withdraw sales", function(window) window:Transact("withdraw") end)
     button("enter", "Serve at counter", function(window) window:Transact("enter") end)
+    button("staffing", "Hire clerk", function(window)
+        if window.view then window:Transact(window.view.hired and "dismiss" or "hire") end
+    end)
 
     self.name_input = xml:InitEditBox("counter:name_input", self.root)
     self.unit_input = xml:InitEditBox("counter:unit_input", self.root)
@@ -133,13 +136,20 @@ function UIZoneMBusinessCounter:Render()
     local mine = view and view.state == "mine"
     local available = view and view.state == "available"
     local founding = available and not self.site.clerk
+    local hireable = view ~= nil and view.hireable == true and not self.site.clerk
     local confirming = self.confirmation ~= nil
     local buttons = self.buttons
 
     self.title:SetText(view and view.name or self.site.name)
     local role = "Business counter"
     if mine then
-        role = view.staffed and "You are serving at this counter" or "Your business"
+        if view.staffed then
+            role = hireable and view.hired and "You are serving. Clerk covers when you leave." or "You are serving at this counter"
+        elseif hireable and view.hired then
+            role = view.open == false and "Counter closed. Waiting for clerk shift." or "Your clerk is serving at this counter"
+        else
+            role = view.open == false and "Your business. Counter closed." or "Your business"
+        end
     elseif available then
         role = founding and "Vacant business site" or "Business for sale"
     elseif view then
@@ -153,9 +163,11 @@ function UIZoneMBusinessCounter:Render()
     self.due:SetText(mine and tax_status(view) or "")
     self.till:SetText(mine and ("Sales balance   " .. rubles(view.till)) or "")
     local commission = ""
-    if (mine or available) and self.site.clerk then
+    if (mine or available) and (self.site.clerk or hireable) then
         commission = "Clerk commission   " .. (view.commission or 0) .. "%"
-        if mine and view.fees then commission = commission .. "   |   " .. rubles(view.fees) .. " paid" end
+        if mine and view.fees and (self.site.clerk or view.hired or view.fees > 0) then
+            commission = commission .. "   |   " .. rubles(view.fees) .. " paid"
+        end
     elseif mine or available then
         commission = "Owner-operated. Closed while you are away."
     end
@@ -181,6 +193,8 @@ function UIZoneMBusinessCounter:Render()
     button_state(buttons.price, mine or false, ready)
     button_state(buttons.withdraw, mine or false, ready and mine and view.till > 0 or false)
     button_state(buttons.enter, mine or false, ready and mine and not view.staffed or false)
+    buttons.staffing:TextControl():SetText(view and view.hired and "Dismiss clerk" or "Hire clerk")
+    button_state(buttons.staffing, mine == true and hireable, ready)
 
     local status = self.notice or ""
     if confirming then
@@ -272,10 +286,13 @@ function UIZoneMBusinessCounter:Transact(op)
         if view.state ~= "available" then return end
         args.name = self.confirmation.name
     elseif op == "purchase" then
-        if view.state == "mine" or view.count == 0 then return end
+        if view.state ~= "occupied" or view.open == false or view.count == 0 then return end
         args.unit = view.unit
     else
         if view.state ~= "mine" then return end
+        if op == "hire" or op == "dismiss" then
+            if self.site.clerk or view.hireable ~= true or (view.hired == true) ~= (op == "dismiss") then return end
+        end
         if op == "stock" or op == "price" then
             local entered = self.unit_input:GetText()
             args.unit = entered:match("^%d+$") and tonumber(entered)

@@ -1,0 +1,123 @@
+-- One reserved Anomaly section per hireable site. RayLink saves the NPC.
+-- Keep only local IDs in memory and recover the actual record on map load.
+local by_section, records, ready, shifts = {}, {}, {}, {}
+local LEASE_MS = 5000
+
+function reset()
+    records, ready, shifts = {}, {}, {}
+end
+
+function register(sites)
+    by_section = {}
+    for id,h in pairs(sites) do
+        if h.worker then
+            assert(not h.clerk and h.worker:match("^zm_[a-z0-9_]+_clerk$") and not by_section[h.worker],
+                "Each hireable business needs its own ZoneM clerk section")
+            by_section[h.worker] = id
+        end
+    end
+    RegisterScriptCallback("npc_on_net_spawn",function(npc)
+        if by_section[npc:section()] then
+            npc:disable_trade()
+            npc:disable_talk()
+        end
+    end)
+    coop_mode.share_up("zm_worker_shift",function()
+        if not next(ready) then return {} end
+        -- RayLink only sends changed tables. Expire an abandoned map's last report.
+        return {duty=ready, tick=math.floor(time_global()/1000)}
+    end,function(t,lid)
+        if not lid or type(t)~="table" then return end
+        local map=alife():level_name(lid)
+        for id,h in pairs(sites) do
+            if h.worker and h.map==map then
+                local revision=type(t.duty)=="table" and t.duty[id]
+                shifts[id]=type(revision)=="number" and {revision=revision,until_ms=time_global()+LEASE_MS} or nil
+            end
+        end
+    end,400)
+end
+
+function available(id,revision)
+    local s=shifts[id]
+    return s~=nil and s.revision==revision and time_global()<s.until_ms
+end
+
+function is_worker(id)
+    if type(id)~="number" then return false end
+    local se=alife():object(id)
+    return se and by_section[se:section_name()]~=nil
+end
+
+local function belongs(se,h)
+    return se and se:section_name()==h.worker and coop_util.level_of_gvid(se.m_game_vertex_id,true)==h.map
+end
+
+local function find(sim,h,r)
+    local se=r.id and sim:object(r.id)
+    if belongs(se,h) then return se end
+    if r.scanned and not r.id then return end
+    r.id,r.scanned,r.on=nil,true,nil
+    sim:iterate_objects(function(obj)
+        if belongs(obj,h) then r.id=obj.id end
+    end)
+    return r.id and sim:object(r.id)
+end
+
+local function spawn(sim,h,r)
+    local pos=vector():set(unpack(h.entry))
+    local vertex=level.vertex_id(pos)
+    if not vertex or vertex==4294967295 then return end
+    -- Only use a nearby player on the actual map as the game graph anchor.
+    for _,p in ipairs(coop_util.players()) do
+        local actor=p.avatar_id and level.object_by_id(p.avatar_id)
+        if actor and p.level and alife():level_name(p.level)==h.map and actor:position():distance_to_sqr(pos)<30^2 then
+            -- A late map transfer may have supplied the original after our initial scan.
+            r.scanned=false
+            return find(sim,h,r) or alife_create(h.worker,pos,vertex,actor:game_vertex_id())
+        end
+    end
+end
+
+local function update_site(id,h,row,human,now)
+    local sim=alife()
+    local r=records[id] or {}
+    records[id]=r
+    local revision=row and row.hire
+    local se=find(sim,h,r)
+    if not revision then
+        if se and coop_mode.writes(se.id) then
+            -- Release only our own generated worker, never a resident or an old reused ID.
+            alife_release(se)
+            r.scanned=false
+        end
+        return
+    end
+    if not se and not human and now>=(r.retry or 0) then
+        r.retry=now+2000
+        se=spawn(sim,h,r)
+        if se then r.id=se.id end
+    end
+    if not se or not coop_mode.writes(se.id) then return end
+    local on=not human
+    if r.on~=on then
+        sim:set_switch_offline(se.id,true)
+        sim:set_switch_online(se.id,on)
+        r.on=on
+    end
+    if not on then return end
+    local npc=level.object_by_id(se.id)
+    if npc and npc:alive() and zm_estate.inside(npc:position(),h) then
+        if npc:is_trade_enabled() then npc:disable_trade() end
+        ready[id]=revision
+    end
+end
+
+function update(sites,grants,human,now)
+    ready={}
+    for id,h in pairs(sites) do
+        if h.worker and h.map==level.name() then
+            update_site(id,h,grants[id],human[id],now)
+        end
+    end
+end

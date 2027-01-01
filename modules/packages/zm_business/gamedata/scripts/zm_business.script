@@ -2,6 +2,7 @@
 local api=rawget(_G,"coop")
 local EVENT, SAVE="zm.business","zm_business_v1"
 local sites,book,invalid,grants={},nil,nil,{}
+local grants_ready=false
 local next_update,next_sweep,evicted=0,0,{}
 local function world() return coop_mode.decides_world() end
 local function point(c) return vector():set(c[1],c[2],c[3]) end
@@ -44,6 +45,8 @@ local function valid(b)
     return true
 end
 local function load(md)
+    grants_ready=false
+    zm_workers.reset()
     book,invalid,grants,next_sweep,next_update,evicted=new_book(),nil,{},0,0,{}
     if coop_mode.follows_world() or md[SAVE]==nil then return end
     if valid(md[SAVE]) then book=zm_estate.copy(md[SAVE]) else invalid=md[SAVE] or true end
@@ -110,10 +113,14 @@ local function serve(peer,a)
     local mine=d and d.owner==key
     local human=staffed(d,h,players)
     local revision=book.revision[a.id] or 0
+    local hired=d and d.hired==true and h.worker~=nil or false
+    local clerk=not human and (hired and zm_workers.available(a.id,revision) or clerk_present(h)) or false
     if a.op=="view" then
         local view=zm_estate.terms({state=not d and "available" or mine and "mine" or "occupied",
             name=d and d.name or h.name,price=h.price,revision=revision,staffed=human},"business",d)
-        view.open=human or clerk_present(h) or false
+        view.open=human or clerk
+        view.hireable=h.worker~=nil
+        view.hired=hired
         return zm_market.view(view,d,mine,a.index)
     end
     if type(a.token)~="string" or #a.token>48 or not a.token:match("^%d+%-%d+$") or a.revision~=revision then
@@ -123,12 +130,22 @@ local function serve(peer,a)
         if a.op=="buy" then return acquire(peer,key,h,a) end
         return false,"No business here"
     end
+    if a.op=="hire" or a.op=="dismiss" then
+        if not mine then return false,"Owner only" end
+        if not h.worker then return false,"This business has a resident clerk" end
+        local hire=a.op=="hire"
+        if a.version~=d.version or hire==hired then return false,"Staffing changed. Refresh the counter." end
+        d.hired=hire
+        d.version=d.version+1
+        bump(a.id)
+        return true,hire and "Clerk hired" or "Clerk dismissed"
+    end
     if a.op=="enter" then
         if not mine then return false,"Staff only" end
         if not coop_mods_core.teleport(peer,point(h.entry)) then return false,"Entry unavailable" end
         return true,"Serving at the counter"
     end
-    return zm_market.transact(peer,key,p.avatar_id,d,a,human,not human and clerk_present(h))
+    return zm_market.transact(peer,key,p.avatar_id,d,a,human,clerk)
 end
 
 local function permissions()
@@ -138,6 +155,7 @@ local function permissions()
         local p=d and players[d.owner]
         if d and not d.review then
             out[id]={peer=p and p.id or -1,avatar=p and p.avatar_id or -1,staffed=staffed(d,h,players)}
+            if h.worker and d.hired then out[id].hire=book.revision[id] end
         end
     end
     return out
@@ -169,6 +187,7 @@ local function lock_trade(h,owned)
     end
 end
 local function map_update(now)
+    if not grants_ready then return end
     local human={}
     for id,h in pairs(sites) do
         if h.map==level.name() then
@@ -190,12 +209,14 @@ local function map_update(now)
         end
     end
     zm_clerk.update(sites,human)
+    zm_workers.update(sites,grants,human,now)
 end
 local function wrap_trade()
     local win=coop_trade_window
     local original=win and win.host_price
     if not original then return end
     win.host_price=function(character,trader,...)
+        if zm_workers.is_worker(trader) then return nil,"Use the business counter" end
         for id,h in pairs(sites) do
             if grants[id] and h.clerk then
                 local se=get_story_se_object(clerk_id(h))
@@ -264,6 +285,7 @@ local function reset()
     requested=nil
     zm_counter.close()
     zm_clerk.reset()
+    zm_workers.reset()
     trade_state,evicted={},{}
 end
 function on_game_start()
@@ -276,7 +298,8 @@ function on_game_start()
     RegisterScriptCallback("save_state",save)
     RegisterScriptCallback("load_state",load)
     coop_mode.when_srv(function()
-        coop_mode.share_down("zm_business_v1",permissions,function(v) grants=v end,400)
+        zm_workers.register(sites)
+        coop_mode.share_down("zm_business_v1",permissions,function(v) grants=v grants_ready=true end,400)
         if api.sync.handler(EVENT,serve) then api.sync.limit(EVENT,10,4) end
         if coop_mode.leads_here() then wrap_trade() end
         RegisterScriptCallback("actor_on_update",update)

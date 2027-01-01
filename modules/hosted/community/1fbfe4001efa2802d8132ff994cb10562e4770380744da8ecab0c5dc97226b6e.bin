@@ -1,0 +1,131 @@
+-- The world server owns physical intake, goods on the counter and unclaimed RU.
+local function whole(n,lo,hi)
+    return type(n)=="number" and n%1==0 and n>=lo and n<=hi
+end
+local function product(i)
+    if whole(i,1,#zm_catalog.products) then return zm_catalog.products[i] end
+end
+function valid(d)
+    if not (type(d)=="table" and type(d.owner)=="string" and d.owner~="" and type(d.name)=="string"
+        and whole(d.version,0,2^52) and whole(d.till,0,4294967295) and whole(d.fees,0,2^52)
+        and type(d.stock)=="table" and (d.hired==nil or type(d.hired)=="boolean")) then return false end
+    for section,row in pairs(d.stock) do
+        if type(section)~="string" or type(row)~="table" or not whole(row.count,0,10000)
+            or not whole(row.unit,1,10000000) then return false end
+    end
+    return true
+end
+function view(t,d,mine,index)
+    local p=product(index)
+    if not p then return false,"Unknown product" end
+    local row=d and d.stock[p.section]
+    t.count=row and row.count or 0
+    t.unit=row and row.unit or p.price
+    t.till=mine and d.till or 0
+    t.fees=mine and d.fees or 0
+    t.commission=zm_estate.policy().npc_commission_percent
+    t.version=d and d.version or 0
+    return true,t
+end
+
+-- RayLink's world representation exposes physical children even for a remote map.
+-- Take exactly one catalogued item. Confirm native removal before listing it.
+local function deposit(peer,character,item,p)
+    if not whole(item,0,65534) or not coop.sync.owns(peer,item) then return false end
+    local se=alife():object(item)
+    if not se or se.parent_id~=character or se:section_name()~=p.section then return false end
+    if (tonumber(ini_sys:r_float_ex(p.section,"max_uses")) or 1)~=1 then return false end
+    local full=false
+    for _,it in ipairs(coop.levels.carried(character)) do
+        if it.id==item and it.section==p.section and type(it.condition)=="number" and it.condition>=0.99999 then
+            full=true break
+        end
+    end
+    if not full then return false end
+    pcall(alife_release,se)
+    return not alife():object(item)
+end
+local function deliver(peer,section)
+    local ok,done=pcall(coop_mods_core.give,peer,section)
+    if ok then return done==true end
+    return nil
+end
+local function hold(d,reason)
+    d.review=reason
+    return false,"Transaction needs review"
+end
+function transact(peer,key,character,d,a,human,clerk)
+    local mine=d.owner==key
+    if d.review then return false,"Transaction needs review" end
+    if a.version~=d.version then return false,"Stock changed. Refresh the counter." end
+    if a.op~="purchase" and not mine then return false,"Owner only" end
+    local p=product(a.index)
+    if not p then return false,"Unknown product" end
+    local row=d.stock[p.section]
+    local message
+    if a.op=="stock" then
+        if not whole(a.unit,1,10000000) then return false,"Invalid price" end
+        if row and row.count>=10000 then return false,"Shelf full" end
+        if not deposit(peer,character,a.item,p) then return false,"Select one full item from your inventory" end
+        d.stock[p.section]={count=(row and row.count or 0)+1,unit=a.unit}
+        message="Stocked one "..p.label
+    elseif a.op=="price" then
+        if not whole(a.unit,1,10000000) then return false,"Invalid price" end
+        d.stock[p.section]={count=row and row.count or 0,unit=a.unit}
+        message="Price updated"
+    elseif a.op=="withdraw" then
+        local sum=d.till
+        if sum==0 then return false,"No sales to collect" end
+        local ok=zm_estate.adjust(peer,sum)
+        if ok==nil then return hold(d,"withdrawal") end
+        if not ok then return false,"Cannot credit your wallet" end
+        d.till=0
+        message="Collected "..sum.." RU"
+    elseif a.op=="reclaim" or a.op=="purchase" then
+        if not row or row.count<1 then return false,"Sold out" end
+        local sale=a.op=="purchase"
+        if sale and mine then return false,"Use Reclaim to take stock back" end
+        if sale and not (human or clerk) then return false,"Counter closed" end
+        local amount=sale and row.unit or 0
+        if sale and a.unit~=amount then return false,"Price changed" end
+        local net,fee=zm_estate.split(amount,clerk and not human)
+        if d.till+net>4294967295 then return false,"Till is full" end
+        local paid=zm_estate.adjust(peer,-amount)
+        if paid==nil then return hold(d,"sale debit") end
+        if not paid then return false,"Insufficient funds" end
+        local received=deliver(peer,p.section)
+        if received==nil then return hold(d,"unconfirmed delivery") end
+        if not received then
+            if not zm_estate.adjust(peer,amount) then return hold(d,"refund") end
+            return false,"Delivery failed. No charge."
+        end
+        row.count=row.count-1
+        d.till,d.fees=d.till+net,d.fees+fee
+        message=sale and ("Bought "..p.label.." for "..amount.." RU") or ("Returned "..p.label)
+    else return false,"Unknown action" end
+    d.version=d.version+1
+    return true,message
+end
+
+-- Expired storefronts never transfer the last owner's goods or receipts to the next owner.
+-- Return a bounded number per sweep to the original identity on reconnect.
+function return_assets(d,peer)
+    if d.review then return false end
+    if d.till>0 then
+        local ok=zm_estate.adjust(peer,d.till)
+        if ok==nil then d.review="expired credit" end
+        if not ok then return false end
+        d.till=0
+    end
+    local budget=4
+    for section,row in pairs(d.stock) do
+        while row.count>0 do
+            if budget==0 then return false end
+            local ok=deliver(peer,section)
+            if ok==nil then d.review="expired delivery" end
+            if not ok then return false end
+            row.count,budget=row.count-1,budget-1
+        end
+    end
+    return true
+end
