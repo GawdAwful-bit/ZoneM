@@ -1,0 +1,22 @@
+[zm_home_box]:inventory_box
+
+; Existing Anomaly models. Fixed physical objects belong to the map authority.
+[zm_home_door]:physic_object
+visual = dynamics\door\door_wood_130x245_01.ogf
+fixed_bones = link, door
+
+[zm_home_shutter]:physic_object
+visual = dynamics\fence\wood_fence_1.ogf
+fixed_bones = link
+
+[zm_home_cladding]:physic_object
+visual = dynamics\wood_doski\wood_doska1.ogf
+fixed_bones = link
+
+[zm_home_beam]:physic_object
+visual = dynamics\fence\wooden_board_01.ogf
+fixed_bones = link
+
+[zm_home_patch]:physic_object
+visual = dynamics\scene_objects\hospital\hospital_wooden_board_01.ogf
+fixed_bones = link

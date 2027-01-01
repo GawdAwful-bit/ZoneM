@@ -8,6 +8,7 @@ try {
     local props = [==[${src('zm_properties')}]==]
     local estate = [==[${readFileSync(new URL('../../modules/packages/zm_estate/gamedata/scripts/zm_estate.script',import.meta.url),'utf8')}]==]
     local script = [==[${src('zm_housing')}]==]
+    local repairs = [==[${src('zm_repairs')}]==]
     local function run(env,body) setfenv(assert(loadstring(body)),env)() end
     local function point(x,y,z) return {x=x,y=y,z=z} end
     local now,wall=1000,1000000
@@ -35,6 +36,7 @@ try {
         iterate_objects=function(_,f) for _,v in pairs(objects) do f(v) end end
     }
     local money_calls,boxes,trips,join,fail=0,0,{},false,nil
+    local panels,removed=0,0
     local world
     local function process(role)
         local w,m,c=role=="world",role=="map",role=="client"
@@ -46,6 +48,7 @@ try {
         env.RegisterScriptCallback=function(name,f) assert(not env.callbacks[name]) env.callbacks[name]=f end
         env.level={name=function() return "l01_escape" end,object_by_id=function(n) return actors[n] end,vertex_id=function() return 1 end}
         env.coop_mode={
+            writes=function() return m end,
             when_srv=function(f) f() end, decides_world=function() return w end, follows_world=function() return not w end,
             leads_here=function() return m end, actor_is_player=function() return c end,
             share_down=function(name,get,set) assert(name=="zm_homes_v1") env.get,env.receive=get,set return true end
@@ -78,7 +81,16 @@ try {
             }
         }
         env.alife_create=function(sec,pos)
+            if sec~="zm_home_box" then
+                assert(m and (sec=="zm_home_door" or sec=="zm_home_shutter" or sec=="zm_home_cladding" or sec=="zm_home_beam" or sec=="zm_home_patch"))
+                panels=panels+1
+                return simobj(sec,pos,200+panels)
+            end
             assert(m and sec=="zm_home_box") boxes=boxes+1 return simobj(sec,pos,90)
+        end
+        env.alife_release=function(se)
+            assert(m and se.id>200 and se:section_name():find("^zm_home_"))
+            removed=removed+1 objects[se.id]=nil
         end
         local ui={set=function() return {} end,Enable=function() end,SetWndRect=function() end,
             ParseFile=function() end,InitStatic=function() end,AddDialogToRender=function() end,
@@ -95,6 +107,7 @@ try {
         env.io={open=function() end}
         env.zm_estate=setmetatable({},{__index=env})
         run(env.zm_estate,estate)
+        env.zm_repairs=setmetatable({},{__index=env}) run(env.zm_repairs,repairs)
         run(env.zm_properties,props) run(env,script) env.on_game_start()
         env.tick=function() now=now+200 env.callbacks.actor_on_update() end
         return env
@@ -141,12 +154,25 @@ try {
     peer[2].pos=peer[1].pos
     map.tick()
     assert(boxes==1 and trips[2]==2 and peer[2].pos.x< -206)
+    local count=#world.zm_properties.homes[id].repairs
+    assert(panels==count and objects[201]:section_name()=="zm_home_door")
+    assert(math.abs(objects[201].angle.y-math.pi/2)<0.0001)
+    assert(not world.serve(2,{op="exit",id=id}))
+    ui.dir.x=-1 now=now+4500 ui.tick() ui.tick()
+    assert(ui.text:find("Leave home")) press() assert(peer[1].pos.x< -206)
+    assert(world.serve(1,{op="enter",id=id}))
     assert(map.rule(90,31,0,0,11) and map.rule(11,31,0,0,90))
     assert(map.rule(90,31,0,0,12)==false and map.rule(12,31,0,0,90)==false)
     simobj("inv_backpack",objects[90].position,91)
     assert(map.rule(12,31,0,0,91)==nil and map.rule(91,31,0,0,12)==nil)
     map=process("map") assert(map.rule(11,31,0,0,90)==false)
-    map.receive(packet) map.tick() assert(boxes==1)
+    map.receive(packet) map.tick() assert(boxes==1 and panels==count)
+    -- The old ID now belongs to stock scenery. Do not overwrite or delete it.
+    local original=simobj("physic_door",objects[201].position,201)
+    peer[2].pos=original.position
+    now=now+1200 map.tick() assert(panels==count)
+    peer[2].pos=point(-210,-20,-159)
+    now=now+1200 map.tick() assert(panels==count+1)
     -- New peer and avatar, same RayLink identity. Reuse the old slot with a different identity.
     add(1,15,"C") add(7,17,"A")
     assert(map.rule(15,31,0,0,90)==false)
@@ -178,6 +204,8 @@ try {
     assert(world.get().homes[id] and not sealed[90])
     wall=wall+1 now=now+1200 world.tick()
     assert(not world.get().homes[id] and sealed[90] and not sealed[91])
+    map.receive(world.get()) map.tick()
+    assert(removed==count and objects[201]==original and objects[91])
     assert(not world.serve(1,buy))
     buy.revision=select(2,world.serve(1,view)).revision
     assert(world.serve(1,buy))

@@ -26,6 +26,7 @@ local function save(md)
     else md[SAVE]=blocked end
 end
 local function load(md)
+    zm_repairs.reset()
     retired,turns,next_tax={},{},0
     grants, lockers, expelled, loaded, tick, next_box = {}, {}, {}, false, 0, 0
     if coop_mode.follows_world() then return end
@@ -100,10 +101,11 @@ local function serve(peer,a)
         return true,zm_estate.terms({state=not d and "available" or d.owner==owner and "mine" or "occupied",
             price=h.price,revision=revision},"home",d)
     end
-    if a.op=="enter" then
+    if a.op=="enter" or a.op=="exit" then
         if not d or d.owner~=owner then return false,"Private property" end
-        if not coop_mods_core.teleport(peer,point(h.entry)) then return false,"Entry unavailable" end
-        return true,"Welcome home"
+        local leaving=a.op=="exit"
+        if not coop_mods_core.teleport(peer,point(leaving and h.outside or h.entry)) then return false,"Door unavailable" end
+        return true,leaving and "Left home" or "Welcome home"
     end
     if a.op~="buy" or type(a.token)~="string" or #a.token>48 or not a.token:match("^%d+%-%d+$") then
         return false,"Invalid request"
@@ -200,6 +202,7 @@ local function patrol(now)
     if not coop_mode.leads_here() or not ready then return end
     if world() then local s=access() grants,loaded=s.homes,s.ok end
     if not loaded then return end
+    zm_repairs.update(houses,grants,now)
     for id,row in pairs(grants) do
         local h=houses[id]
         if h and level.name()==h.map then
@@ -231,7 +234,7 @@ local function aimed()
     if not db.actor or not db.actor:alive() or (Check_UI and Check_UI()) or not api.is_live() then return end
     local p,dir=db.actor:position(),device().cam_dir
     for id,h in pairs(houses) do
-        if level.name()==h.map and near(p,h.door,2.25) and not inside(p,h) then
+        if level.name()==h.map and near(p,h.door,2.25) then
             local x,z=h.door[1]-p.x,h.door[3]-p.z
             if x*dir.x+z*dir.z>0.65*math.sqrt(x*x+z*z) then return id end
         end
@@ -282,7 +285,9 @@ local function update_ui(now)
     if waiting then paint("Checking property...")
     elseif notice then paint(notice)
     elseif not offer then paint("Checking property...")
-    elseif offer.state=="mine" then paint(key.."Enter your home"..fee..(offer.tax>0 and offer.remaining<=0 and " overdue" or ""))
+    elseif offer.state=="mine" then
+        local action=inside(db.actor:position(),houses[id]) and "Leave home" or "Enter your home"
+        paint(key..action..fee..(offer.tax>0 and offer.remaining<=0 and " overdue" or ""))
     elseif offer.state=="occupied" then paint("Occupied")
     elseif confirm then paint(key.."Confirm purchase for "..offer.price.." RU"..fee)
     else paint(key.."View property   /   "..offer.price.." RU"..fee) end
@@ -290,7 +295,7 @@ end
 local function press(key)
     if pressed or not focus or not offer or waiting or dik_to_bind(key)~=key_bindings.kUSE or aimed()~=focus then return end
     pressed=key
-    if offer.state=="mine" then ask("enter")
+    if offer.state=="mine" then ask(inside(db.actor:position(),houses[focus]) and "exit" or "enter")
     elseif offer.state=="available" then
         local now=time_global()
         if confirm and now<=confirm then confirm=nil ask("buy")
@@ -310,6 +315,7 @@ function on_game_start()
     houses=zm_properties.homes
     for id,h in pairs(houses) do
         assert(valid_price(h.price) and id:match("^[a-z][a-z0-9_]+$"),"Invalid housing definition")
+        zm_repairs.validate(h)
     end
     RegisterScriptCallback("save_state",save)
     RegisterScriptCallback("load_state",load)

@@ -1,10 +1,14 @@
 # Housing for ZoneM Freeplay
 
-Use the **housing** or **community** set on a dedicated b102 server and its clients. Back up the world first. The module adds a persistent inventory box section. Keep the module installed for worlds containing that section, or restore the pre-module backup before removing it.
+Use the **housing** or **community** set on a dedicated b102 server and its clients. Back up the world first. The module adds persistent storage and repair objects. Keep it installed for worlds containing those sections, or restore the pre-module backup before removing it.
 
 ## Buy the first house
 
-In Cordon's Rookie Village, use the house south of the main road near the central campfire. Face the west doorway from outside at approximately **X −208, Z −159**. Use the displayed interaction key to review the **25,000 RU** price. Press it again within six seconds to buy. Turn away or walk away to cancel. The owner can walk in or use the entrance prompt. Other players see **Occupied** and the map authority moves them back outside if they enter. The entrance uses the existing opening and an interior boundary. There is no physical locking door animation.
+In Cordon's Rookie Village, use the house south of the main road near the central campfire. Face the west doorway from outside at approximately **X −208, Z −159**. Use the displayed interaction key to review the **25,000 RU** price. Press it again within six seconds to buy. Turn away or walk away to cancel.
+
+Once owned, the house receives a fixed door, shutters and timber repairs at no extra charge. This includes existing deeds. Face the door and press **Use** to enter or leave. The server moves the owner between the two sides of the door. It has no swing animation. Other players see **Occupied** and the map authority moves them outside if they get in. On release, the map removes the added panels and leaves the original structure in place.
+
+The map checks existing objects by section and position, waits for players to clear the opening, and replaces missing pieces when someone is nearby. Server operators can specify repairs per house in the property definition. Each row lists the model key, X, Y, Z, heading and bank in degrees. Match the model pivot and validate coverage for every new site. Keep clear of original door swings, NPC jobs and player routes. The game still uses its original AI navigation graph.
 
 The owner's first entry places one dedicated Anomaly inventory box inside. The regular inventory window handles transfers. The map authority checks both deposits and withdrawals. Ordinary stashes and camps keep their existing behavior. Ownership follows the RayLink identity through reconnects and nickname changes.
 
