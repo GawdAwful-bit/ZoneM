@@ -289,7 +289,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Pass the [native stock PDA marker check](docs/task-display.md) with a restored Cordon worker, one receiving game and a second TCP login. Verify owner-only delivery and removal on expiry. Visual hover checks remain open.
 - [x] Add the server record and observer for [Fanatic’s first post-boar dialogue](docs/progression-boars.md). Verify the original character owns the acceptance and require both the dialogue callback and stock PDA change. Eighteen progression tests passed. Native step verification is pending.
 - [x] Add an [unattended Fanatic dialogue test](docs/progression-boars-live.md) that uses the native dialogue engine and preserves stock conditions. Verify the test driver and refusal cases offline. Two hidden DX11 boots passed acceptance, restore, three scripted native boar deaths, return dialogue and the next PDA objective. SQLite kept progress with the owner and rejected replay. The harness filters the stock replies to automate selection.
-- [x] Add a [stock anomaly lesson test](docs/progression-anomaly-live.md) that resumes Fanatic’s post-boar checkpoint and checks for the new PDA step and Medusa after restart. The native continuation is pending.
+- [x] Add a [stock anomaly lesson test](docs/progression-anomaly-live.md) that resumes Fanatic’s post-boar checkpoint and checks for the new PDA step and Medusa after restart. The native visit and dialogue advanced the stock PDA from step 4 to 5 and then 9. The same Medusa and task survived a second boot.
 - [ ] Synchronize world interactions, dialogue and baseline progression. Test conflicts and resynchronization after a client reload.
 
 ## 5. Persistence, operations and mod contracts · active
