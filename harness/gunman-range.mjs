@@ -1,4 +1,4 @@
-import { copyFileSync, constants, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, constants, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -7,7 +7,7 @@ import { provisionWorker, startWorker } from '../dedicated/worker.mjs';
 import { loadGeometry } from '../src/geometry.mjs';
 import { createPopulation } from '../src/population.mjs';
 import { connectSimulation } from '../src/simulation.mjs';
-import { copyFixture } from './native-duel.mjs';
+import { checkSchedule, copyFixture } from './native-duel.mjs';
 
 const level = 'l01_escape';
 const npcId = (row) => Number(/^e(\d{1,5})_\d+$/.exec(row?.id)?.[1]);
@@ -55,9 +55,11 @@ export function planGunmanRanges(rows, previous, ranges, graph, requestedId, req
 export function parseGunmanSample(text, source, proxy) {
   if (!text?.endsWith('\nEND\n') || text.length > 16384) return;
   const [header, ...rows] = text.slice(0,-5).split('\n');
-  if (!/^\d+ \d+ \d+ \d+\.\d+ \d+\.\d+ [01] [01] \d+$/.test(header) || rows.length > 32) return;
-  const [at, npc, peer, distance, cameraDistance, visible, selected, serial] = header.split(' ').map(Number);
+  if (!/^\d+ \d+ \d+ \d+\.\d+ \d+\.\d+ [01] [01] \d+(?: \d+ (?:-1|\d+) \d+ (?:-1|[01]) (?:-1|[01]))?$/.test(header) || rows.length > 32) return;
+  const [at, npc, peer, distance, cameraDistance, visible, selected, serial, updates, updateAgeMs, shotStarts, hostile, remembered] = header.split(' ').map(Number);
   if (npc !== source || peer !== proxy || ![at, serial].every(Number.isSafeInteger) || !Number.isFinite(cameraDistance + distance)) return;
+  if (updates !== undefined && (![updates, updateAgeMs, shotStarts].every(Number.isSafeInteger) ||
+      (updates === 0) !== (updateAgeMs === -1))) return;
   const bullets = [];
   for (const row of rows) {
     const match = /^s (\d+) (\d+) (\d+\.\d+) (\d+\.\d+) (-?\d+\.\d+) ([01]) (wpn_[a-zA-Z0-9_.-]+)$/.exec(row);
@@ -68,7 +70,51 @@ export function parseGunmanSample(text, source, proxy) {
     bullets.push({ serial: +number, at: +time, range: +range, cameraDistance: +camera, dot: +dot, selected: target === '1', weapon });
   }
   if (rows.length !== Math.min(32, serial)) return;
-  return { at, distance, cameraDistance, visible: visible === 1, selected: selected === 1, serial, bullets };
+  return { at, distance, cameraDistance, visible: visible === 1, selected: selected === 1, serial, bullets,
+    ...(updates !== undefined && { updates, updateAgeMs, shotStarts, hostile, remembered }) };
+}
+
+export function controlledTrialPlan(ranges, repetitions) {
+  if (!Number.isInteger(repetitions) || repetitions < 1 || repetitions > 3) throw new RangeError('Use one to three repeats');
+  return Array.from({ length: repetitions }, (_, repeat) => ranges.map((range, lane) => ({ repeat: repeat + 1, range, lane }))).flat();
+}
+
+export function createScheduleGate({ peerVision }) {
+  let previous;
+  return (sample, status) => {
+    const ready = status && !status.pending && (!peerVision || status.light) && Number.isSafeInteger(sample.updates) &&
+      sample.updates > 0 && sample.updateAgeMs >= 0 && sample.updateAgeMs <= 500;
+    const advancing = ready && previous && sample.at > previous.at && sample.updates > previous.updates;
+    previous = ready ? sample : undefined;
+    return Boolean(advancing);
+  };
+}
+
+export async function startControlledWorker(game, options, active, start = startWorker) {
+  const flags = { ZONEM_WORKER_ACTIVE_OBJECTS: active ? '1' : '0', ZONEM_WORKER_PEER_SCHEDULE: '0', ZONEM_WORKER_PEER_LIGHT: '0' };
+  const previous = Object.fromEntries(Object.keys(flags).map((key) => [key, process.env[key]]));
+  try {
+    Object.assign(process.env, flags);
+    // startWorker supplies its own peer scheduling/light values for the peer profile.
+    return await start(game, options);
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+function workerSchedule(game, options) {
+  const logs = join(game, 'appdata', 'logs');
+  const head = Buffer.alloc(1024 * 1024);
+  let text = '';
+  for (const name of readdirSync(logs).filter((file) => file.endsWith('.log')).slice(0, 4)) {
+    const fd = openSync(join(logs, name), 'r');
+    try { text += head.toString('latin1', 0, readSync(fd, head, 0, head.length, 0)); }
+    finally { closeSync(fd); }
+  }
+  return checkSchedule(text, options);
 }
 
 export function gunmanEvidence({ range, source, frames, bullets, strikes, cameraMin = 0 }) {
@@ -114,14 +160,19 @@ function populationProbe(dir) {
   };
 }
 
-async function measure({ worker, link, npc, lane, seconds, cameraMin, trial, signal }) {
+async function measure({ worker, link, npc, lane, seconds, cameraMin, trial, signal, controlled, peerVision }) {
   const { pose, range } = lane;
   const source = npcId(npc);
   let proxy, ack, newest, newestAt, bulletSerial = 0;
   const frames = [], bullets = [], strikes = [];
   const start = performance.now();
-  let observedAt;
+  const gate = controlled && createScheduleGate({ peerVision });
+  let observedAt, lastSampleAt = -Infinity;
   Object.assign(trial, { pose, target: npc.id, engineId: source, section: npc.section, frames, bullets, strikes });
+  if (controlled) {
+    trial.enrollment = { x: npc.x, y: npc.y, z: npc.z, yaw: npc.yaw, hp: npc.hp, weapon: npc.held };
+    trial.warmup = { frames: [], discardedStrikes: 0 };
+  }
   try {
     while (performance.now() - (observedAt ?? start) < (observedAt === undefined ? 13000 : seconds * 1000)) {
       signal.throwIfAborted();
@@ -139,25 +190,40 @@ async function measure({ worker, link, npc, lane, seconds, cameraMin, trial, sig
         throw Error('Native proxy changed during the range window');
       }
       const sample = proxy && parseGunmanSample(read(worker.dir, 'gunman-range-sample.txt'), source, proxy.id);
-      if (sample && (!newest || sample.at > newest.at)) {
-        observedAt ??= now;
-        const observedMs = Math.round(now - observedAt);
-        newest = sample;
-        newestAt = now;
+      if (sample && sample.at > lastSampleAt) {
+        lastSampleAt = sample.at;
         const { bullets: recent, ...frame } = sample;
-        frames.push({ ...frame, observedMs });
-        for (const bullet of recent) {
-          if (bullet.serial <= bulletSerial) continue;
-          if (bulletSerial + 1 !== bullet.serial) trial.projectileGaps = (trial.projectileGaps ?? 0) + bullet.serial - bulletSerial - 1;
-          bulletSerial = bullet.serial;
-          if (bullets.length < 512) bullets.push({ ...bullet, observedMs: observedMs - (sample.at - bullet.at) });
-          else trial.projectilesTruncated = true;
+        if (controlled && observedAt === undefined) {
+          const probeReady = status && !status.pending;
+          trial.warmup.frames.push({ ...frame, proxyReady: !!probeReady, light: !!(probeReady && status.light) });
+          bulletSerial = sample.serial;
+          if (gate(sample, status)) {
+            observedAt = now;
+            trial.readiness = { nativeAt: sample.at, delayMs: Math.round(now-start), updates: sample.updates, light: !!status.light };
+          }
+        } else {
+          observedAt ??= now;
+          const observedMs = Math.round(now - observedAt);
+          newest = sample;
+          newestAt = now;
+          frames.push({ ...frame, observedMs, ...(controlled && { proxyReady: !!status && !status.pending, light: !!status?.light }) });
+          for (const bullet of recent) {
+            if (bullet.serial <= bulletSerial) continue;
+            if (bulletSerial + 1 !== bullet.serial) trial.projectileGaps = (trial.projectileGaps ?? 0) + bullet.serial - bulletSerial - 1;
+            bulletSerial = bullet.serial;
+            if (bullets.length < 512) bullets.push({ ...bullet, observedMs: observedMs - (sample.at - bullet.at) });
+            else trial.projectilesTruncated = true;
+          }
         }
       }
       for (const hit of incoming) {
         if (hit.seq <= (ack ?? 0)) throw Error('Duplicate acknowledged native strike');
         ack = hit.seq;
-        if (!wasObserving || strikes.length >= 512) continue;
+        if (!wasObserving || !newest) {
+          if (controlled) trial.warmup.discardedStrikes++;
+          continue;
+        }
+        if (strikes.length >= 512) continue;
         strikes.push({ ...hit, observedMs: Math.round(now - observedAt), range: newest.distance,
           cameraDistance: newest.cameraDistance, frameAgeMs: now - newestAt });
       }
@@ -166,11 +232,13 @@ async function measure({ worker, link, npc, lane, seconds, cameraMin, trial, sig
   } finally {
     link.leave(pose.id);
     Object.assign(trial, gunmanEvidence({ range, source, frames, bullets, strikes, cameraMin }));
+    if (controlled && observedAt === undefined) trial.outcome = 'schedule-warmup-unconfirmed';
   }
 }
 
 export async function runGunmanRange({ live, source: sourcePath, checkpoint: checkpointPath, root: rootPath, geometry,
-  spawn, distances = '12,30,55', seconds = '24', npc, section, 'camera-min': cameraMin = '0', 'peer-vision': peerVision = false } = {}, interrupt) {
+  spawn, distances = '12,30,55', seconds = '24', npc, section, 'camera-min': cameraMin = '0', 'peer-vision': peerVision = false,
+  controlled = false, repeat = controlled ? '2' : '1', 'active-objects': activeObjects = false } = {}, interrupt) {
   if (live !== true || ![sourcePath, checkpointPath, rootPath, geometry, spawn].every((p) => typeof p === 'string' && /^[a-z]:[\\/]/i.test(p)))
     throw Error('Use --live --source STOPPED_WORKER --checkpoint STOPPED_WORKER --root NEW_DIR --geometry CORDON --spawn STOCK_ALL_SPAWN');
   if (process.platform !== 'win32') throw Error('The native range probe requires Windows');
@@ -180,6 +248,9 @@ export async function runGunmanRange({ live, source: sourcePath, checkpoint: che
       (npc !== undefined && (!/^\d{1,5}$/.test(npc) || +npc >= 65535))) throw Error('Use two to four ascending ranges 6–85 m, at least 6 m apart, and 10–60 seconds');
   if (!Number.isInteger(+cameraMin) || +cameraMin < 0 || +cameraMin > 1000) throw Error('Use --camera-min 0–1000');
   if (section !== undefined && !/^[a-zA-Z0-9_.-]{1,96}$/.test(section)) throw Error('Use an exact stock NPC section');
+  if ((!controlled && (+repeat !== 1 || activeObjects)) || (activeObjects && peerVision))
+    throw Error('Repeated or full-active trials require --controlled. Use only one of --peer-vision and --active-objects.');
+  const trials = controlledTrialPlan(ranges, +repeat);
   const helper = fileURLToPath(new URL('../dedicated/WorkerWindow.exe', import.meta.url));
   if (!entry(helper)?.isFile() || process.env.ZONEM_SHOW_WORKER === '1') throw Error('Enable the hidden worker helper');
   const source = realpathSync(sourcePath), checkpoint = realpathSync(checkpointPath);
@@ -194,23 +265,27 @@ export async function runGunmanRange({ live, source: sourcePath, checkpoint: che
   const graph = loadGeometry(geometry, level);
   mkdirSync(root);
   const failure = new AbortController();
-  const signal = AbortSignal.any([failure.signal, AbortSignal.timeout(780000), ...(interrupt ? [interrupt] : [])]);
+  const budgetMs = controlled ? 25000 + trials.length * (175000 + +seconds * 1000) : 780000;
+  const signal = AbortSignal.any([failure.signal, AbortSignal.timeout(budgetMs), ...(interrupt ? [interrupt] : [])]);
   const warning = (value) => { if (value.message === 'Could not hide the stock Monolith worker window.') failure.abort(value); };
-  const report = { version: 1, passed: false, ranges, seconds: +seconds, cameraMin: +cameraMin, peerVision, trials: [] };
+  const report = { version: 1, passed: false, ranges, seconds: +seconds, cameraMin: +cameraMin, peerVision,
+    ...(controlled && { controlled, repetitions: +repeat, activeObjects }), trials: [] };
   let plan;
   process.on('warning', warning);
   try {
-    for (const [index, range] of ranges.entries()) {
+    for (const { lane, range, repeat: iteration } of trials) {
       signal.throwIfAborted();
-      const trial = { range };
+      const trial = { range, ...(controlled && { repeat: iteration }) };
       report.trials.push(trial);
-      const game = provisionWorker(source, join(root, `range-${range}`));
+      const game = provisionWorker(source, join(root, `range-${range}${controlled ? `-run-${iteration}` : ''}`));
       trial.checkpoint = copyFixture(checkpoint, game);
-      if (index && JSON.stringify(trial.checkpoint) !== JSON.stringify(report.trials[0].checkpoint)) throw Error('Input checkpoint changed across trials');
+      if (report.trials.length > 1 && JSON.stringify(trial.checkpoint) !== JSON.stringify(report.trials[0].checkpoint))
+        throw Error('Input checkpoint changed across trials');
       const scripts = join(game, 'gamedata', 'scripts');
       mkdirSync(scripts, { recursive: true });
       copyFileSync(new URL('./gunman-range.script', import.meta.url), join(scripts, 'zonem_gunman_range.script'), constants.COPYFILE_EXCL);
-      const worker = await startWorker(game, { level, persist: true, spawnPath: spawn, peerVision, authorizeBoot: () => !signal.aborted });
+      const options = { level, persist: true, spawnPath: spawn, peerVision, authorizeBoot: () => !signal.aborted };
+      const worker = controlled ? await startControlledWorker(game, options, activeObjects) : await startWorker(game, options);
       let link;
       try {
         link = connectSimulation(worker.dir, level, { npcCombat: true, targetLimit: 1 });
@@ -223,9 +298,9 @@ export async function runGunmanRange({ live, source: sourcePath, checkpoint: che
           const rows = link.ready() && population();
           if (rows) {
             if (!plan) plan = planGunmanRanges(rows, previous, ranges, graph, npc === undefined ? undefined : +npc, section);
-            const pose = plan?.lanes[index].pose;
+            const pose = plan?.lanes[lane].pose;
             target = pose && rows.find((row) => row.id === plan.npc.id && row.section === plan.npc.section &&
-              row.hp >= 0.85 && row.target === '-' && distance(row, plan.npc) <= tolerance(range)/2 &&
+              row.hp >= 0.85 && row.target === '-' && (!controlled || row.held === plan.npc.held) && distance(row, plan.npc) <= tolerance(range)/2 &&
               inBand(distance(row, pose), range) && graph.clearShot(atHeight(row, 1.45), atHeight(pose, 1.25)));
             previous = new Map(rows.map((row) => [row.id, row]));
           }
@@ -233,13 +308,21 @@ export async function runGunmanRange({ live, source: sourcePath, checkpoint: che
         }
         if (!target) throw Error(`No matching undistracted stock gunman for the ${range} m lane`);
         report.plan = plan;
-        await measure({ worker, link, npc: target, lane: plan.lanes[index], seconds: +seconds, cameraMin: +cameraMin, trial, signal });
+        await measure({ worker, link, npc: target, lane: plan.lanes[lane], seconds: +seconds, cameraMin: +cameraMin, trial, signal,
+          controlled, peerVision });
       } catch (error) {
         trial.error = error.message;
         throw error;
       } finally {
         try { link?.close(); }
         finally { await worker.stop(); }
+      }
+      if (controlled) {
+        trial.schedule = workerSchedule(game, { active: activeObjects, peers: peerVision, light: peerVision });
+        if (!trial.schedule.matched) {
+          trial.passed = false;
+          throw Error('Worker log does not confirm the requested scheduling profile');
+        }
       }
     }
     report.passed = report.trials.every((trial) => trial.passed);
@@ -262,9 +345,10 @@ if (import.meta.main) {
   try {
     const { values } = parseArgs({ options: { live: { type: 'boolean' }, source: { type: 'string' }, checkpoint: { type: 'string' },
       root: { type: 'string' }, geometry: { type: 'string' }, spawn: { type: 'string' }, distances: { type: 'string' },
-      seconds: { type: 'string' }, npc: { type: 'string' }, section: { type: 'string' }, 'camera-min': { type: 'string' }, 'peer-vision': { type: 'boolean' } } });
+      seconds: { type: 'string' }, npc: { type: 'string' }, section: { type: 'string' }, 'camera-min': { type: 'string' },
+      'peer-vision': { type: 'boolean' }, controlled: { type: 'boolean' }, repeat: { type: 'string' }, 'active-objects': { type: 'boolean' } } });
     const report = await runGunmanRange(values, controller.signal);
-    console.log(JSON.stringify(report.trials.map(({ range, outcome, aimed, routed }) => ({ range, outcome, aimed, routed }))));
+    console.log(JSON.stringify(report.trials.map(({ range, repeat, outcome, aimed, routed }) => ({ range, repeat, outcome, aimed, routed }))));
   } catch (error) { console.error(error.message); process.exitCode = 1; }
   finally { process.off('SIGINT', stop); process.off('SIGTERM', stop); }
 }

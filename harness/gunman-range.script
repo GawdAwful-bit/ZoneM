@@ -1,6 +1,8 @@
 -- Read-only witness for a disposable worker. Stock callbacks retain their behavior.
 local source, section, proxy, name, last, serial = nil, nil, nil, nil, nil, 0
 local shots = {}
+local updates, shot_starts = 0, 0
+local last_update
 
 local function path(file)
     return getFS():update_path('$app_data_root$', 'zonem/gunman-range-' .. file .. '.txt')
@@ -14,6 +16,19 @@ end
 local function enemy(npc)
     local selected = npc.get_enemy and npc:get_enemy()
     return selected or (npc.best_enemy and npc:best_enemy())
+end
+
+local function on_npc_update(npc)
+    if source and npc and npc:id() == source and npc:name() == name then
+        updates = updates + 1
+        last_update = time_global()
+    end
+end
+
+local function on_shot_start(npc)
+    if source and npc and npc:id() == source and npc:name() == name then
+        shot_starts = shot_starts + 1
+    end
 end
 
 local function on_bullet(bullet)
@@ -63,8 +78,12 @@ local function update()
     local p, q, camera = npc:position(), target:position(), device().cam_pos
     local selected = enemy(npc)
     local visible = npc:see(target) and 1 or 0
-    local lines = {string.format('%d %d %d %.5f %.5f %d %d %d', now, source, proxy,
-        p:distance_to(q), p:distance_to(camera), visible, selected and selected:id()==proxy and 1 or 0, serial)}
+    local hostile, remembered = -1, -1
+    pcall(function() hostile = npc:relation(target) >= game_object.enemy and 1 or 0 end)
+    pcall(function() remembered = npc:memory_time(target) > 0 and 1 or 0 end)
+    local lines = {string.format('%d %d %d %.5f %.5f %d %d %d %d %d %d %d %d', now, source, proxy,
+        p:distance_to(q), p:distance_to(camera), visible, selected and selected:id()==proxy and 1 or 0, serial,
+        updates, last_update and now-last_update or -1, shot_starts, hostile, remembered)}
     for _, shot in ipairs(shots) do lines[#lines+1] = shot end
     lines[#lines+1] = 'END\n'
     local file = io.open(path('sample'), 'wb')
@@ -74,4 +93,6 @@ end
 function on_game_start()
     RegisterScriptCallback('actor_on_update', update)
     RegisterScriptCallback('bullet_on_init', on_bullet)
+    RegisterScriptCallback('npc_on_update', on_npc_update)
+    pcall(RegisterScriptCallback, 'npc_on_weapon_shot_start', on_shot_start)
 end

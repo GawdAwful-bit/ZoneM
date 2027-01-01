@@ -50,3 +50,39 @@ Six DX11 runs used the same saved `sim_default_bandit_0` and 24 seconds per lane
 | Peer vision | 55 m | 56 | 18 | 8 | 3 |
 
 Only the last trial passed the distance and shooter checks. At 12 m with peer vision the tracked bandit closed the gap and landed eight hits outside the qualifying window. The proxy took 41 hits in total from three sources. At 30 m the proxy received two shots from a different bandit. The harness rejected both for the selected shooter. One default trial moved the worker camera near the engagement. Repeated controlled trials are needed to separate scheduling effects from ordinary stock movement and accuracy. Keep the original distance and shooter checks.
+
+## Controlled repeats
+
+The `.local/gun237` report shows the enrolled bandit did select the proxy in all three peer-vision lanes. At 12 m its projectiles while tracking the proxy came from 8.8–9.3 m, below the 10 m lower bound. At 30 m it fired 29 projectiles but both recorded strikes came from a different bandit. At 55 m three routed strikes came from the enrolled bandit. The startup proxy samples recorded `light: false` in all three lanes. Their native logs contain the peer-schedule marker, then the steady-state renderer marker, then the light-sampling marker. In pinned ZoneM worker code, `ZoneMUpdatePeerLight` declines sampling while the engine is precaching. The first proxy-ready sample is therefore insufficient to prove the requested scheduler and illumination are ready. The archive cannot attribute the default runs' non-engagement or the 30 m misses to scheduling alone. [Worker sampling gate](../native/worker-mode.mjs#L215).
+
+Run the controlled matrix with the same stopped checkpoint and a fresh root. The example pins the engine ID from the archived run. It expects the compatible worker build, stock paths and saved Cordon identity described above.
+
+```powershell
+$env:TEMP = $env:TMP = 'E:\ZoneM\.local\temp98'
+node harness/gunman-range.mjs --live --controlled --repeat 2 --source 'E:\ZoneM-Test\StoppedWorker' --checkpoint 'E:\ZoneM-Test\CordonCheckpoint' --root 'E:\ZoneM-Test\GunmanControlled01' --geometry 'E:\ZoneM-Test\Stock\levels\l01_escape' --spawn 'E:\ZoneM-Test\Stock\spawns\all.spawn' --npc 25006 --distances 12,30,55 --seconds 24 --peer-vision --camera-min 100
+```
+
+For the stock scheduler comparison, run the same command with a fresh `--root` and omit `--peer-vision`. For a separate full-active update-list comparison, use a third root and replace `--peer-vision` with `--active-objects`. Keep the requested scope, including any camera floor, fixed when comparing. The full-active flag changes the worker's object update list. It does not enable peer-relative AI scheduling or peer illumination. A native log marker must confirm the requested mode. Earlier full-active trials showed mixed results, so treat it as a diagnostic control. [Existing active-object comparisons](active-objects.md).
+
+Controlled mode interleaves one to three cold repeats across the requested lanes. A lane must re-enroll the saved gunman with its original drawn weapon and a clear line before publishing the fixed proxy pose. Before starting the scoring window it waits for two distinct native samples with advancing stock NPC binder updates. Peer mode also requires the production proxy's live light marker. The warmup is bounded by the existing 13-second readiness window. Its projectiles and strikes stay outside the scoring window, with the warmup frames and discarded strike count in the report. Readiness depends on update progress and requested light, independently of target selection and hit outcome. The same aim, distance, source and routed-strike gates apply to every repeat. All workers run in sequence. Controlled mode neither relocates the proxy after setup nor alters stock AI, weather, clock, stance or weapons.
+
+The stock `xr_motivator` emits `npc_on_update` after the binder's scheme and state-manager work. The binder can also return before that callback. Treat missing binder ticks as inconclusive about lower-level C++ scheduling. The report also captures hostility, remembered contact, selected enemy, native `npc_on_weapon_shot_start` and actual bullets. A relation or memory value of `-1` means the diagnostic API was unavailable. A stock update with an unselected proxy points toward perception or relation. Selection and active binder ticks without shot starts puts the native fire decision in scope. Shot starts without bullet evidence and aimed bullets without routed receipts are different failure boundaries. [Monolith stock schedule](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/CustomMonster.cpp#L329) and [native shot-start hook](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/ai/stalker/ai_stalker_fire.cpp#L981).
+
+CoP couples its full active list to match mode and still traces actual weapon projectiles. xrRazom derives scheduling distance from the nearest host or peer view and classifies crow candidates by that view. The controlled comparison reuses ZoneM's existing worker flags so it can contrast stock, full-active and peer-relative scheduling without borrowing code or changing gameplay. [CoP update-list selection](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/Level.cpp#L592) and [xrRazom nearest-view scheduling](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom/net/xrr_sched_views.cpp#L64).
+
+The focused tests cover repeat order, readiness without combat evidence, worker flag isolation and the read-only Lua diagnostic callbacks. All six focused tests passed.
+
+### Controlled DX11 results
+
+Two peer-vision passes used the same saved NPC, fixed target per lane and 24 seconds per engagement. All six isolated worker boots confirmed the requested scheduling flags. Each started scoring after 1.09 to 1.21 seconds. The selected bandit updated, selected the intended target and fired in every lane.
+
+| Repeat | Starting range | Shots observed | Aimed in range | All hits on proxy | Qualifying hits from this gunman |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 12 m | 41 | 5 | 67 | 0 |
+| 1 | 30 m | 10 | 3 | 2 | 0 |
+| 1 | 55 m | 5 | 4 | 1 | 0 |
+| 2 | 12 m | 11 | 5 | 35 | 4 |
+| 2 | 30 m | 26 | 1 | 5 | 0 |
+| 2 | 55 m | 10 | 9 | 4 | 0 |
+
+In the first 12 m encounter the tracked NPC hit ten times from beyond 14 m. At the longer distances all hits came from other sources. The five-degree aim check is deliberately broad. Meeting it cannot establish a hit. These runs narrow the investigation to projectile trajectories, timing and hit attribution for this profile. They do not establish that stock misses should become hits. Preserve the stock fire and damage rules. Only one encounter qualified, so the batch failed.
