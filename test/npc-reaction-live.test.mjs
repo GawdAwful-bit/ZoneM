@@ -121,7 +121,7 @@ local body = {
     bone_position=function(_,id)
         assert(id == 2 or id == 3)
         local height = id == 2 and 2 or 1
-        assert(clock==40 or clock==80)
+        assert(clock==75 or clock==110)
         return roll and vector(10-height,20,30) or vector(10,20+height,30)
     end,
     get_transform=function()
@@ -138,19 +138,35 @@ on_game_start()
 on_game_start()
 zonem_render.frame(0)
 zonem_render.inspect_population()
+files['zonem/scene.txt']=nil
 zonem_render.frame(40)
-zonem_render.frame(80)
-files['zonem/scene.txt']='${bravo.generation} 0 0 0 0'
-zonem_render.frame(120)
 files['zonem/scene.txt']=generation..' 0 0 0 0'
-zonem_render.frame(160)
+zonem_render.frame(75)
+zonem_render.frame(110)
+files['zonem/scene.txt']='${bravo.generation} 0 0 0 0'
+zonem_render.frame(150)
+files['zonem/scene.txt']=generation..' 0 0 0 0'
+zonem_render.frame(190)
 return files['zonem/npc-reaction-live-${alpha.run}.txt']
 `);
     const frames = parseNpcReactionTrace(output, alpha);
-    assert.deepEqual(frames.map(frame => frame.now), [0, 40, 80]);
+    assert.deepEqual(frames.map(frame => frame.now), [0, 75, 110]);
     assert.deepEqual(frames.slice(1).map(frame => frame.rows[0].up), [1, 0]);
     assert.deepEqual(frames.slice(1).map(frame => frame.rows[0].joints), Array(2).fill([[0, 2, 0], [0, 1, 0], null]));
   } finally {
     lua.global.close();
   }
+});
+
+test('a lethal dog hit needs articulation before the rigid handoff and the same clips on both clients', () => {
+  const hostFrames = [[{id:'dog',kind:'m',hp:1}],[{id:'dog',kind:'m',hp:0,impact:3}]];
+  const expected = [{id:'dog',kind:'m',event:'death'}];
+  const active = (x) => [row('dog',0,'dying','critical_hit_torso_0',3,x,0.5)];
+  const settled = [row('dog',0,'dead','death_init',3,0,0)];
+  const dog = (motion) => [[plain],active(0),active(motion),settled,settled];
+  const measure = frames => verifyNpcReactionLive({hostFrames,expected,
+    clients:[trace(alpha,dog(0.07)),trace(bravo,frames)]});
+  assert.equal(measure(dog(0.08)).pass,true);
+  assert.equal(measure(dog(0.0001)).pass,false);
+  assert.equal(measure([[plain],[row('dog',0,'dying','death_init',3,0,0.5)],settled,settled]).pass,false);
 });

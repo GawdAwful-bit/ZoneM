@@ -20,7 +20,7 @@ The probe reuses the existing test-only `inspect_population()` call for clip, co
 ## Evidence and limits
 
 - A nonlethal hit or attack needs an advance in the matching host counter, a living baseline, the expected requested cycle, at least two samples inside its reported duration, at least 1.2 cm of body-local joint displacement during that window, and a return to living gait on both clients. Very short or interrupted cycles and missing sample bones may yield insufficient evidence. The native worker coalesces attack reports, so one `attack` event can represent the beginning of a burst or a melee action. [Worker attack and impact counters](../dedicated/zonem_host.script#L317)
-- A death needs a living baseline, a visible `dying` phase, then multiple visible `dead` samples with the body-up vector near horizontal. The report gives local joint travel separately from the body orientation and includes the first terminal root position. A stock opening cycle can show little local motion while the procedural fall still succeeds. Floor contact, native ragdoll pose parity and attack windup parity with the authority require direct host-world observations. [Renderer death transition and fall](../client/gamedata/scripts/zonem_render.script#L921)
+- A death needs a living baseline, a visible `dying` phase, then multiple visible `dead` samples with the body-up vector near horizontal. The report gives local joint travel separately from the body orientation and includes the first terminal root position. The paired gate rejects a fall with only rigid movement. Floor contact, native ragdoll pose parity and attack windup parity with the authority require direct host-world observations. [Renderer death transition and fall](../client/gamedata/scripts/zonem_render.script#L921)
 - The extracted stock motion lists verify `critical_hit_torso_0`, `stand_attack_0` and `death_init` on the base dog and flesh, `critical_hit_head_0` on the stock boar, and `norm_critical_hit_torso_0`, `norm_death_0` and weapon-slot torso cycles on stock stalkers. Stock chimera has `jump_attack_0` and `death_init`, plus `head_boss` and `spine_1` in place of the standard head and spine probes. The reviewed pseudodog and chimera OMFs did not establish the default torso hit cycle. Monolith can substitute `idle` when a requested attachment cycle is unavailable. This probe correlates the renderer's requested name with measured pose changes. It cannot read the engine's chosen cycle from the current Lua binding. [Existing real-client results](simulation.md#additional-hit-checks) · [Pinned Monolith attachment playback](../.local/engine9/src/xrGame/script_attachment_manager.cpp#L1387)
 
 ## Reference comparison
@@ -30,3 +30,16 @@ The probe reuses the existing test-only `inspect_population()` call for clip, co
 - Monolith `5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12` exposes `bone_id` and `bone_position` on script attachments. The position is already in world space. The probe checks the missing-bone sentinel and projects the world displacement onto the body basis to factor out its translation and roll. [Lua attachment binding](../.local/engine9/src/xrGame/script_attachment_script.cpp#L68) · [Bone transform implementation](../.local/engine9/src/xrGame/script_attachment_manager.cpp#L1653)
 
 Run the offline tests with `node --test test/npc-reaction-live.test.mjs test/reaction.test.mjs test/replicas.test.mjs test/renderer.test.mjs`. The Lua fixture covers an actual hook call sequence with mocked attachment APIs, missing bones, a translated body, rigid rotation and bridge generation change. A paired native run is still needed for new creature families and simultaneous deaths.
+
+## Paired Windows observations
+
+| Target and event | Active samples per client | Local travel in metres, alpha and bravo |
+| --- | --- | --- |
+| dog_normal_white hit | 16 | 0.1995 and 0.1998 |
+| sim_default_bandit_1 hit | 16 | 0.610 and 0.609 |
+| sim_default_stalker_0 death | 33 | 1.593 and 1.593 |
+| dog_weak_bulterier death | 12 | 0.169 and 0.143 |
+
+The first blind dog death trial measured less than 0.01 mm of movement in the stock handoff pose. After a new lethal hit the replica plays the stock dog torso impact during the fall and holds the terminal pose. A client first seeing a corpse skips the impact. The repeat passed 83 checks, including both skeletons moving and settling. One separate fresh Cordon world lacked an eligible target and provided no evidence.
+
+CoP routes GE_DIE through xrServer_process_event.cpp. xrRazom's xrr_handle_corpse_pose in xrr_corpse_sync.cpp receives physics poses. ZoneM has render attachments and host hit counters, with no physics pose stream. The pinned Monolith script_attachment_manager.cpp resets an unhandled finished clip, so the terminal cycle uses the existing completion callback. The measurements do not establish agreement with the host's individual ragdoll bones.

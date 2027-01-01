@@ -145,25 +145,30 @@ function observe(client, target, expected) {
     frame.rows.filter(row => row.id === target.id).map(row => ({ ...row, now: frame.now, frameIndex })));
   const matches = row => row.kind === target.kind && row.serial === expected.serial && row.duration > 0 && clipMatches(target.event, row);
   const death = target.event === 'death';
-  const start = track.findIndex(row => matches(row) && row.phase === (death ? 'dying' : 'hit'));
+  const dyingImpact = row => death && target.kind === 'm' && row.kind === 'm' && row.phase === 'dying' &&
+    row.serial === expected.serial && row.duration > 0 && row.clip === 'critical_hit_torso_0';
+  const activeSample = row => dyingImpact(row) || (matches(row) && row.phase === (death ? 'dying' : 'hit'));
+  const start = track.findIndex(activeSample);
   const baseline = track.slice(0, Math.max(0, start)).findLast(row =>
     row.kind === target.kind && row.hp > 0 && !matches(row) && track[start].now - row.now <= 650);
   if (!baseline || start < 0) return;
   const active = [];
   let index = start;
-  while (index < track.length && matches(track[index]) && track[index].phase === (death ? 'dying' : 'hit')) active.push(track[index++]);
+  while (index < track.length && activeSample(track[index])) active.push(track[index++]);
   const end = track[index];
-  if (!end || !matches(end) || active.some(row => row.clip !== end.clip)) return;
+  if (!end || !matches(end) || active.some(row => row.clip !== active[0].clip) ||
+      (active[0].clip !== end.clip && !dyingImpact(active[0]))) return;
   const timed = active.filter(row => row.now - active[0].now < active[0].duration);
   const jointMeters = Math.max(...timed.map(row => displacement(baseline, row)));
   const activeJointMeters = Math.max(...timed.map(row => displacement(timed[0], row)));
   if (death) {
+    if (dyingImpact(active[0]) && (timed.length < 2 || activeJointMeters < 0.012)) return;
     const settled = track.slice(index);
     if (active.some(row => row.hp !== 0) || Math.abs(baseline.up) < 0.7 || settled.length < 2 || settled.at(-1).now - end.now < 33 ||
         settled.length !== client.frames.length - end.frameIndex ||
         !settled.every(row => matches(row) && row.clip === end.clip && row.hp === 0 && row.phase === 'dead' && Math.abs(row.up) <= 0.25)) return;
   } else if (active.some(row => row.hp === 0) || end.hp === 0 || !gait.has(end.phase) || timed.length < 2 || activeJointMeters < 0.012) return;
-  return { clip: end.clip, baselineUp: baseline.up, observedUp: end.up, activeSamples: timed.length,
+  return { clip: end.clip, activeClip: active[0].clip, baselineUp: baseline.up, observedUp: end.up, activeSamples: timed.length,
     jointMeters, activeJointMeters, terminalPosition: end.position };
 }
 
@@ -190,7 +195,7 @@ export function verifyNpcReactionLive({ hostFrames, clients, expected, sameFrame
   const events = expected.map(target => {
     const host = hostEvent(hostFrames, target);
     const observed = clients.map(client => host && observe(client, target, host));
-    return { ...target, host, observed, pass: observed.every(Boolean) && observed[0].clip === observed[1].clip };
+    return { ...target, host, observed, pass: observed.every(Boolean) && observed[0].clip === observed[1].clip && observed[0].activeClip === observed[1].activeClip };
   });
   const deaths = events.filter(event => event.event === 'death');
   const simultaneous = deaths.length >= 2 && deaths.every(event => event.host && event.host.index === deaths[0].host.index);

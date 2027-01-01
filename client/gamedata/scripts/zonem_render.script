@@ -872,7 +872,29 @@ local function flinch(object,t,p,now,attack)
     t.gait,t.motion_end,t.clip=nil,nil,clip
 end
 
+local function blind_dog(t)
+    return t.kind=='m' and t.path:find([[monsters\dog\]],1,true)
+end
+
 local function population_motion(object, t, gait, now)
+    if t.dead and blind_dog(t) then
+        -- death_init is the stock ragdoll handoff pose. Hold it after
+        -- the impact instead of returning the settled replica to idle.
+        if t.clip ~= 'death_init' then
+            local body = object:get_attachment("body")
+            if body then
+                local ok,duration=pcall(body.play_motion,body,'death_init',false,1,finish_in_frame)
+                if ok then
+                    t.clip,t.gait,t.motion_end='death_init',nil,nil
+                    if t.reaction and t.reaction.kind=='death' then
+                        t.reaction.clip='death_init'
+                        t.reaction.length=duration or 0
+                    end
+                end
+            end
+        end
+        return
+    end
     if t.recover then t.resume=gait;return end
     if t.no_motion then return end
     local cycles = t.asset.cycles
@@ -965,10 +987,13 @@ local function update_population(object, t, p, now)
         t.motion_sample,t.period,t.window,t.turn = now,nil,nil,nil
         t.tail_start,t.window_end,t.jitter_until = nil,nil,nil
         if transition and dead and dt>=0 and horizontal+dy*dy<=snap_distance_squared then
-            local clip=t.kind=='s' and 'norm_death_0' or 'death_init'
-            local ok,duration=pcall(function() return body:play_motion(clip,false,1) end)
+            local dog=blind_dog(t)
+            local struck=dog and hit
+            local clip=t.kind=='s' and 'norm_death_0' or struck and 'critical_hit_torso_0' or 'death_init'
+            local ok,duration=pcall(function() return body:play_motion(clip,false,1,finish_in_frame) end)
             if ok and type(duration)=='number' and duration>0 then
-                t.dying=now+math.min(duration,1500)
+                if dog then t.clip=clip end
+                t.dying=now+math.min(duration,struck and 380 or 1500)
                 t.fall_start=now
                 t.reaction={kind='death',serial=p.impact or 0,clip=clip,length=duration,base=head_height(body),peak=0,samples=0}
             end

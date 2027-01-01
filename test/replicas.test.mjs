@@ -140,7 +140,8 @@ test('stalkers and blind dogs react once to each host hit and resume locomotion'
     assert(#model.motions==4 and model.motions[4]==expected)
     accept_population(sample(8,0,0.5),850)
     frame(2000)
-    assert(model.motions[5]==(kind=='s' and 'norm_death_0' or 'death_init'))
+    assert(model.motions[5]==(kind=='s' and 'norm_death_0' or 'critical_hit_torso_0'))
+    if kind=='m' then assert(model.motions[6]=='death_init') end
     clear()
   end
 `));
