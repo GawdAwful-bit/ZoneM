@@ -98,13 +98,16 @@ test('paired controller flow requires render, stock fire, two native commands an
     c.render = { objects: [{ id: other.id }] };
     c.scene.peers = [{ id: other.id, shots: 0 }];
     c.bridge = { issue(action) {
+      // This in-process fixture admits a request synchronously. Defer only
+      // the fake engine work so unrelated disk flushes cannot skew admission.
+      const admittedAt = performance.now();
       const seq = ++c.actor.command;
       if (action === 'testweapon') queueMicrotask(() => {
         const inv = c.native.inventory;
         inv.pm.loaded = --inv.loaded;
         world.loadouts.observe(c.welcome.characterId, { loaded: inv.loaded, reserve: 32, condition: 1 });
         other.scene.peers[0].shots++;
-        audit.simulation.shoot(c.actor, { seq }, performance.now(), geometry, { authority: { target: id } });
+        audit.simulation.shoot(c.actor, { seq }, admittedAt, geometry, { authority: { target: id } });
         write(c.dir, 'weapon-test.txt', 'real fire confirmed by callback and magazine decrease');
       });
       else if (action === 'lootbody') pending.push({ type: 'inspect', c });
