@@ -284,7 +284,7 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     if (!controlled || !ready || !connection) return;
     pollMod();
     const now = performance.now();
-    const activeStash = stashScope && actor.level === serverLevel && stash;
+    const activeStash = stashScope && !loading && !pendingTravel && actor.level === serverLevel && stash;
     if (activeStash) stash.session({ ...stashScope, level: serverLevel, generation: connection });
     if (localUI && (!uiBeat || now-uiBeat >= 500)) {
       writeFileSync(uiReady,connection.replaceAll('-','')+'\n');
@@ -390,6 +390,8 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
   }
   function receive(msg) {
     if (msg.type === 'stash-result') {
+      if (msg.action === 'take' && (!ready || !stashScope || loading || pendingTravel ||
+          actor.level !== serverLevel || scene?.down !== false)) return;
       const result = stash?.receive(msg);
       if (result) onEvent(result);
       return;

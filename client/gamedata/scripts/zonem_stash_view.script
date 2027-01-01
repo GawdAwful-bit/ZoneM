@@ -1,4 +1,4 @@
--- Read-only synchronized stash interaction. The worker owns the stock box.
+-- Synchronized stash inspection with optional server-owned Take.
 local limit, ttl = 9007199254740991, 2700
 
 local function uuid(value)
@@ -35,7 +35,7 @@ local function parse(text, map)
     if not uuid(generation) or down ~= '0' then return end
     local scope = zonem_stash_projection.scene_scope(text,map)
     if not scope or scope.generation ~= generation then return end
-    local serial, response, count
+    local serial, response, count, take
     local boxes, list, item_ids = {}, {}, {}
     for line in text:gmatch('[^\n]+') do
         if line:sub(1,7) == 'stashv-' then
@@ -52,6 +52,8 @@ local function parse(text, map)
                 local box = anchor(f,2)
                 if not box or boxes[box.id] then return end
                 boxes[box.id],list[#list+1] = box,box
+            elseif serial and f[1] == 'stashv-take-enabled' and #f == 1 and not response and not take then
+                take = true
             elseif serial and f[1] == 'stashv-open' and #f == 8 and not response then
                 local seq, box = integer(f[2]), anchor(f,3)
                 count = integer(f[8])
@@ -71,7 +73,7 @@ local function parse(text, map)
         end
     end
     if not serial or (count and #response.rows ~= count) then return end
-    return scope,serial,boxes,list,response
+    return scope,serial,boxes,list,response,take
 end
 
 local function same_scope(a,b)
@@ -108,17 +110,19 @@ function new(options)
     if type(options) ~= 'table' or options.enabled ~= true or type(options.online) ~= 'function' then return end
     local scope, actor, projection, highest, mounted, stamp, deadline, frame, catalogue, pending, shown, menu
     local admitted_generation, retired_generation, last_serial
+    local claim, take_enabled
     local sequence = 0
 
     local function close()
         if menu then menu.close() end
-        menu, shown = nil,nil
+        menu, shown, claim = nil,nil,nil
     end
 
     local function reset()
         close()
         if projection then pcall(projection.reset) end
         scope,actor,projection,highest,mounted,stamp,deadline,frame,catalogue,pending = nil,nil,nil,nil,nil,nil,nil,nil,nil,nil
+        take_enabled = nil
     end
 
     local function local_actor()
@@ -134,10 +138,32 @@ function new(options)
         return point and clear_ray(actor,point,focused)
     end
 
+    local function live_claim()
+        local age = time_global()-claim.at
+        return take_enabled and menu and menu.shown() and local_actor() == actor and level.name() == scope.level
+            and age >= 0 and age < ttl and reachable(claim.box,false)
+    end
+
+    local function present(response)
+        local approved, owner, admission = response.box, actor, scope
+        local function keep()
+            return scope == admission and local_actor() == owner and level.name() == admission.level
+                and reachable(approved,false) == true and (claim ~= nil or catalogue[approved.id].revision <= approved.revision)
+        end
+        local function take(row)
+            if not take_enabled or claim or not menu or not menu.shown() or not keep() or sequence >= 9999999999
+                or approved.revision >= limit or row.revision >= limit then return end
+            sequence = sequence+1
+            claim = {seq=sequence,open=response.seq,box=approved,row=row,at=time_global()}
+        end
+        menu = zonem_stash_menu.open(response.rows,keep,take_enabled and take or nil)
+        if menu then shown = approved end
+    end
+
     local function refresh(text)
         local current = local_actor()
         if not current then reset(); return end
-        local admitted, serial, boxes, list, response = parse(text,level.name())
+        local admitted, serial, boxes, list, response, take = parse(text,level.name())
         if not admitted then reset(); return end
         if admitted.generation == retired_generation then reset(); return end
         if admitted.generation ~= admitted_generation then
@@ -151,6 +177,8 @@ function new(options)
             projection = zonem_stash_projection.new(run)
         end
         local now = time_global()
+        if take_enabled and not take then close() end
+        take_enabled = take
         if highest and serial < highest then reset(); return end
         if not highest or serial > highest then
             highest, last_serial, catalogue, stamp, deadline = serial,serial,boxes,now,os.time()+3
@@ -173,7 +201,19 @@ function new(options)
         if now < stamp or now-stamp >= ttl or os.time() > deadline then reset(); return end
         mounted = projection.update(frame,scope,os.time()).status == 'ok'
         if not mounted then close(); pending=nil; return end
-        if shown and (not menu.shown() or not reachable(shown,false) or catalogue[shown.id].revision > shown.revision) then close() end
+        if shown and (not menu.shown() or not reachable(shown,false) or
+            (not claim and catalogue[shown.id].revision > shown.revision)) then close() end
+        if claim then
+            if now < claim.at or now-claim.at >= ttl then close(); return end
+            if response and response.seq == claim.seq then
+                local requested = claim.box
+                close()
+                if response.box and same_anchor(response.box,requested) and reachable(response.box,false)
+                    and response.box.revision >= catalogue[requested.id].revision and response.box.revision >= requested.revision
+                    and known_items(response.rows) then present(response) end
+            end
+            return
+        end
         if not pending then return end
         if now-pending.at >= ttl or not reachable(pending.box,true) then pending=nil; return end
         if not response or response.seq ~= pending.seq then return end
@@ -182,12 +222,7 @@ function new(options)
         if response.box and same_anchor(response.box,requested) and reachable(response.box,true)
             and response.box.revision >= catalogue[requested.id].revision and response.box.revision >= requested.revision
             and known_items(response.rows) then
-            local approved, owner, admission = response.box, actor, scope
-            menu = zonem_stash_menu.open(response.rows,function()
-                return scope == admission and local_actor() == owner and level.name() == admission.level
-                    and reachable(approved,false) == true and catalogue[approved.id].revision <= approved.revision
-            end)
-            if menu then shown = response.box end
+            present(response)
         end
     end
 
@@ -225,7 +260,13 @@ function new(options)
         if not ok then reset(); return false end
         return result
     end,append=function(lines)
-        if pending and lines[1] and lines[1]:match('^([^ ]+) ') == scope.generation then
+        if not scope or not lines[1] or lines[1]:match('^([^ ]+) ') ~= scope.generation then return end
+        local ok, live = false, false
+        if claim then ok, live = pcall(live_claim) end
+        if ok and live then
+            lines[#lines+1] = ('stashv-take %.0f %.0f %s %.0f %s %.0f'):format(
+                claim.seq,claim.open,claim.box.id,claim.box.revision,claim.row.id,claim.row.revision)
+        elseif pending then
             lines[#lines+1] = ('stashv-use %.0f %s'):format(pending.seq,pending.box.id)
         end
     end}

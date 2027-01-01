@@ -4,7 +4,7 @@ local active
 
 class "ZoneMStashSnapshot" (CUIScriptWnd)
 
-function ZoneMStashSnapshot:__init(rows, close, keep)
+function ZoneMStashSnapshot:__init(rows, close, keep, take)
     super()
     self.close_snapshot = close
     self.keep_snapshot = keep
@@ -19,8 +19,27 @@ function ZoneMStashSnapshot:__init(rows, close, keep)
     self.cells.disable_drag = true
     self.cells.disable_stack = true
     self.cells.ignore_scroll = true
+    local by_cell = {}
     for _,row in ipairs(rows) do
-        assert(self.cells:AddItem(nil,row.section),'stock showcase refused a stash row')
+        local cell = assert(self.cells:AddItem(nil,row.section),'stock showcase refused a stash row')
+        if take then
+            assert(type(cell) == 'number' and not by_cell[cell],'ambiguous stash cell')
+            by_cell[cell] = row
+        end
+    end
+    if take then
+        local previous
+        self.On_CC_Mouse1 = function(_,bag,cell)
+            previous = bag == 'npc_bag' and by_cell[cell] and cell or nil
+        end
+        self.On_CC_Mouse1_DB = function(_,bag,cell)
+            -- Stock dispatch can classify fast clicks on different cells as a double-click.
+            if bag ~= 'npc_bag' or previous ~= cell or not by_cell[cell] then return false end
+            previous = nil
+            local ok, current = pcall(self.keep_snapshot)
+            if ok and current == true then pcall(take,by_cell[cell]) end
+            -- Consume this double-click and reset the stock consecutive-click state.
+        end
     end
     self.cells.ignore_scroll = false
     self.cells:Scroll_Reinit()
@@ -53,8 +72,8 @@ function idle()
         and not level.is_input_captured() and not Check_UI()
 end
 
-function open(rows, keep)
-    if type(keep) ~= 'function' or not idle() then return end
+function open(rows, keep, take)
+    if type(keep) ~= 'function' or (take ~= nil and type(take) ~= 'function') or not idle() then return end
     local window, registered
     local control = {}
     function control.close()
@@ -68,7 +87,7 @@ function open(rows, keep)
         return active == control and window and GUI == window and window:IsShown()
     end
     local ok = pcall(function()
-        window = ZoneMStashSnapshot(rows,control.close,keep)
+        window = ZoneMStashSnapshot(rows,control.close,keep,take)
         active, GUI = control, window
         window:ShowDialog(true)
         registered = true

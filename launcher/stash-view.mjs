@@ -15,7 +15,7 @@ function directory(path) {
   return path;
 }
 
-export function stagePrivateStashView(game, payload, config, { disposable } = {}) {
+export function stagePrivateStashView(game, payload, config, { disposable, take = false } = {}) {
   if (disposable !== true || config?.build !== PLAYTEST || config.secure !== true ||
     !/^[a-f0-9]{64}$/.test(config.token ?? ''))
     throw Error('Stash Use requires a disposable authenticated TLS playtest');
@@ -37,7 +37,7 @@ export function stagePrivateStashView(game, payload, config, { disposable } = {}
     }
   }
   try {
-    const stash = withStashViews(undefined,{interaction:true});
+    const stash = withStashViews(undefined,{interaction:true,take});
     for (const [path,bytes] of files) {
       writeFileSync(path,bytes,{flag:'wx'});
       staged.push([path,bytes]);
