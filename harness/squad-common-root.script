@@ -72,6 +72,36 @@ local function reconciled_roster(sim, squad, epoch, tag, id, map, online)
     return next(expected) == nil
 end
 
+-- Disposable returning clone only. Compare the current count before writing
+-- the owning world's count. Leave a one-shot receipt even on a failed write.
+local function reconcile_magazine(route, epoch, tag, group, id, name, section)
+    local command = read('squad-common-magazine-request.txt', 512)
+    if not command or read('squad-common-magazine-sent.txt', 512) then return end
+    local proof = read('squad-common-reconcile-authority.txt', 1024)
+    local header, item_id, item_name, item_section, before, target = command:match(
+        '^([^\n]+)\n([1-9]%d*) ([%w_.%-]+) ([%w_]+) (%d+) (%d+)\n$')
+    if not header or not proof or proof:match('^([^\n]+)\n') ~= header then return end
+    local boot, mark, squad, victim, owner, clone, dead = header:match(
+        '^(%d+) ([0-9a-f]+) (%d+) (%d+) ([0-9a-f]+) ([0-9a-f]+) 2 ([0-9a-f]+)$')
+    if boot ~= epoch or mark ~= tag or tonumber(squad) ~= group or tonumber(victim) ~= id or
+        #owner ~= 32 or #clone ~= 32 or owner == clone or #dead ~= 32 then return end
+    if read('squad-common-casualty-kill-sent.txt', 384) ~= route or
+        read('squad-common-casualty-returned.txt', 384) ~= route then return end
+    item_id, before, target = tonumber(item_id), tonumber(before), tonumber(target)
+    if item_id >= 65535 or before == target or target > 65535 then return end
+    local sim = alife()
+    if not tagged(sim, group, tag, 2) then return end
+    local npc, item = sim:object(id), sim:object(item_id)
+    if not npc or npc.id ~= id or npc:name() ~= name or npc:section_name() ~= section or npc:alive() or
+        npc.online ~= false or npc.group_id ~= 65535 or level.object_by_id(id) then return end
+    if not item or item.id ~= item_id or item:name() ~= item_name or item:section_name() ~= item_section or
+        item.parent_id ~= id or item.online ~= false or level.object_by_id(item_id) or not IsWeapon(item) or
+        item:get_ammo_elapsed() ~= before or target > item:get_ammo_magsize() then return end
+    if not write('squad-common-magazine-sent.txt', command) then return end
+    item:set_ammo_elapsed(target)
+    if item:get_ammo_elapsed() == target then write('squad-common-magazine-applied.txt', command) end
+end
+
 local function split()
     local request = read('squad-common-casualty-travel.txt', 384)
     if not request then return end
@@ -89,6 +119,7 @@ local function split()
     local active = level.name()
     if active == home and read('squad-common-casualty-return-sent.txt', 384) == request then
         if read('squad-common-casualty-returned.txt', 384) ~= request then write('squad-common-casualty-returned.txt', request) end
+        if reconcile then reconcile_magazine(request, epoch, tag, group, id, name, section) end
         return
     end
     local sim = alife()

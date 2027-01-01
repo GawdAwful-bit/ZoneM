@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { Lua } from 'wasmoon-lua5.1';
-import { compareCommonInventory, comparePostDeathItems, parseCommonCasualtyFrame, parseCommonInventoryFrame, renderCommonCasualtyProbe,
+import { corpseMagazineChange, compareCommonInventory, comparePostDeathItems, parseCommonCasualtyFrame, parseCommonInventoryFrame, renderCommonCasualtyProbe,
   renderCommonInventoryProbe, runSquadCommonRoot } from '../harness/squad-common-root.mjs';
 
 const cordon = 'l01_escape', garbage = 'l02_garbage', bar = 'l05_bar';
@@ -96,6 +96,24 @@ test('post-death comparison detects a duplicated native identity and distinguish
   assert.ok(result.differences.some(({ id, kind }) => id === 61 && kind === 'changed-quantity'));
 });
 
+test('only reconciles a single measured magazine still on the original offline body', () => {
+  const original = parseCommonInventoryFrame(frameText(), { tag, epoch, actorLevel: cordon });
+  const inventory = { ...original, members: original.members.slice(1), squad: { ...original.squad, leaderId: 51 } };
+  const owner = { inventory, items: original.members.flatMap(m => m.items.map(item => ({ ...item, state: 'same-owner' }))) };
+  const clone = structuredClone(owner);
+  Object.assign(clone.items[0], { rounds: 6, serverRounds: 6 });
+  assert.deepEqual(corpseMagazineChange(original, owner, clone),
+    { id: 60, name: 'weapon_60', section: 'wpn_pm', before: 6, target: 7 });
+  for (const patch of [{ online: true }, { name: 'replacement' }, { parentId: 51 }, { rounds: 5 },
+    { rounds: 8, serverRounds: 8 }, { state: 'absent' }]) {
+    const invalid = structuredClone(clone);
+    Object.assign(invalid.items[0], patch);
+    assert.equal(corpseMagazineChange(original, owner, invalid), undefined);
+  }
+  clone.items[1].state = 'absent';
+  assert.equal(corpseMagazineChange(original, owner, clone), undefined);
+});
+
 test('private Lua export gates travel, native save, and quit to the exact request', async () => {
   const lua = await Lua.create();
   try {
@@ -165,6 +183,38 @@ test('private Lua export gates travel, native save, and quit to the exact reques
       callback(); assert(get('squad-world-handoff-ready.txt') == tag .. '\n')
       set('squad-common-quit.txt', request)
       callback(); assert(#actions == 3 and actions[3] == 'quit')
+      set('squad-common-travel.txt', nil)
+      set('worker-level.txt', 'l02_garbage\n')
+      local route = epoch .. ' ' .. tag .. ' 12 50 l05_bar stalker_50 sim_default_stalker_1\n'
+      local proof = epoch .. ' ' .. tag .. ' 12 50 ' .. string.rep('a',32) .. ' ' .. string.rep('b',32) .. ' 2 ' .. string.rep('c',32) .. '\n'
+      set('squad-common-reconcile-authority.txt', proof .. '50 stalker_50 sim_default_stalker_1\n')
+      for _, name in ipairs({'travel', 'return-sent', 'kill-sent'}) do set('squad-common-casualty-'..name..'.txt', route) end
+      local current, writes = 6, 0
+      local command = proof .. '60 weapon_60 wpn_pm 6 7\n'
+      local npc = { id=50, name=function() return 'stalker_50' end, section_name=function() return 'sim_default_stalker_1' end,
+        group_id=65535, online=false, alive=function() return false end }
+      local weapon = { id=60, name=function() return 'weapon_60' end, section_name=function() return 'wpn_pm' end,
+        online=false, parent_id=50, get_ammo_elapsed=function() return current end, get_ammo_magsize=function() return 8 end,
+        set_ammo_elapsed=function(_, count)
+          assert(get('squad-common-magazine-sent.txt') == command)
+          writes = writes + 1; current = count
+        end }
+      squad.npc_count = function() return 2 end
+      local objects = {[12]=squad,[50]=npc,[60]=weapon}
+      alife = function() return {object=function(_, id) return objects[id] end} end
+      device = function() return {precache_frame=0} end
+      level.object_by_id = function() return nil end
+      IsWeapon = function(o) return o == weapon end
+      for _, bad in ipairs({'6 9', '5 7', '6 6'}) do
+        set('squad-common-magazine-request.txt', command:gsub('6 7\n$', bad..'\n'))
+        callback(); assert(writes == 0)
+      end
+      set('squad-common-magazine-request.txt', command)
+      weapon.parent_id = 51; callback(); assert(writes == 0)
+      weapon.parent_id = 50; weapon.online = true; callback(); assert(writes == 0)
+      weapon.online = false; callback(); assert(writes == 1 and current == 7)
+      assert(get('squad-common-magazine-applied.txt') == command)
+      current = 6; callback(); assert(writes == 1)
     `);
   } finally { lua.global.close(); }
 });

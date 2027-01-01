@@ -242,6 +242,27 @@ export function comparePostDeathItems(original, owner, clone) {
     effects, differences, inventory };
 }
 
+// Disposable replay only. Never amend survivor weapons, change an item's parent,
+// create an item, or resolve more than one ambiguous outcome at a time.
+export function corpseMagazineChange(original, owner, clone) {
+  const result = comparePostDeathItems(original, owner, clone);
+  if (!result.inventory.match || result.inventory.sourceChanges.length || result.differences.length !== 1) return;
+  const [{ kind, id }] = result.differences;
+  if (kind !== 'changed-quantity') return;
+  const victim = original.squad.leaderId;
+  const weapon = original.members.find(m => m.id === victim)?.items.find(item => item.id === id);
+  if (weapon?.kind !== 'weapon' || weapon.parentId !== victim || weapon.online ||
+      !Number.isInteger(weapon.rounds) || weapon.rounds < 1 || weapon.rounds !== weapon.serverRounds) return;
+  const [a, b] = [owner, clone].map(e => e.items.find(item => item.id === id));
+  for (const item of [a, b]) {
+    if (!item || item.state !== 'same-owner' || item.parentId !== victim || item.online !== false ||
+        item.name !== weapon.name || item.section !== weapon.section || item.kind !== 'weapon' ||
+        !Number.isInteger(item.rounds) || item.rounds < 0 || item.rounds > weapon.rounds ||
+        item.rounds !== item.serverRounds) return;
+  }
+  return { id, name: weapon.name, section: weapon.section, before: b.rounds, target: a.rounds };
+}
+
 export function parseCommonInventoryFrame(text, { tag, epoch, actorLevel }) {
   if (typeof text !== 'string' || text.length > maxFrame || !text.endsWith('\nEND\n') ||
       !/^[0-9]{29}$/.test(epoch) || ![cordon, garbage].includes(actorLevel)) return;
@@ -507,7 +528,29 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
       reconciliation.ownerAtComparison = await postDeath(ownerNode, cordon, 'ownerAtComparison', reconciliation.ownerAfterDeath.frame.sequence);
       reconciliation.postDeath.ownerDuringReplay = comparePostDeathItems(untouched, reconciliation.ownerAfterDeath, reconciliation.ownerAtComparison);
       requireEvidence(reconciliation.postDeath.ownerDuringReplay.match, 'Owner inventory changed during clone replay');
-      compareBranches('after', reconciliation.ownerAtComparison, reconciliation.after);
+      const change = corpseMagazineChange(untouched, reconciliation.ownerAtComparison, reconciliation.after);
+      if (change) {
+        verifyAuthority();
+        checkRoute(route, reconciliation.commands);
+        checkMail(cloneNode, 'beforeMagazine');
+        requireEvidence(read(proofPath, 1024) === proof, 'Clone authorization changed before magazine update');
+        const header = proof.split('\n')[0];
+        const request = `${header}\n${change.id} ${change.name} ${change.section} ${change.before} ${change.target}\n`;
+        const controlFile = name => join(cloneNode.host.dir, `squad-common-magazine-${name}.txt`);
+        requireEvidence(request.length <= 512 && !read(controlFile('sent'), 512), 'Invalid or reused magazine request');
+        reconciliation.magazine = { change, before: comparePostDeathItems(untouched, reconciliation.ownerAtComparison, reconciliation.after) };
+        writeFileSync(controlFile('request'), request, { flag: 'wx', flush: true });
+        await until(() => read(controlFile('applied'), 512) === request, () => 'native corpse magazine confirmation');
+        const confirmed = await observeItems(cloneNode, garbage, frame => split(frame, false),
+          'corrected magazine', reconciliation.after.frame.sequence);
+        reconciliation.corrected = await postDeath(cloneNode, garbage, 'corrected', confirmed.frame.sequence);
+        reconciliation.ownerAfterCorrection = await postDeath(ownerNode, cordon, 'ownerAfterCorrection',
+          reconciliation.ownerAtComparison.frame.sequence);
+        requireEvidence(read(controlFile('sent'), 512) === request && read(controlFile('request'), 512) === request &&
+          comparePostDeathItems(untouched, reconciliation.ownerAtComparison, reconciliation.ownerAfterCorrection).match,
+        'Owner or receipt changed during magazine replay');
+        compareBranches('after', reconciliation.ownerAfterCorrection, reconciliation.corrected);
+      } else compareBranches('after', reconciliation.ownerAtComparison, reconciliation.after);
       checkMail(cloneNode, 'beforeStop');
       const checkReceipts = () => {
         checkRoute(route, reconciliation.commands);
