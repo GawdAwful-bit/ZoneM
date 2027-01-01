@@ -88,6 +88,12 @@ end
 local w,m=process(false),process(true)
 local opts=w.zm_estate.policy()
 assert(opts.home_tax==0 and opts.business_tax==0 and opts.npc_commission_percent==0)
+local template=cfg
+cfg=template:gsub("npc_commission_percent = 0","npc_commission_percent = 17")
+assert(w.zm_estate.policy().npc_commission_percent==0)
+local configured=process(false)
+assert(configured.zm_estate.policy().npc_commission_percent==17)
+cfg=template
 for _,line in ipairs({"npc_commission_percent=101","business_tax=-2","period_days=0","a=2","home_tax=2.5","home_tax=1\\nhome_tax=2"}) do
     assert(not w.zm_estate.parse(line))
 end
@@ -138,9 +144,13 @@ m.receive(w.get()) m.tick() assert(recall and view(1).staffed)
 assert(act(2,"purchase") and view(1).till==1003 and view(1).fees==0)
 assert(delivered[2]==1 and wallet.buyer==148997)
 add(24,1) assert(act(1,"stock",{item=24,unit=1001}))
-opts.npc_commission_percent=17
+local saved={}
+w.cb.save_state(saved)
+w=configured
+w.cb.load_state(saved)
+assert(view(1).commission==17 and view(1).till==1003)
 drop(1) m.receive(w.get()) m.tick() assert(not recall and not trade)
-local one,last=cmd(2,"purchase"),cmd(3,"purchase")
+local one,last=cmd(2,"purchase",{commission=0,staffed=true}),cmd(3,"purchase")
 fail=true assert(not w.serve(2,one) and wallet.buyer==148997 and view(2).count==1) fail=false
 assert(w.serve(2,one) and not w.serve(3,last) and not w.serve(2,one))
 assert(view(2).till==0 and view(2).fees==0 and wallet.buyer==147996 and delivered[2]==2)
@@ -150,7 +160,7 @@ join=true w.cb.save_state(state) assert(not state.zm_business_v1) join=false
 w.cb.save_state(state)
 w=process(false) w.cb.load_state(state)
 connect(4,"owner")
-assert(view(4).till==1834 and view(4).fees==170 and view(4).count==0)
+assert(view(4).commission==0 and view(4).till==1834 and view(4).fees==170 and view(4).count==0)
 local withdraw=cmd(4,"withdraw")
 assert(w.serve(4,withdraw) and not w.serve(4,withdraw) and wallet.owner==101834 and view(4).till==0)
 add(25,4) assert(act(4,"stock",{item=25}) and act(4,"reclaim") and delivered[4]==1)
