@@ -1,0 +1,140 @@
+-- Private disposable-worker mailbox. Native checks live in zonem_stash_claim.
+local version='STASHCLAIM1'
+local keys={'request','containerId','containerRevision','itemId','itemRevision','section','count','ammo','condition',
+    'x','y','z','worldId','level','characterId','epoch','boxNativeId','itemNativeId','operation'}
+local numeric={containerRevision=true,itemRevision=true,count=true,ammo=true,condition=true,x=true,y=true,z=true,
+    boxNativeId=true,itemNativeId=true}
+local previous_epoch, last_nonce, output, written, controller, authorized, seeded, registered
+
+local function uuid(s)
+    if type(s)~='string' or #s~=36 then return false end
+    local a,b,c,d,e=s:match('^([a-f0-9]+)%-([a-f0-9]+)%-(4[a-f0-9]+)%-([89ab][a-f0-9]+)%-([a-f0-9]+)$')
+    return a and #a==8 and #b==4 and #c==4 and #d==4 and #e==12
+end
+local function path(name) return getFS():update_path('$app_data_root$','zonem/stash-claim-worker.'..name) end
+local function read(name,limit)
+    local file=io.open(path(name),'rb')
+    if not file then return end
+    local bytes=file:read(limit+1) or ''
+    file:close()
+    if #bytes<=limit then return bytes end
+end
+local function valid_id(n) return type(n)=='number' and n>=0 and n<=65534 and n%1==0 end
+local function tag(state,object,key)
+    local saved=state.se_object and state.se_object[object.id]
+    if saved and saved.name==object:name() then return saved[key] end
+end
+
+local function seed(scope,data)
+    if scope.mode~='fixture' or seeded then return end
+    local container,lot,id=data[5],data[6],tonumber(data[7])
+    if #data~=7 or not uuid(container) or not uuid(lot) or not valid_id(id) then return end
+    local sim,state=alife(),alife_storage_manager.get_state()
+    local registry=state.zonem_worker_stash_world_v1
+    local record=registry and registry.id==scope.world and registry.records[container]
+    local box=record and record.state=='ready' and record.map==scope.level and record.nativeId==id and sim:object(id)
+    local identity=scope.world..':'..container
+    if not box or box:section_name()~='inv_backpack' or not IsInvbox(nil,box:clsid()) or box.parent_id~=65535
+        or box:name()~=record.name or tag(state,box,'zonem_worker_stash_v1')~=identity then return end
+    local found=false
+    sim:iterate_objects(function(object)
+        if object.parent_id==id or tag(state,object,'zonem_worker_stash_lot_v1')==identity..':'..lot then
+            found=true; return true
+        end
+        return false
+    end)
+    if found then return end
+    seeded=true
+    local item=alife_create('bandage',box.position,box.m_level_vertex_id,box.m_game_vertex_id,id)
+    if not item or not valid_id(item.id) or item.parent_id~=id or item:section_name()~='bandage'
+        or type(item.condition)~='number' or not (math.abs(item.condition-1)<=0.0001) then return end
+    se_save_var(item.id,item:name(),'zonem_worker_stash_lot_v1',identity..':'..lot)
+    if tag(state,item,'zonem_worker_stash_lot_v1')~=identity..':'..lot then return end
+    local name=item:name()
+    if #name>96 or not name:match('^[A-Za-z0-9_.%-]+$') then return end
+    return ('ITEM %s %d %s'):format(lot,item.id,name)
+end
+
+local function execute(scope,data,raw)
+    local op=data[4]
+    local permitted=read('permit',1024)==raw
+    if op=='seed' then
+        local item=permitted and seed(scope,data)
+        if item then return 'seeded',item end
+        return 'unavailable'
+    end
+    if #data~=#keys+4 then return 'unavailable' end
+    local command={}
+    for i,key in ipairs(keys) do
+        local value=data[i+4]
+        if numeric[key] then
+            if #value>32 or not value:match('^[%d.eE+%-]+$') then return 'unavailable' end
+            value=tonumber(value)
+            if not value then return 'unavailable' end
+        end
+        command[key]=value
+    end
+    if command.epoch~=scope.epoch or command.worldId~=scope.world or command.level~=scope.level then return 'unavailable' end
+    if op=='retire' then
+        if not permitted then return 'unavailable' end
+        authorized=command
+        local status=controller.retire(command)
+        authorized=nil
+        return status=='pending' and status or 'unavailable'
+    end
+    local proof=controller.observe(command)
+    if not proof then return 'pending' end
+    local fields={'PROOF'}
+    for _,key in ipairs(keys) do
+        if proof[key]~=command[key] then return 'unavailable' end
+        fields[#fields+1]=numeric[key] and ('%.17g'):format(proof[key]) or proof[key]
+    end
+    return 'retired',table.concat(fields,' ')
+end
+
+local function step()
+    if not USE_MARSHAL or not db or not db.actor or not db.actor:alive() or not alife() then return end
+    local flag=read('flag',256)
+    if not flag then return end
+    local epoch,world,map,mode=flag:match('^'..version..' ([a-f0-9%-]+) ([a-f0-9]+) ([a-z0-9_]+) ([a-z]+)\n$')
+    if not uuid(epoch) or #world~=32 or map~=level.name() or (mode~='fixture' and mode~='claim') then return end
+    if previous_epoch and previous_epoch~=epoch then return end
+    if not controller then
+        controller=zonem_stash_claim.attach({enabled=true,epoch=epoch,authorize=function(command)
+            if not authorized then return false end
+            for _,key in ipairs(keys) do if command[key]~=authorized[key] then return false end end
+            return true
+        end})
+        if not controller then return end
+        previous_epoch=epoch
+    end
+    local raw=read('command',1024)
+    local line=raw and raw:match('^([^\n]+)\nEND\n$')
+    if not line then return end
+    local data={}
+    for field in line:gmatch('[^ ]+') do data[#data+1]=field end
+    local nonce,op=data[3],data[4]
+    if table.concat(data,' ')~=line or data[1]~=version or data[2]~=epoch or not nonce or #nonce~=32
+        or not nonce:match('^[a-f0-9]+$') or (op~='retire' and op~='observe' and op~='seed') then return end
+    if last_nonce~=nonce then
+        last_nonce,written=nonce,false
+        local ok,status,body=pcall(execute,{epoch=epoch,world=world,level=map,mode=mode},data,raw)
+        authorized=nil
+        output=table.concat({version,epoch,nonce,op,ok and status or 'unavailable'},' ')..'\n'
+        if ok and body then output=output..body..'\n' end
+        output=output..'END\n'
+    end
+    if not written then
+        local file=io.open(path('output'),'wb')
+        if not file then return end
+        local wrote=file:write(output)
+        local closed=file:close()
+        written=wrote and closed
+    end
+end
+
+function on_game_start()
+    if registered then return end
+    registered=true
+    RegisterScriptCallback('actor_on_update',function() pcall(step) end)
+end
