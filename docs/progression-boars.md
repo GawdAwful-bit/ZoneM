@@ -4,6 +4,8 @@ Fanatic’s first training task remains selected at Lua stage zero through this 
 
 ## Worker evidence and ownership
 
+The [disposable native runner](progression-boars-live.md) provisions both workers, walks through stock acceptance and the first return dialogue, and writes a local report.
+
 The [read-only Lua probe](../harness/training-boars.script) samples the stock actor after the task manager has updated. It requires the native in-progress selection, Lua stage and selected status, stock story flags, and matching Lua and native PDA title and target. A valid baseline has zero receipts for the dialogue info portion. Confirmation requires one receipt via the stock `actor_on_info_callback` and the updated PDA objective. It clears the observation when those conditions fail and refuses a replacement Lua VM in the same mailbox.
 
 Use [the opt-in harness](../harness/training-boars.mjs) with a new disposable mailbox and the owner’s verified Cordon checkpoint. Use `renderTrainingBoarsProbe(run)` to produce the additive `zonem_training_boars.script` overlay and install it through the disposable worker’s script setup. It reads the trusted worker epoch and writes `training-boars-out.txt` under its private `appdata/zonem`. Run the stock encounter through squad death, wait for the before observation, then continue Fanatic’s stock dialogue after the reservation. Wait for the stock PDA update before capturing the after observation. Keep the owner bound to the single worker actor and stop admitting input if the owner disconnects or the worker changes. A live wrapper must supply these controls and verify the loaded checkpoint, actor ownership and boot independently of the mailbox.

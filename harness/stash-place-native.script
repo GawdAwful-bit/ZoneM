@@ -1,0 +1,81 @@
+-- Private driver for the stock named-stash dialog in the owning game.
+local mailbox, request, previous, pressed, placed = nil, nil, nil, false, 0
+
+local function path(name)
+    return getFS():update_path("$app_data_root$", "zonem/stash-place-native-" .. name)
+end
+
+local function read(name, limit)
+    local stream = io.open(path(name), "rb")
+    if not stream then return end
+    local data = stream:read(limit + 1) or ""
+    stream:close()
+    if #data <= limit then return data end
+end
+
+local function scan(actor, target, name)
+    local count, matched = 0, false
+    actor:iterate_inventory(function(_, object)
+        if object and object:section() == "itm_backpack" then
+            count = count + 1
+            if object:id() == target and object:name() == name then
+                local se, online, parent = alife():object(target), level.object_by_id(target), object:parent()
+                matched = se and online and parent and parent:id() == actor:id() and se.parent_id == actor:id()
+                    and se:name() == name and se:section_name() == "itm_backpack"
+            end
+        end
+        return false
+    end, actor)
+    return count, matched == true
+end
+
+local function step()
+    if not USE_MARSHAL then return end
+    local actor = db and db.actor
+    if not actor or not actor:alive() or not alife() then return end
+    local flag = read("test.flag", 34)
+    local attempt = flag and flag:match("^([0-9a-f]+)\n$")
+    if not attempt or #attempt ~= 32 or (request and request ~= attempt) then return end
+    local input = read("input.txt", 4096)
+    if not input or input:sub(-5) ~= "\nEND\n" then return end
+    local nonce, key, native, name, gesture, scene = input:match(
+        "^PLACE1 ([0-9a-f]+) ([0-9a-f%-]+) (%d+) ([A-Za-z0-9_.%-]+) ([01])\n(.*)$")
+    if not nonce or #nonce ~= 32 or #key ~= 36 or #name > 96 or #native > 5 or nonce == previous then return end
+    native = tonumber(native)
+    if native > 65535 or scene:match("^([^ ]+)") ~= key then return end
+    request = attempt
+    if not mailbox then
+        mailbox = assert(zonem_stash.install_mailbox({disposable=true,
+            request_id=function() return request end,
+            on_status=function(status)
+                if status == "placed" then
+                    placed = placed + 1
+                    actor_menu.set_msg(1, game.translate_string("st_stash_created"), 4)
+                end
+            end}))
+    end
+    local rows = {key .. " 0 0 0 0"}
+    mailbox.append(rows, scene, level.name())
+    local count, matched = scan(actor, native, name)
+    if gesture == "1" and not pressed and matched and scene:find("\nstash-session ", 1, true) then
+        item_backpack.func_stash(level.object_by_id(native))
+        local gui = item_backpack.GUI
+        assert(gui and gui:IsShown() and gui.id == native and gui.section == "itm_backpack", "stock stash dialog unavailable")
+        pressed = true
+        gui:OnAccept()
+        mailbox.append(rows, scene, level.name())
+    end
+    local p = actor:position()
+    local header = table.concat({"PLACE1", nonce, key, level.name(), p.x, p.y, p.z, count,
+        matched and 1 or 0, pressed and 1 or 0, placed}, " ")
+    local out = io.open(path("output.txt"), "wb")
+    if not out then return end
+    local row = rows[2] and rows[2] .. "\n" or ""
+    local written = out:write(header, "\n", row, "END\n")
+    local closed = out:close()
+    if written and closed then previous = nonce end
+end
+
+function on_game_start()
+    RegisterScriptCallback("actor_on_update", step)
+end
