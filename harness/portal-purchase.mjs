@@ -5,12 +5,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { loadPortalInventory } from '../src/portal-inventory.mjs';
+import { fare as price, sidorovich } from './portal-earn-plan.mjs';
 import { readGatedPortalBatch } from './portal-gated-batch-plan.mjs';
 import { runNative } from './portal-gated-drive.mjs';
 import { readPortalPrerequisites } from './portal-prerequisite.mjs';
 
 const local = fileURLToPath(new URL('../.local/', import.meta.url));
-const price = 8000;
 const paid = ['mar_space_restrictor_to_agroprom_1', 'agr_space_restrictor_to_marsh_1'];
 const connectors = ['esc_space_restrictor_to_marsh_1', 'mar_space_restrictor_to_escape_1'];
 const dialoguePath = 'config/configs/gameplay/dialogs.xml';
@@ -70,7 +70,7 @@ export function readPurchasePlan({ portalDir = join(local, 'mapdata8'), unpacker
   const geometry = JSON.parse(read(audit, 2 * 1024 * 1024));
   const defaults = readGatedPortalBatch({ audit, portalDir, unpacker, requested: connectors });
   if (defaults.legs.length !== 2 || !defaults.legs.every((leg, index) => leg.id === connectors[index] && leg.gate.groups.includes('general')) ||
-      !stock.sellers.l01_escape.includes('esc_2_12_stalker_trader')) throw Error('Missing stock Cordon connector or seller');
+      !stock.sellers.l01_escape.includes(sidorovich.profile)) throw Error('Missing stock Cordon connector or seller profile');
   const purchases = paid.map((id) => {
     const route = stock.scripted.find(row => row.id === id);
     const native = inventory.native.find(row => row.name === route?.native && row.routes.includes(id));
@@ -89,7 +89,7 @@ export function readPurchasePlan({ portalDir = join(local, 'mapdata8'), unpacker
   if (legs.some((leg, index) => leg.from !== (legs[index - 1]?.to ?? defaults.start)) || legs.at(-1).to !== defaults.start)
     throw Error('Expected the reciprocal stock Marsh–Agroprom itinerary');
   return { version: 1, start: defaults.start, knownFactions: defaults.knownFactions, targetCount: 2, legs,
-    purchase: { price, faction: 'stalker', seller: 'esc_2_12_stalker_trader', dialogue: 'buy_route', phrase: '29',
+    purchase: { price, faction: 'stalker', seller: sidorovich.storyId, sellerProfile: sidorovich.profile, dialogue: 'buy_route', phrase: '29',
       startingFunds: stockLoadout(unpacker), visitedEndpoint: ['k00_marsh', 'l03_agroprom'], freshProfileAffordable: false } };
 }
 

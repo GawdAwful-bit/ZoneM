@@ -28,6 +28,7 @@ const pinned = {
   'config/configs/scripts/escape/esc_2_12_stalker_trader.ltx': '2430592e60ab1c01946232466e6a73a04a7a223db7f495d9658290addcdcc47a',
 };
 export const fare = 8000;
+export const sidorovich = Object.freeze({ storyId: 'esc_m_trader', profile: 'esc_2_12_stalker_trader', section: 'm_trader' });
 export const defaultItems = Object.freeze(['wpn_svt40', 'wpn_bm16', 'wpn_pm']);
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const dialogueFile = 'config/configs/gameplay/dialogs.xml';
@@ -71,6 +72,11 @@ export function renderTradeDialogue(bytes) {
 
 export function readEarnStock(unpacker) {
   const files = Object.fromEntries(Object.keys(pinned).map(file => [file, stock(unpacker, file)]));
+  const profiles = files['config/configs/gameplay/character_desc_escape.xml'].toString('latin1');
+  const profile = profiles.slice(profiles.indexOf(`<specific_character id="${sidorovich.profile}"`)).split('</specific_character>', 1)[0];
+  requireEvidence(profile.startsWith(`<specific_character id="${sidorovich.profile}"`) &&
+    profile.includes('<actor_dialog>dm_init_trader</actor_dialog>') && profile.includes('<actor_dialog>buy_route</actor_dialog>'),
+    'Stock Sidorovich profile is missing trade or route dialogue');
   const script = name => files[`scripts/scripts/${name}.script`].toString('latin1');
   const ltx = (file, section) => fields(files[`config/configs/${file}.ltx`].toString('latin1'), section);
   const controller = readFileSync(new URL('../launcher/controller.mjs', import.meta.url), 'utf8');
@@ -103,7 +109,8 @@ export function readEarnStock(unpacker) {
   requireEvidence([upper, estimate(0.75), estimate(0.85), points, budget].every(Number.isFinite) && points <= budget,
     'Could not determine the pinned starting kit comparison');
   return {
-    report: { fare, trader: 'esc_2_12_stalker_trader', stockBuyFactor: multiplier, minimumCondition: Number(trader.buy_item_condition_factor),
+    report: { fare, trader: sidorovich.storyId, traderProfile: sidorovich.profile,
+      stockBuyFactor: multiplier, minimumCondition: Number(trader.buy_item_condition_factor),
       worker: { faction: lookup('faction'), economy: Number(lookup('economy')), kit, actorConfigMoney: actorCash,
         hasConfiguredStartingMoney: false, optimisticSpecifiedKitWithAmmo: upper, reachesFare: upper >= fare },
       ordinary: { faction: 'stalker', economy: 1, startingCash: stockCash, selectedWeapons: ['wpn_svt40', 'wpn_bm16'],

@@ -11,6 +11,7 @@ const local = fileURLToPath(new URL('../.local/', import.meta.url));
 const scope = /^[a-f0-9]{32}$/;
 const token = /^[a-z0-9_]{1,128}$/;
 const itemTypes = /^[a-z0-9_]{1,80}$/;
+const saveStem = /^zonem_l01_escape_[a-f0-9]{32}$/;
 const mailbox = (dir, name) => join(dir, `portal-earn-${name}.txt`);
 const entry = path => lstatSync(path, { throwIfNoEntry: false });
 
@@ -46,6 +47,14 @@ export function parseEarnReceipt(text, tag, commit, permitted = defaultItems) {
   return { status, actor, seller, before, quote, after, visited: visited === 1, items };
 }
 
+export function requireEarnedSave(manifest, loadedStem) {
+  const validFile = file => Number.isSafeInteger(file?.size) && file.size > 0 && file.size <= 128 * 1024 ** 2 &&
+    typeof file.sha256 === 'string' && /^[0-9a-f]{64}$/.test(file.sha256);
+  if (manifest?.version !== 1 || manifest.level !== 'l01_escape' || !saveStem.test(manifest.stem) ||
+      manifest.stem === loadedStem || manifest.previous?.stem !== loadedStem || !validFile(manifest) || !validFile(manifest.companion))
+    throw Error('Funded sale must commit a new Cordon save with stock script state');
+}
+
 function inside(root, path) {
   const rel = relative(root, path);
   return !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`);
@@ -76,7 +85,7 @@ async function stageOrdinarySave(save, worker) {
   const companion = await copy(save.slice(0, -extname(save).length) + '.scoc', '.scoc', true);
   writeFileSync(join(folder, 'zonem-l01_escape.json'), JSON.stringify({ version: 1, level: 'l01_escape', stem, ...native, companion }) + '\n',
     { flag: 'wx', mode: 0o600 });
-  return folder;
+  return { folder, stem };
 }
 
 function safeReceipt(path, limit) {
@@ -123,7 +132,7 @@ async function runTrade({ source, save, work, sell, items, timeout, stock }) {
   const cancel = () => control.abort(Error('Native trade interrupted'));
   process.once('SIGINT', cancel);
   process.once('SIGTERM', cancel);
-  let worker, folder, host;
+  let worker, staged, host;
   try {
     worker = provisionWorker(source, join(work, 'worker'));
     for (const file of stock.looseFiles) if (entry(join(worker, 'gamedata', file))) throw Error(`Use archived stock assets for ${file}`);
@@ -132,7 +141,7 @@ async function runTrade({ source, save, work, sell, items, timeout, stock }) {
     mkdirSync(scripts, { recursive: true });
     writeFileSync(join(config, 'dialogs.xml'), renderTradeDialogue(stock.dialogue), { flag: 'wx' });
     writeFileSync(join(scripts, 'zonem_portal_earn.script'), renderTradeDriver(tag, sell, items), { flag: 'wx' });
-    folder = await stageOrdinarySave(save, worker);
+    staged = await stageOrdinarySave(save, worker);
     control.signal.throwIfAborted();
     host = await startWorker(worker, { persist: true });
     report.trade = await waitForTrade(host, tag, sell, items, control.signal, timeout);
@@ -149,7 +158,11 @@ async function runTrade({ source, save, work, sell, items, timeout, stock }) {
         await host.stop();
         report.stop = { code: host.child.exitCode, signal: host.child.signalCode, lockReleased: !entry(join(worker, '.zonem-host.lock')) };
         if (report.stop.code !== 0 || report.stop.signal || !report.stop.lockReleased) throw Error('Unclean native trade worker shutdown');
-        if (report.ok && sell) report.purchaseCheckpoint = folder;
+        if (report.ok && sell) {
+          const manifest = safeReceipt(join(staged.folder, 'zonem-l01_escape.json'), 64 * 1024);
+          requireEarnedSave(manifest && JSON.parse(manifest), staged.stem);
+          report.purchaseCheckpoint = staged.folder;
+        }
       } catch (error) {
         report.ok = false;
         report.stopError = error.message;

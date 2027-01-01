@@ -17,6 +17,8 @@ test('joins the two paid legs to the existing Cordon connectors and preserves al
     assert.deepEqual(plan.legs.map(row => !!row.gate.paid), [false, true, true, false]);
     assert.equal(plan.purchase.startingFunds.stalker, 1000);
     assert.equal(plan.purchase.freshProfileAffordable, false);
+    assert.equal(plan.purchase.seller, 'esc_m_trader');
+    assert.equal(plan.purchase.sellerProfile, 'esc_2_12_stalker_trader');
     const stock = readFileSync(stockDialogue);
     const presentation = renderPurchaseDialogue(stock).toString('latin1');
     assert.equal(presentation.replace(' priority="2000000000"', '').replace('<goodwill>2000000000</goodwill>', '')
@@ -50,7 +52,7 @@ test('requires the matching actor, one exact stock debit and the paid gate rathe
   assert.match(replay(rows.map(row => row === gate ? `gate 700 ${leg.from} ${leg.id} 1` : row), verify).error, /purchase was not proven/);
 });
 
-for (const mode of ['paid', 'fresh', 'already-open', 'wrong-debit']) {
+for (const mode of ['paid', 'fresh', 'already-open', 'wrong-debit', 'wrong-seller']) {
   test(`Lua purchase sidecar ${mode}`, async () => {
     const lua = await Lua.create();
     try {
@@ -78,8 +80,9 @@ for (const mode of ['paid', 'fresh', 'already-open', 'wrong-debit']) {
         mlr_utils={load_var=function(key) return flags[key] end}
         game={top_input_receiver=function() return talking end}
         DIK_keys={DIK_1=2,DIK_ESCAPE=1}
-        seller={id=function() return 32 end,alive=function() return true end,is_talk_enabled=function() return true end,is_talking=function() return false end}
-        function get_story_object(id) assert(id=='esc_2_12_stalker_trader'); return seller end
+        seller={id=function() return 32 end,alive=function() return true end,is_talk_enabled=function() return true end,is_talking=function() return false end,
+          section=function() return mode=='wrong-seller' and 'stalker' or 'm_trader' end}
+        function get_story_object(id) assert(id=='esc_m_trader'); return seller end
         actor={id=function() return 0 end,alive=function() return true end,money=function() return cash end,
           is_talking=function() return talking end,get_talking_npc=function() if talking then return seller end end,
           position=function() return {distance_to=function() return 2 end} end,get_current_holder=function() return nil end,

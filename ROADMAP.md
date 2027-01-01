@@ -187,6 +187,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Stage the [stock Marsh–Agroprom purchase rehearsal](docs/portal-purchase.md). Require the normal 8,000 RU fare, both discoveries, and four native crossings. Live proof requires a progressed private worker.
 - [x] Add a [stock trade rehearsal](docs/portal-earn.md) for the Marsh–Agroprom fare. The ordinary worker kit cannot cover the cost. Only a verified native trade quote can qualify a progressed checkpoint.
 - [x] Automate an [ordinary Stalker start and trader checkpoint](docs/portal-trade-start.md) for the purchase test. Require the normal equipment budget, two stock crossings and a verified save near Sidorovich. Native verification remains open.
+- [x] Link the [fresh start, ordinary trade and paid crossings](docs/portal-earn-chain.md) through verified native saves. Resolve Sidorovich by story ID. Keep purchase disabled unless the actual sale covers the fare.
 - [ ] Unify the underlying ALife worlds before relying on cross-map NPC identity, squad migration, story state or durable corpses. Verify native trigger contact on remaining routes, quest gates and paired travel beyond the enabled routes.
 - [x] Trace the pinned engine startup and [check native build prerequisites and graphics imports](docs/engine.md).
 - [x] Compile a [pinned Monolith DX11 baseline and measure live graphics dependencies](docs/native-engine.md).

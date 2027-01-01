@@ -1,7 +1,7 @@
 -- Disposable input and evidence sidecar. The stock dialogue owns the purchase.
 local tag = '__PURCHASE_TAG__'
 local price = 8000
-local seller = 'esc_2_12_stalker_trader'
+local seller = 'esc_m_trader'
 local routes = { mar_space_restrictor_to_agroprom_1 = true, agr_space_restrictor_to_marsh_1 = true }
 local phase, partner, actor_id, deadline, failure, caption, offer, eligible, paid
 
@@ -72,7 +72,7 @@ local function begin(actor)
     if actor:is_talking() or game.top_input_receiver() or actor:get_current_holder() then stop('actor-must-be-on-foot-and-idle'); return end
     local npc = get_story_object(seller)
     if not npc then return end -- Allow the normal online binder to start.
-    if not npc:alive() or not npc:is_talk_enabled() or npc:is_talking() or actor:position():distance_to(npc:position()) > 3 then
+    if npc:section() ~= 'm_trader' or not npc:alive() or not npc:is_talk_enabled() or npc:is_talking() or actor:position():distance_to(npc:position()) > 3 then
         stop('save-near-the-available-stock-sidorovich'); return
     end
     partner, actor_id = npc, actor:id()

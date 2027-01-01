@@ -22,7 +22,7 @@ $trial = Get-Content -Raw "$work/report.json" | ConvertFrom-Json
 if ($trial.ok) { $trial.checkpoint.save } else { $trial }
 ```
 
-Use `checkpoint.save` as the `--save` input to the stock trade harness after its Sidorovich lookup is aligned with the pinned spawn. The pinned `all.spawn` object 15335 has story ID `esc_m_trader`. `esc_2_12_stalker_trader` is its character profile and the current lookup key in `portal-earn.script` and `portal-purchase.script`. Both consumers need to resolve `esc_m_trader` for this stock profile. The save contains the starting 1,000 RU. The offline 6,690–8,286 RU estimate includes selling the three guns and starting cash. A stock trade quote determines whether the 8,000 RU fare is reachable. [Trade and fare check](portal-earn.md)
+Use `checkpoint.save` as the `--save` input to the stock trade harness or run the [three-stage chain](portal-earn-chain.md). The pinned `all.spawn` object 15335 has story ID `esc_m_trader`. `esc_2_12_stalker_trader` is its character profile. Both the sale and purchase use the story ID and verify the stock profile. The save contains the starting 1,000 RU. The offline 6,690–8,286 RU estimate includes selling the three guns and starting cash. A stock trade quote determines whether the 8,000 RU fare is reachable. [Trade and fare check](portal-earn.md)
 
 ## Reference comparison
 

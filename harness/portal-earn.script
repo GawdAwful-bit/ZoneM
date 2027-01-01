@@ -3,7 +3,7 @@ local tag = '__EARN_TAG__'
 local commit = __EARN_SELL__
 local permitted = __EARN_ITEMS__
 local fare = 8000
-local seller = 'esc_2_12_stalker_trader'
+local seller = 'esc_m_trader'
 local phase, actor, npc, deadline, caption_seen, trader_reply, debt, failure
 local result, offer, exchanges, menu, money, npc_money, quote, visited
 
@@ -43,7 +43,7 @@ local function fail(reason)
 end
 
 local function at_seller()
-    return npc and npc:alive() and actor and actor:position():distance_to(npc:position()) <= 3 and
+    return npc and npc:section() == 'm_trader' and npc:alive() and actor and actor:position():distance_to(npc:position()) <= 3 and
         get_story_object(seller) and get_story_object(seller):id() == npc:id()
 end
 

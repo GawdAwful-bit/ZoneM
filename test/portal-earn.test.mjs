@@ -1,15 +1,32 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readSync } from 'node:fs';
 import { test } from 'node:test';
 import { Lua } from 'wasmoon-lua5.1';
-import { parseEarnReceipt, renderTradeDriver } from '../harness/portal-earn.mjs';
-import { readEarnStock, renderTradeDialogue } from '../harness/portal-earn-plan.mjs';
+import { parseEarnReceipt, renderTradeDriver, requireEarnedSave } from '../harness/portal-earn.mjs';
+import { readEarnStock, renderTradeDialogue, sha256, sidorovich } from '../harness/portal-earn-plan.mjs';
 
 const tag = 'd'.repeat(32);
+const spawn = '.local/mapdata8/spawns/all.spawn';
+
+test('the pinned stock trader spawn binds the placed story ID to the dialogue profile', { skip: !existsSync(spawn) }, () => {
+  const fd = openSync(spawn, 'r');
+  try {
+    // ALife object 15335, M_SPAWN packet in nested chunks 1/1/15335/1/0.
+    const packet = Buffer.alloc(285);
+    assert.equal(readSync(fd, packet, 0, packet.length, 4010739), packet.length);
+    assert.equal(sha256(packet), 'ff30d54ef290bf8c2cee07f1eabd33f5e212c7fc5cf78b34bf1015c3590f26ed');
+    const text = packet.toString('latin1');
+    assert.ok(text.slice(4).startsWith(`${sidorovich.section}\0${sidorovich.storyId}\0`));
+    assert.ok(text.includes(`[story_object]\nstory_id = ${sidorovich.storyId}\n`));
+    assert.ok(text.includes(`\0${sidorovich.profile}\0`));
+  } finally { closeSync(fd); }
+});
 
 test('stock starter comparison includes condition loss and leaves the trader dialogue gates intact',
   { skip: !existsSync('.local/unpacker/config/configs/gameplay/dialogs.xml') }, () => {
     const stock = readEarnStock('.local/unpacker');
+    assert.equal(stock.report.trader, 'esc_m_trader');
+    assert.equal(stock.report.traderProfile, 'esc_2_12_stalker_trader');
     assert.equal(stock.report.worker.optimisticSpecifiedKitWithAmmo, 2572);
     assert.equal(stock.report.worker.reachesFare, false);
     assert.equal(stock.report.ordinary.selectedPoints, stock.report.ordinary.pointBudget);
@@ -30,7 +47,18 @@ test('sale receipts require the exact balances, scope, authorized items, and vis
   assert.throws(() => renderTradeDriver(tag, true, ['wpn_pm', 'wpn_pm']), /scope/);
 });
 
-for (const mode of ['quote', 'sold', 'shortfall', 'no-visit', 'debt', 'blocked-item', 'wrong-owner']) {
+test('only a new committed generation with script state can hand off a funded trade', () => {
+  const loadedStem = 'zonem_l01_escape_' + 'a'.repeat(32);
+  const file = { size: 1, sha256: 'f'.repeat(64) };
+  const final = { version: 1, level: 'l01_escape', stem: 'zonem_l01_escape_' + 'b'.repeat(32), ...file,
+    companion: file, previous: { stem: loadedStem } };
+  assert.doesNotThrow(() => requireEarnedSave(final, loadedStem));
+  for (const invalid of [{ stem: loadedStem }, { companion: null }, { companion: { ...file, size: 0 } },
+    { previous: { stem: final.stem } }, { level: 'k00_marsh' }])
+    assert.throws(() => requireEarnedSave({ ...final, ...invalid }, loadedStem), /stock script state/);
+});
+
+for (const mode of ['quote', 'sold', 'shortfall', 'no-visit', 'debt', 'blocked-item', 'wrong-owner', 'wrong-seller']) {
   test(`uses the scoped stock trade menu with ${mode}`, async () => {
     const lua = await Lua.create();
     try {
@@ -51,7 +79,7 @@ for (const mode of ['quote', 'sold', 'shortfall', 'no-visit', 'debt', 'blocked-i
         function RegisterScriptCallback(_, callback) tick=callback end
         function character_community() return 'actor_stalker' end
         function has_alife_info(info) return info=='start_equippment_handled' end
-        function get_story_object(id) assert(id=='esc_2_12_stalker_trader'); return npc end
+        function get_story_object(id) assert(id=='esc_m_trader'); return npc end
         mlr_utils={load_var=function() return 'stalker' end}
         alife_storage_manager={get_state=function() return {} end}
         txr_routes={is_map_discovered=function() return mode~='no-visit' end,is_route_discovered=function() return false end}
@@ -62,6 +90,7 @@ for (const mode of ['quote', 'sold', 'shortfall', 'no-visit', 'debt', 'blocked-i
           get_talking_npc=function() if talking then return npc end end,is_talking=function() return talking end,
           run_talk_dialog=function(_,who) assert(who==npc); talking=true; assert(trade_caption(nil,'dm_init_trader','0')=='st_trader_dialog_init') end}
         npc={id=function() return 82 end,alive=function() return true end,money=function() return trader_cash end,
+          section=function() return mode=='wrong-seller' and 'stalker' or 'm_trader' end,
           position=actor.position,is_talk_enabled=function() return true end,is_talking=function() return false end}
         db={actor=actor}
         local function item(id,name,cost)
