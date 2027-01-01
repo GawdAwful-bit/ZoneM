@@ -129,6 +129,17 @@ test('native Lua pulses return to stock, reject stale commands and release befor
       callbacks={}
       assert(loadstring(script))(); on_game_start(); assert(not callbacks.actor_on_update)
       writes_after_override = #writes
+      -- A separate fixture mailbox exercises the terminal stock-rate handoff.
+      files['zonem/clock-alignment-boot.txt']=nil
+      files['zonem/clock-alignment-request.txt']=nil
+      rate=6
+      local previous_start = surge_manager.CSurgeManager.start
+      assert(loadstring(script))(); on_game_start()
+      assert(surge_manager.CSurgeManager.start ~= previous_start)
+      send(1,'sample',0); state('sample')
+      send(2,'handoff',1); state('handed-off')
+      assert(surge_manager.CSurgeManager.start == previous_start and rate==6)
+      send(3,'pulse',1); state('handed-off'); assert(#writes==6)
     `);
     assert.equal(lua.ctx.writes_after_override, 6);
   } finally { lua.global.close(); }

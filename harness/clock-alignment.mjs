@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { constants, copyFileSync, createReadStream, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { constants, copyFileSync, createReadStream, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { provisionWorker, startWorker } from '../dedicated/worker.mjs';
 import { entry, physicalDirectory, requireEvidence as check, runPaths } from './task-display-source.mjs';
+import { prepareAlignedFollower, runAlignedEmissionProof, stageAlignedBasis } from './clock-alignment-emission.mjs';
 
 const levels = ['l01_escape', 'l02_garbage'];
 const epochPattern = /^\d{29}$/;
@@ -13,7 +14,7 @@ const leasePattern = /^[a-f0-9]{32}$/;
 const sequencePattern = /^[1-9]\d{0,8}$/;
 const datePattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}$/;
 const states = new Set(['sample', 'exclusive-guard', 'actor-unavailable', 'actor-replaced', 'stock-guard', 'hazard-guard',
-  'stale-basis', 'released', 'stock-reset', 'rate-override', 'guard-release', 'hazard-start']);
+  'stale-basis', 'released', 'stock-reset', 'rate-override', 'guard-release', 'hazard-start', 'handed-off']);
 const sampleWindowMs = 450;
 const targetMs = 12_000;
 const activeGateMs = 20_000;
@@ -38,7 +39,7 @@ export function decodeAlignmentReply(text, { epoch, lease, level, serial }) {
   return { level, epoch, serial, state, rate, elapsedMs, calendar, gameMs };
 }
 
-export function alignmentDecision(a, b) {
+export function alignmentDecision(a, b, goalMs = targetMs) {
   if (a?.state !== 'sample' || b?.state !== 'sample' || a.epoch === b.epoch ||
       a.level === b.level || a.rate !== 6 || b.rate !== 6) return { state: 'unavailable' };
   if (![a, b].every(x => Number.isFinite(x.issued) && Number.isFinite(x.received) &&
@@ -54,9 +55,9 @@ export function alignmentDecision(a, b) {
   const maxAbsMs = Math.max(Math.abs(minMs), Math.abs(maxMs));
   const result = { minMs, maxMs, maxAbsMs };
   if (maxAbsMs > maxPhaseMs) return { ...result, state: 'outside-subminute' };
-  if (maxAbsMs <= targetMs) return { ...result, state: 'aligned' };
-  if (minMs > targetMs / 2) return { ...result, state: 'pulse', leader: a.level, basis: a.serial };
-  if (maxMs < -targetMs / 2) return { ...result, state: 'pulse', leader: b.level, basis: b.serial };
+  if (maxAbsMs <= goalMs) return { ...result, state: 'aligned' };
+  if (minMs > goalMs / 2) return { ...result, state: 'pulse', leader: a.level, basis: a.serial };
+  if (maxMs < -goalMs / 2) return { ...result, state: 'pulse', leader: b.level, basis: b.serial };
   return { ...result, state: 'sample-window' };
 }
 
@@ -103,12 +104,15 @@ async function checkpoint(prior, target, level) {
   return stem;
 }
 
-export async function runClockAlignment({ source, prior, root, live, seconds = 180, requireCorrection = false }, {
+export async function runClockAlignment({ source, prior, root, live, seconds = 180, requireCorrection = false,
+  emissionBasis = false, requireActive = false, eventSeconds = 600 }, {
   provision = provisionWorker, start = startWorker, pause = delay, now = () => performance.now(),
   notify = console.log, signal = new AbortController().signal,
 } = {}) {
   check(live === true && source && prior && root, 'Use --live --source STOPPED_GAME --prior STOPPED_CLOCK_TRIAL --root NEW_DIRECTORY');
   check(Number.isInteger(seconds) && seconds >= 10 && seconds <= 600, 'Alignment duration must be 10 to 600 seconds');
+  check(!requireActive || emissionBasis, 'Active follow requires --emission-basis');
+  check(Number.isInteger(eventSeconds) && eventSeconds >= 1 && eventSeconds <= 14400, 'Event wait must be 1 to 14400 seconds');
   check(process.platform === 'win32' && process.env.ZONEM_SHOW_WORKER !== '1' &&
     entry(fileURLToPath(new URL('../dedicated/WorkerWindow.exe', import.meta.url)))?.isFile(),
     'Expected the existing Windows hidden-worker helper');
@@ -119,6 +123,9 @@ export async function runClockAlignment({ source, prior, root, live, seconds = 1
   const slots = [];
   const epochs = new Set();
   const script = readFileSync(new URL('./clock-alignment.script', import.meta.url));
+  const goalMs = requireActive ? 4000 : targetMs;
+  let closeSourceOverlay, alignedFollower;
+  if (emissionBasis) report.emissionBasis = { requireActive, eventSeconds, goalMs };
 
   function remember(list, value) {
     if (list.length >= 512) list.shift();
@@ -133,6 +140,7 @@ export async function runClockAlignment({ source, prior, root, live, seconds = 1
     slot.worker = await start(slot.root, { level: slot.level, persist: true, workerClock: 'off',
       authorizeBoot({ level, epoch }) {
         if (level !== slot.level || typeof epoch !== 'string' || !epochPattern.test(epoch) || slot.epoch || epochs.has(epoch)) return false;
+        if (slot.authorize && !slot.authorize({ level, epoch })) return false;
         slot.epoch = epoch;
         epochs.add(epoch);
         writeFileSync(join(dir, 'clock-alignment.flag'), `CLOCKALIGN1 ${epoch} ${slot.lease} ${level}\n`, { flag: 'wx' });
@@ -173,25 +181,46 @@ export async function runClockAlignment({ source, prior, root, live, seconds = 1
     if (record.command === 'sample') slot.pending = null;
   }
 
+  function checkWorkers() {
+    for (const { worker, level } of slots) {
+      check(worker.child.exitCode === null && worker.child.signalCode === null &&
+        !read(join(worker.dir, 'worker-error.txt'), 4096, true), 'Native worker unavailable on ' + level);
+    }
+  }
+
   try {
     for (const level of levels) {
       const slot = { level, root: provision(paths.source, join(paths.root, level)), lease: randomUUID().replaceAll('-', ''), serial: 0 };
       slots.push(slot);
-      slot.checkpoint = await checkpoint(paths.training, slot.root, level);
     }
     report.phase = 'boot';
     signal.throwIfAborted();
-    const started = await Promise.allSettled(slots.map(boot));
-    const failure = started.find(result => result.status === 'rejected');
-    if (failure) throw failure.reason;
+    const [sourceWorker, followerWorker] = slots;
+    if (emissionBasis) {
+      closeSourceOverlay = stageAlignedBasis(sourceWorker, followerWorker);
+      const followerCheckpointStage = join(paths.root, 'follower-checkpoint-stage');
+      sourceWorker.checkpoint = await checkpoint(paths.training, sourceWorker.root, sourceWorker.level);
+      followerWorker.checkpoint = await checkpoint(paths.training, followerCheckpointStage, followerWorker.level);
+      await boot(sourceWorker);
+      alignedFollower = prepareAlignedFollower(followerWorker, sourceWorker);
+      followerWorker.authorize = alignedFollower.authorize;
+      renameSync(join(followerCheckpointStage, 'appdata'), join(followerWorker.root, 'appdata'));
+      rmdirSync(followerCheckpointStage);
+      await boot(followerWorker);
+    } else {
+      for (const slot of slots) slot.checkpoint = await checkpoint(paths.training, slot.root, slot.level);
+      const started = await Promise.allSettled(slots.map(boot));
+      const failure = started.find(result => result.status === 'rejected');
+      if (failure) throw failure.reason;
+    }
     report.phase = 'compare';
     notify('Measuring the two restored native calendars at the stock rate.');
     const deadline = now() + seconds * 1000;
-    let aligned = 0, baseline, changed = false;
+    let aligned = 0, baseline, changed = false, settledPair;
     while (now() < deadline) {
       const pending = slots.map(slot => request(slot, 'sample', 0));
       const pair = await Promise.all(slots.map((slot, i) => reply(slot, pending[i], sampleWindowMs, signal)));
-      const decision = alignmentDecision(...pair);
+      const decision = alignmentDecision(...pair, goalMs);
       remember(report.pairs, { decision, pair });
       if (['outside-subminute', 'calendar-day'].includes(decision.state)) throw Error('Clock proof refused ' + decision.state);
       if (!baseline && ['pulse', 'aligned'].includes(decision.state)) {
@@ -204,8 +233,7 @@ export async function runClockAlignment({ source, prior, root, live, seconds = 1
         if (aligned >= 3) {
           check(!requireCorrection || changed, 'Workers were already aligned without a pulse');
           report.final = decision;
-          report.phase = 'complete';
-          report.passed = true;
+          settledPair = pair;
           break;
         }
         await pause(1000, undefined, { signal });
@@ -228,7 +256,21 @@ export async function runClockAlignment({ source, prior, root, live, seconds = 1
       }
       await pause(125, undefined, { signal });
     }
-    check(report.passed, 'Paired native samples did not sustain the 12-second target');
+    check(settledPair, 'Paired native samples did not sustain the ' + goalMs / 1000 + '-second target');
+    if (emissionBasis) {
+      report.phase = 'emission-handoff';
+      const handoffs = slots.map((slot, i) => request(slot, 'handoff', settledPair[i].serial));
+      const [sourceReceipt, followerReceipt] = await Promise.all(slots.map((slot, i) => reply(slot, handoffs[i], 1500, signal)));
+      report.emissionBasis.handoff = { sourceReceipt, followerReceipt };
+      report.phase = 'emission-basis';
+      notify('Alignment released both native clocks. Checking the stock emission follower on the same boots.');
+      await runAlignedEmissionProof(sourceWorker, followerWorker,
+        () => alignedFollower.activate({ sourceReceipt, followerReceipt }), {
+        requireActive, eventSeconds, report: report.emissionBasis,
+      }, { checkWorkers, pause, now, signal });
+    }
+    report.phase = 'complete';
+    report.passed = true;
   } catch (error) {
     report.error = error.message;
     throw error;
@@ -256,6 +298,13 @@ export async function runClockAlignment({ source, prior, root, live, seconds = 1
       }
       report.shutdown.push(outcome);
     }
+    for (const clean of [alignedFollower?.close, closeSourceOverlay]) {
+      try { clean?.(); }
+      catch (error) {
+        report.error ??= error.message;
+        report.passed = false;
+      }
+    }
     writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
     notify('Report ' + basename(reportPath) + ' in ' + paths.root);
   }
@@ -265,13 +314,16 @@ export async function runClockAlignment({ source, prior, root, live, seconds = 1
 
 if (import.meta.main) {
   const { values } = parseArgs({ options: { live: { type: 'boolean' }, source: { type: 'string' }, prior: { type: 'string' },
-    root: { type: 'string' }, seconds: { type: 'string' }, 'require-correction': { type: 'boolean' } } });
+    root: { type: 'string' }, seconds: { type: 'string' }, 'require-correction': { type: 'boolean' },
+    'emission-basis': { type: 'boolean' }, 'require-active': { type: 'boolean' }, 'event-seconds': { type: 'string' } } });
   const controller = new AbortController();
   const interrupt = () => controller.abort(Error('Clock alignment interrupted'));
   process.on('SIGINT', interrupt);
   try {
     await runClockAlignment({ ...values, seconds: values.seconds === undefined ? 180 : Number(values.seconds),
-      requireCorrection: values['require-correction'] === true }, { signal: controller.signal });
+      requireCorrection: values['require-correction'] === true, emissionBasis: values['emission-basis'] === true,
+      requireActive: values['require-active'] === true,
+      eventSeconds: values['event-seconds'] === undefined ? 600 : Number(values['event-seconds']) }, { signal: controller.signal });
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

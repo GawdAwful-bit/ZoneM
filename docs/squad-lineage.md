@@ -11,6 +11,23 @@ node harness/squad-lineage.mjs --cohort .local/cohort330 --native .local/seed376
 
 The command checks the original authority fingerprint against the native capture and queries a read-only disposable SQLite copy. The audit passed against the existing archives and reported `archive-not-adoptable`. Garbage still owns revisions `3` and `2`. The two genuine Darkscape population frames came from a private observation run. The archived authority has no Darkscape reservation under Garbage, and the capture lacks a paired stopped-source and cold-receiver proof, including watched-item and direct-inventory samples for both cohorts. These inputs cannot establish the second handoff. [Audit report](../.local/squad-lineage-audit-seed376/report.json)
 
+## Run the second native handoff
+
+Run from `E:\ZoneM` with a closed, archived stock DX11 Game directory under `.local`. Each invocation requires a new output directory. `--verify` reads the original report, exact retired seal and retained Garbage and Cordon save pairs. It starts no processes. `--live` verifies the copied authority transaction and directory identities before staging any native worker.
+
+```powershell
+$env:TEMP = $env:TMP = 'E:\ZoneM\.local\temp98'
+node harness/squad-lineage-live.mjs --verify --source .local/cohort330 --work .local/squad-lineage-live-verify-next
+$game = 'E:/ZoneM/.local/closed-stock/Game'
+node harness/squad-lineage-live.mjs --live --source .local/cohort330 --game $game --work .local/squad-lineage-live-next
+```
+
+The live coordinator creates a separate copy of the original SQLite authority and rebinds only the directory keys to its private roots. It retains a copy of the original Cordon retirement seal and its verified save pair. The Darkscape worker is reserved before any save or observer script is staged there. The coordinator runs the Garbage source observer, an isolated transition bridge, the reserved Darkscape observer and the adopted Darkscape observer sequentially. Each cold observer uses a boot-scoped native quit receipt so it stops without replacing its selected generation.
+
+The bridge restores missing Marshal identity records only after validating the original stock cohort and its online casualty. It verifies both groups before export and never changes the archived Garbage generation, NPC state or item ownership. The reserved worker obtains both cohorts' native proof and authentic `squad-v1` rows before adoption. The normal publication guard must withhold the three tracked rows through the pending reservation. After adoption and database reopen, the coordinator releases only the verified Darkscape seal and boots that exact generation again. It requires the same measured cohort and a new native epoch with both survivors and the corpse admitted. The Garbage and Cordon seals remain.
+
+The output directory retains `report.json`, raw native worker frames, the private DB and worker files. A failure leaves the diagnostic phase and the `committed` flag. When `committed` is true, ownership has already moved even if the follow-up observation failed. A failed follow-up keeps the private receiver fenced when the controller has released its cold seal. `--timeout-ms` accepts 10,000–180,000 milliseconds per observation phase and defaults to 90,000. Ctrl+C requests private shutdown.
+
 ## Native coordinator integration
 
 1. Continue inside a new disposable run that already completed the first protected Cordon → Garbage adoption. Use the same world database and directory-bound identities throughout. Call `lineageBaseline(firstReport)` for the trusted first report. This test uses the exact retained adopted Garbage generation. Keep that generation unchanged while the private Garbage observer checks it. Start from an unmodified captured generation and use the common-root observer stop path that preserves the selected checkpoint.
@@ -27,7 +44,7 @@ destination.observations = { generation: destination.generation, frames: [coldFi
 const adopted = await adoptStoppedLineage({ databasePath, baseline, source, destination });
 ```
 
-Each frame is `{ casualty, trackedItems, primaryInventory, auxiliaryInventory, skewMs }`, where the first four fields are the untouched UTF-8 mailbox strings. They come respectively from `squad-casualty-sample.txt`, `squad-reconcile-items-out.txt`, `squad-inventory-out.txt`, and `squad-cohort-inventory-out.txt`. Restore-only probes keep the existing native group markers. The validator refuses missing measurements, unknown item identities or quantity, live/serialized condition or magazine disagreements, changing native roster state, and inventory drift. With the observed cohort, success advances revisions `3` and `2` to `4` and `3`, keeps the same death, and retires Garbage as well as Cordon. The native coordinator still needs to run the reserved second capture, create its genuine stopped proofs, and verify publication after cold adoption. The archive CLI performs no adoption.
+Each frame is `{ casualty, trackedItems, primaryInventory, auxiliaryInventory, skewMs }`, where the first four fields are the untouched UTF-8 mailbox strings. They come respectively from `squad-casualty-sample.txt`, `squad-reconcile-items-out.txt`, `squad-inventory-out.txt`, and `squad-cohort-inventory-out.txt`. Restore-only probes keep the existing native group markers. The validator refuses missing measurements, unknown item identities or quantity, live/serialized condition or magazine disagreements, changing native roster state, and inventory drift. With the observed cohort, success advances revisions `3` and `2` to `4` and `3`, keeps the same death, and retires Garbage as well as Cordon. The live coordinator now drives the reserved capture and projection checks. The archive CLI performs no adoption.
 
 ## References and verification
 
@@ -38,6 +55,7 @@ Each frame is `{ casualty, trackedItems, primaryInventory, auxiliaryInventory, s
 ```powershell
 $env:TEMP = $env:TMP = 'E:\ZoneM\.local\temp98'
 node --test --test-concurrency=1 test/squad-lineage.test.mjs test/squad-world-checkpoint.test.mjs test/squad-common-root-cohort.test.mjs
+node --test --test-concurrency=1 test/squad-lineage-live.test.mjs test/squad-lineage.test.mjs test/squad-seed-admit.test.mjs test/squad-world-checkpoint.test.mjs
 ```
 
-The focused fixtures compile the native probe overlays, validate cross-activation failure cases, and run two real SQLite adoptions through the protected transaction using synthetic tiny save pairs and native-format fixture receipts. They verify the surviving roster, immutable death and both earlier authority denials after reopen. The archive audit uses genuine prior native evidence. No game ran in this verification.
+The focused fixtures compile the native probe overlays, validate cross-activation failure cases, and run two real SQLite adoptions through the protected transaction using synthetic tiny save pairs and native-format fixture receipts. They verify the surviving roster, immutable death and both earlier authority denials after reopen. The live coordinator's offline checks use the real archive for the fork and reservation, verify the stop protocol with a child double, and validate the private bridge script. The source fingerprint check passed for `cohort330`. No game ran in this verification. The source report stays outside version control.

@@ -110,7 +110,7 @@ local function step()
     local e, l, s, command, previous = text:match("^CLOCKALIGN1 (%d+) ([a-f0-9]+) (%d+) (%a+) (%d+)\n$")
     s, previous = tonumber(s), tonumber(previous)
     if e ~= epoch or l ~= lease or not s or s <= serial or s > 999999999 then return end
-    if command ~= "sample" and command ~= "pulse" then return end
+    if command ~= "sample" and command ~= "pulse" and command ~= "handoff" then return end
     serial = s
     local valid_basis = previous == basis and basis_at and now >= basis_at and now - basis_at <= 600
     basis, basis_at = nil, nil
@@ -123,6 +123,10 @@ local function step()
     elseif command == "pulse" and valid_basis then
         pulse = { sequence = s, started = now }
         level.set_time_factor(slow)
+    elseif command == "handoff" and valid_basis then
+        retired = true
+        for _, guard in ipairs(start_guards) do guard.class.start = guard.original end
+        reply(s, "handed-off")
     else
         reply(s, "stale-basis")
     end
@@ -140,7 +144,7 @@ local function guard_start(class)
         return original(...)
     end
     class.start = wrapper
-    start_guards[#start_guards + 1] = { class = class, wrapper = wrapper }
+    start_guards[#start_guards + 1] = { class = class, wrapper = wrapper, original = original }
     return true
 end
 
