@@ -12,9 +12,9 @@ const replacement = 'b'.repeat(32);
 const shot = Object.freeze({ seq: 7, type: 'shot', id: 'wpn_pm', count: 7, ray: Object.freeze([1, 2, 3, 0, 0, 1]) });
 const app = (ordinal, scene) => `zra ${ordinal} ${scene.shotReceipt.join(' ')}`;
 
-function fixture() {
+function fixture(evaluation = false) {
   let now = 0;
-  const probe = createShotRevisionProbe({ disposable: true, playerId: 'alpha', clock: () => now });
+  const probe = createShotRevisionProbe({ disposable: true, playerId: 'alpha', evaluation, clock: () => now });
   let player = { pose: { id: 'alpha', level: 'l01_escape' }, characterId: 'test-character', controls: true, npcDelta: true };
   const decode = sceneDecoder();
   function send(time, message = {}, { observer = true } = {}) {
@@ -336,5 +336,35 @@ test('evaluation overlays observe the actual scene contact without replacing it'
     assert.strictEqual(observations[0][4], dispatched[0][4]);
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('evaluation can compare two fresh publications after a proved supersession, never across a gap',()=>{
+  for(const fault of ['none','export','token','ordinal','unverified']){
+    const f=fixture(true);
+    const first=f.send(10,f.observe(1,9));
+    f.publish(first,20);
+    const skipped=f.send(30,f.observe(2,29,[app(1,first)]));
+    f.publish(fault==='unverified'?{...skipped,shotReceipt:undefined}:skipped,40);
+    const third=f.send(50);
+    f.publish(third,60);
+    let id=7;
+    function fire(seq,time,a,b,n){
+      const next={...shot,seq:id++};
+      const report=f.observe(seq,time,[app(n-1,a),app(n,b),'zrs '+next.seq+' '+(n-1)+' '+n],[next]);
+      return f.send(time+1,report);
+    }
+    const fourth=fire(fault==='export'?4:3,80,first,fault==='token'?{shotReceipt:[3,skipped.shotReceipt[1]]}:third,fault==='ordinal'?3:2);
+    f.publish(fourth,90);
+    const fifth=fire(fault==='export'?5:4,110,third,fourth,3);
+    f.publish(fifth,120);
+    fire(fault==='export'?6:5,140,fourth,fifth,4);
+    const results=f.probe.results();
+    assert.deepEqual(results.map(row=>row.accepted),[false,false,fault==='none'],fault);
+    if(fault==='none'){
+      assert.equal(f.probe.diagnostics()[0].supersededPublications,1);
+      assert.deepEqual(results.at(-1).revisions,[4,5]);
+      assert.equal(results[0].reason,'superseded-publication-window');
+    }
   }
 });

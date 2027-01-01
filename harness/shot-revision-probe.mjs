@@ -386,8 +386,17 @@ export function createShotRevisionProbe({ disposable, playerId, evaluation = fal
           row.ordinal !== ctx.ordinal + 1 ? 'application-ordinal-gap' : entry.publishedAt > at ? 'application-before-publication' :
             nextPublication !== undefined && entry.publication !== nextPublication ? 'published-revision-not-applied' : undefined;
         if (failure) {
-          breakChain(ctx, failure, { ordinal: row.ordinal, revision: row.rev, expectedPublication: nextPublication });
-          break;
+          // The mailbox is a single replaceable file. A newer authenticated
+          // snapshot may supersede a write before Lua samples it. This never
+          // repairs an export gap, changed receipt or lost application ordinal.
+          if (evaluation && failure === 'published-revision-not-applied' && entry.publication > nextPublication) {
+            ctx.afterSkipped = row.ordinal;
+            ctx.diagnostic.supersededPublications = (ctx.diagnostic.supersededPublications ?? 0) +
+              entry.publication - nextPublication;
+          } else {
+            breakChain(ctx, failure, { ordinal: row.ordinal, revision: row.rev, expectedPublication: nextPublication });
+            break;
+          }
         }
         if (!ctx.ordinal) {
           ctx.diagnostic.anchor = { revision: row.rev, publication: entry.publication, skippedPublications: entry.publication - 1 };
@@ -403,7 +412,11 @@ export function createShotRevisionProbe({ disposable, playerId, evaluation = fal
         if (ctx.pending.has(action.seq) || action.seq <= scope.lastShot) continue;
         const [previous, latest] = record?.shots.get(action.seq) ?? [];
         const first = ctx.applied.get(previous), last = ctx.applied.get(latest);
-        const reason = ctx.diagnostic.firstApplicationFailure ? 'incomplete-application-chain' : !first || !last || latest !== previous + 1 ||
+        // Do not evaluate the gap or use the first following application as
+        // either endpoint. Wait for two further consecutive publications.
+        const reason = ctx.diagnostic.firstApplicationFailure ? 'incomplete-application-chain' :
+          ctx.afterSkipped && previous <= ctx.afterSkipped ? 'superseded-publication-window' :
+          !first || !last || latest !== previous + 1 ||
           latest > ctx.ordinal || latest < previousReportOrdinal ? 'missing-applied-pair' : at - last.publishedAt > maxFireWindow ||
           at - first.issuedAt > maxEvidenceAge ? 'unbounded-fire-window' : undefined;
         ctx.pending.set(action.seq, { wire, nativeSequence: message.seq, reason, ...(reason ? {} : {
