@@ -44,7 +44,11 @@ function read(path,limit) {
   } catch (error) { if (!['ENOENT','EBUSY','EACCES','EPERM'].includes(error.code)) throw error; }
 }
 
-function removeOwned(path,text) {if(read(path,8192)===text) unlinkSync(path);}
+function removeOwned(path,text) {
+  // The script is larger than a mailbox message. Bound the read by the
+  // exact bytes staged, then verify contents before removing anything.
+  if(read(path,Buffer.byteLength(text))===text) unlinkSync(path);
+}
 
 export function planStashPickupReturn({live,preflight,game,destination}={}) {
   if (live!==true || !preflight || !game || !destination) throw Error(usage);
@@ -88,7 +92,7 @@ export function parseStashReturnReply(raw,expected) {
   return {status,actor:Number(actor),box:Number(box),id:Number(id),name,section:stock,before:Number(before),after:Number(after),origin};
 }
 
-function stageReturn(root) {
+export function stageReturn(root) {
   const scripts=directory(join(root,'gamedata','scripts'));
   const file=join(scripts,'zonem_stash_pickup_return.script');
   const content=readFileSync(new URL('./stash-pickup-return.script',import.meta.url),'utf8');

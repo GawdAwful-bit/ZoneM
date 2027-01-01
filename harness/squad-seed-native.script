@@ -1,0 +1,156 @@
+-- Disposable stock controller. No client, squad movement, or casualty mutation.
+local spec = __SEED_NATIVE_SPEC__
+local home, target = 'l02_garbage', 'k01_darkscape'
+local group_key, member_key = 'zonem_squad_world_probe', 'zonem_squad_roster_live_member'
+local probe_key, lifetime_key = 'zonem_squad_inventory_probe', 'zonem_entity'
+local seq, last, samples = 0, nil, 0
+
+local function path(name)
+    return getFS():update_path('$app_data_root$', 'zonem/squad-seed-native-' .. name .. '.txt')
+end
+
+local function read(pathname, limit)
+    local f = io.open(pathname, 'rb')
+    if not f then return end
+    local bytes = f:read(limit + 1)
+    f:close()
+    if bytes and #bytes <= limit then return bytes end
+end
+
+local function marker(name)
+    return read(getFS():update_path('$app_data_root$', 'zonem/' .. name .. '.txt'), 64)
+end
+
+local function write(name, bytes)
+    local f = assert(io.open(path(name), 'wb'))
+    assert(f:write(bytes))
+    assert(f:close())
+end
+
+local function same(record, row, group)
+    return type(record) == 'table' and record.tag == row.tag and record.name == row.name and
+        record.section == row.section and (not group or record.group == group)
+end
+
+local function on_map(sim, object, map)
+    local graph = game_graph()
+    local id = object.m_game_vertex_id
+    return graph:valid_vertex_id(id) and sim:level_name(graph:vertex(id):level_id()) == map
+end
+
+local function match_groups(sim, active)
+    local rows, missing, anchor, ready_primary = {}, {}, nil, active == target
+    for _, group in ipairs(spec.groups) do
+        local obj = sim:object(group.id)
+        if not obj or obj.id ~= group.id or obj:clsid() ~= clsid.online_offline_group_s or obj:name() ~= group.name or
+            obj:section_name() ~= group.section or obj:commander_id() ~= group.commander or obj:npc_count() ~= group.living or
+            not on_map(sim, obj, group.map) or not same(se_load_var(group.id, group.name, probe_key), group) or
+            get_object_story_id(group.id) then return end
+        local saved = se_load_var(group.id, group.name, group_key)
+        if saved == nil then missing[#missing+1] = {group, group_key}
+        elseif not same(saved, group) then return end
+        local linked, count = {}, 0
+        for pair in obj:squad_members() do
+            if linked[pair.id] or not pair.object or pair.object.id ~= pair.id then return end
+            linked[pair.id], count = true, count + 1
+        end
+        if count ~= group.living then return end
+        for _, row in ipairs(group.members) do
+            local cse = sim:object(row.id)
+            local live = level.object_by_id(row.id)
+            if not cse or cse.id ~= row.id or cse:name() ~= row.name or cse:section_name() ~= row.section or not IsStalker(cse) or
+                get_object_story_id(row.id) or (cse.m_story_id ~= 4294967295 and cse.m_story_id ~= 65535) or
+                not on_map(sim, cse, group.map) or cse:alive() ~= row.alive or
+                cse.group_id ~= (row.alive and group.id or 65535) or (linked[row.id] == true) ~= row.alive or
+                (group.map ~= active and (cse.online or live)) then return end
+            if live and (live:id() ~= row.id or live:name() ~= row.name or live:section() ~= row.section or
+                live:alive() ~= row.alive or not cse.online or (not row.alive and live:death_time() <= 0)) then return end
+            local record = se_load_var(row.id, row.name, member_key)
+            if record == nil then missing[#missing+1] = {row, member_key, group.tag}
+            elseif not same(record, row, group.tag) then return end
+            local key = se_load_var(row.id, row.name, lifetime_key)
+            key = type(key) == 'table' and key.name == row.name and key.section == row.section and key.id or nil
+            if type(key) ~= 'string' or #key > 64 or not key:match('^e' .. row.id .. '_%d+$') then key = '-' end
+            local ready = cse.online == true and live ~= nil
+            if group.map == target and not ready then ready_primary = false end
+            if group.map == target and row.id == group.commander then anchor = cse end
+            rows[#rows+1] = table.concat({'m', row.id, row.alive and 1 or 0, ready and 1 or 0, record and 1 or 0, key}, ' ')
+        end
+    end
+    return rows, missing, anchor, ready_primary
+end
+
+local function hop(sim, gvid, lvid, position, map)
+    local graph = game_graph()
+    if not graph:valid_vertex_id(gvid) then return end
+    local vertex = graph:vertex(gvid)
+    if sim:level_name(vertex:level_id()) ~= map or type(lvid) ~= 'number' or lvid < 0 or lvid >= 4294967295 or lvid % 1 ~= 0 then return end
+    change_level_now(position, lvid, gvid, vector():set(0, 0, 0))
+end
+
+local function exported()
+    if not valid_saved_game(spec.stem) then return false end
+    local file = io.open(getFS():update_path('$game_saves$', spec.stem .. '.scoc'), 'rb')
+    if not file then return false end
+    local byte = file:read(1)
+    file:close()
+    return byte ~= nil
+end
+
+local function dispatch(command, sim, active, anchor, missing, ready_primary, scope)
+    if command == 'hop' and spec.mode == 'bridge' and active == home and anchor and not anchor.online and not game.top_input_receiver() then
+        write('hop', scope .. '\n')
+        hop(sim, anchor.m_game_vertex_id, anchor.m_level_vertex_id, anchor.position, target)
+    elseif command == 'export' and spec.mode == 'bridge' and active == target then
+        write('export', scope .. '\n')
+        get_console():execute('save ' .. spec.stem)
+    elseif command == 'return' and spec.mode == 'bridge' and active == target and not game.top_input_receiver() then
+        local vertex = game_graph():vertex(763)
+        write('return', scope .. '\n')
+        hop(sim, 763, vertex:level_vertex_id(), vertex:level_point(), home)
+    elseif command == 'restore' and spec.mode == 'observe' and spec.restore and ready_primary and #missing > 0 and samples >= 2 then
+        -- Restore only known identity metadata. Every group and member has just
+        -- been validated, including the former commander who remains dead.
+        for _, entry in ipairs(missing) do
+            local row, key, group = entry[1], entry[2], entry[3]
+            assert(se_load_var(row.id, row.name, key) == nil)
+            se_save_var(row.id, row.name, key, { tag = row.tag, name = row.name, section = row.section, group = group })
+            assert(same(se_load_var(row.id, row.name, key), row, group))
+        end
+        write('restore', scope .. '\n')
+    end
+end
+
+local function tick()
+    local boot = marker('worker-epoch')
+    local assigned = spec.mode == 'bridge' and home or target
+    if not boot or #boot ~= 30 or not boot:match('^%d+\n$') or marker('worker-level') ~= assigned .. '\n' then return end
+    local scope = spec.run .. ' ' .. boot:sub(1, -2)
+    if read(path('quit'), 128) == scope .. '\n' and spec.mode == 'bridge' and level.name() == target then
+        get_console():execute('quit'); return
+    end
+    if read(path('arm'), 128) ~= scope .. '\n' or not USE_MARSHAL or not db.actor or not db.actor:alive() or device().precache_frame > 0 then return end
+    local active = level.name()
+    if active ~= target and (active ~= home or spec.mode ~= 'bridge') then return end
+    local now = time_global()
+    if last and now >= last and now - last < 400 then return end
+    last = now
+    local sim = alife()
+    if not sim then return end
+    local rows, missing, anchor, ready_primary = match_groups(sim, active)
+    if not rows then samples = 0; return end
+    seq, samples = seq + 1, samples + 1
+    local export = read(path('export'), 128) == scope .. '\n' and active == target and exported()
+    write('out', table.concat({scope, seq, active, db.actor:id(), #missing, export and 1 or 0}, ' ') .. '\n' ..
+        table.concat(rows, '\n') .. '\nEND\n')
+    local raw = read(path('command'), 128)
+    local command = raw and raw:match('^' .. scope .. ' (%a+)\n$')
+    if not command or read(path(command), 128) == scope .. '\n' then return end
+    dispatch(command, sim, active, anchor, missing, ready_primary, scope)
+end
+
+function on_game_start()
+    RegisterScriptCallback('actor_on_update', function()
+        if not pcall(tick) then write('error', spec.run .. ' native-seed-sidecar-failed\n') end
+    end)
+end

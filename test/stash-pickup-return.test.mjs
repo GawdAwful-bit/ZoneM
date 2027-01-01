@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { Lua } from 'wasmoon-lua5.1';
-import { openStashReturnChannel, parseStashReturnReply, planStashPickupReturn, verifyStashPickupReturnInput } from '../harness/stash-pickup-return.mjs';
+import { stageReturn, openStashReturnChannel, parseStashReturnReply, planStashPickupReturn, verifyStashPickupReturnInput } from '../harness/stash-pickup-return.mjs';
 
 const boot='1'.repeat(29), cold='2'.repeat(29), lease='a'.repeat(32), challenge='b'.repeat(32);
 const worldId='c'.repeat(32), stash='11111111-1111-4111-8111-111111111111', operation='22222222-2222-4222-8222-222222222222';
@@ -166,6 +166,23 @@ test('nonempty box never dispatches and a cancelled stock return remains fenced 
   assert.deepEqual(parseStashReturnReply(await lua.doString(`return cycle(cold,'audit',challenge)`),{...expected,boot:cold}),{status:'unverified'});
   await lua.doString(`cycle(cold,'execute',fresh)`);
   assert.equal(await lua.doString('return count_calls()'),1);
+});
+
+test('unstages the full stock return script without removing a replacement',t=>{
+  mkdirSync(resolve('.local'),{recursive:true});
+  const root=realpathSync(mkdtempSync(join(resolve('.local'),'return-stage-test-')));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const folder=join(root,'gamedata','scripts');
+  mkdirSync(folder,{recursive:true});
+  const file=join(folder,'zonem_stash_pickup_return.script');
+  const cleanup=stageReturn(root);
+  assert.equal(readFileSync(file,'utf8'),readFileSync(new URL('../harness/stash-pickup-return.script',import.meta.url),'utf8'));
+  cleanup();
+  assert.equal(existsSync(file),false);
+  const cleanupAgain=stageReturn(root);
+  writeFileSync(file,'replacement');
+  cleanupAgain();
+  assert.equal(readFileSync(file,'utf8'),'replacement');
 });
 
 test('the real Node mailbox dispatches one private native operation and rejects a second execute in that boot',async t=>{
