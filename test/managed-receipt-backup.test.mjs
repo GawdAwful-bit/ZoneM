@@ -11,6 +11,7 @@ import { openManagedReceiptRuntime } from '../dedicated/receipt-runtime.mjs';
 import { openReceiptJournal, receiptClaimLine } from '../src/receipt-journal.mjs';
 import { openStore } from '../src/store.mjs';
 import { cordonSpawn } from '../src/world.mjs';
+import { openSquadAuthority } from '../src/squad-authority.mjs';
 
 const level = 'l01_escape';
 const epoch = '1'.padStart(29, '0');
@@ -24,7 +25,7 @@ function write(root, name, data) {
   writeFileSync(path, data);
 }
 
-function fixture(t, { reply = 'positive', seal = true } = {}) {
+function fixture(t, { reply = 'positive', seal = true, trackSquads = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'zonem-managed-receipt-backup-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const game = join(root, 'stock'), source = join(root, 'server'), host = join(source, 'worker');
@@ -36,7 +37,8 @@ function fixture(t, { reply = 'positive', seal = true } = {}) {
   write(game, 'db/base.db0', 'Fixture archive');
   write(game, 'fsgame.ltx', '$app_data_root$ = true | false | $fs_root$ | appdata\\\n' +
     '$game_saves$ = true | false | $app_data_root$ | savedgames\\ | *.scop\n');
-  write(source, 'server.cfg', 'database=world.sqlite\nsimulationGame=worker\nnativeLootReceipts=true\n');
+  write(source, 'server.cfg', 'database=world.sqlite\nsimulationGame=worker\nnativeLootReceipts=true\n' +
+    (trackSquads ? 'squadTracking=true\n' : ''));
   write(source, 'accounts.json', '{"fixture":"not copied"}');
   write(host, '.zonem-host', 'Fixture provision');
   const runtime = openManagedReceiptRuntime(worldPath);
@@ -44,6 +46,7 @@ function fixture(t, { reply = 'positive', seal = true } = {}) {
   const characterId = store.world.character('scout').id;
   const worldId = store.world.worldId;
   const grant = { id: randomUUID(), section: 'bandage', count: 1, condition: 1, ammo: 0 };
+  let squad, squadWorker;
   try {
     const binding = runtime.forWorker(level, host);
     assert.equal(binding.workerOptions.recoverReceipts({ dir: io, level }), true);
@@ -69,10 +72,93 @@ function fixture(t, { reply = 'positive', seal = true } = {}) {
       return { version: 1, level, stem, ...file('.scop'), companion: file('.scoc') };
     };
     write(saves, `zonem-${level}.json`, JSON.stringify({ ...generation('a'), previous: generation('b') }) + '\n');
+    if (trackSquads) {
+      const authority = openSquadAuthority(worldPath);
+      try {
+        squadWorker = authority.worker(level, host);
+        squad = { id: 'a'.repeat(32), commander: 'b'.repeat(32), members: ['b', 'c', 'd'].map((part) => part.repeat(32)) };
+        authority.register(squad, squadWorker);
+      } finally { authority.close(); }
+      write(io, 'squad-epoch.txt', boot);
+    }
     if (seal) binding.sealShutdown(opened);
   } finally { try { store.close(); } finally { runtime.close(); } }
-  return { root, game, source, host, worldPath, io, manifest, bundle, target, characterId, worldId, grant };
+  return { root, game, source, host, worldPath, io, manifest, bundle, target, characterId, worldId, grant, squad, squadWorker };
 }
+
+test('restored tracked workers keep the original squad world and can recover a receipt', async (t) => {
+  const f = fixture(t, { trackSquads: true });
+  await backupManagedReceiptBundle(f.source, f.bundle);
+  const evidence = JSON.parse(readFileSync(join(f.bundle, 'bundle.json'), 'utf8'));
+  assert.equal(evidence.squadWorkers[level].world, f.squadWorker.world);
+  await restoreManagedReceiptBundle(f.source, f.bundle, f.target, f.game);
+  const restoredPath = join(f.target, 'world.sqlite'), workerPath = join(f.target, 'workers', level);
+  const authority = openSquadAuthority(restoredPath);
+  const runtime = openManagedReceiptRuntime(restoredPath);
+  const world = openStore(restoredPath, [], true);
+  try {
+    const actual = authority.worker(level, workerPath);
+    assert.deepEqual(actual, f.squadWorker);
+    assert.deepEqual(authority.inspect(f.squad.id), { squad: f.squad, owner: f.squadWorker, revision: 1, transfer: null });
+    assert.equal(authority.revision(f.squad.id, actual), 1);
+    assert.equal(readFileSync(join(workerPath, 'appdata', 'zonem', 'squad-epoch.txt'), 'utf8'), boot);
+    const binding = runtime.forWorker(level, workerPath);
+    assert.equal(binding.workerOptions.recoverReceipts({ dir: join(workerPath, 'appdata', 'zonem'), level,
+      checkpoint: { stem: stamp('a'), marshaled: true } }), true);
+    assert.deepEqual(world.world.loot.pending(f.characterId), [f.grant]);
+  } finally { try { authority.close(); } finally { try { runtime.close(); } finally { world.close(); } } }
+  const source = openSquadAuthority(f.worldPath);
+  try { assert.deepEqual(source.worker(level, f.host), f.squadWorker); } finally { source.close(); }
+  const rebound = new DatabaseSync(restoredPath, { readOnly: true });
+  try {
+    const rows = rebound.prepare('SELECT directory, world FROM squad_workers').all();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].world, f.squadWorker.world);
+    assert.notEqual(rows[0].directory, evidence.squadWorkers[level].directory);
+  } finally { rebound.close(); }
+  assert.equal(JSON.parse(readFileSync(join(f.target, 'managed-receipts-restored.json'), 'utf8')).squadTracking, true);
+});
+
+test('tracked backup requires a one-to-one sealed binding and no unmatched owners or leases', async (t) => {
+  for (const [change, pattern] of [
+    ['DELETE FROM squad_workers', /Missing managed squad binding/],
+    ["UPDATE squad_workers SET directory='1:2:3'", /does not match the sealed worker directory identity/],
+    ["INSERT INTO squad_workers VALUES ('1:2:3','l01_escape','eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee')", /extra managed squad worker binding/],
+    ["UPDATE squad_authority SET owner_world='ffffffffffffffffffffffffffffffff'", /owner is outside/],
+    ["UPDATE squad_authority SET owner_level='l02_garbage'", /owner is outside/],
+    ["UPDATE squad_authority SET lease='pending', destination_level='l02_garbage', destination_world='other', checkpoint='pending'", /lease is still in flight/],
+  ]) {
+    const f = fixture(t, { trackSquads: true });
+    const db = new DatabaseSync(f.worldPath);
+    try { db.exec(change); } finally { db.close(); }
+    await assert.rejects(backupManagedReceiptBundle(f.source, f.bundle), pattern);
+    assert.equal(existsSync(f.bundle), false);
+    assert.equal(existsSync(join(f.host, '.zonem-host.lock')), false);
+  }
+  const stale = fixture(t, { trackSquads: true });
+  write(stale.io, 'squad-epoch.txt', '2'.padStart(29, '0') + '\n');
+  await assert.rejects(backupManagedReceiptBundle(stale.source, stale.bundle), /tracking epoch does not match/);
+  assert.equal(existsSync(stale.bundle), false);
+});
+
+test('restore rejects missing, divergent or altered squad bundle evidence before publishing', async (t) => {
+  const f = fixture(t, { trackSquads: true });
+  await backupManagedReceiptBundle(f.source, f.bundle);
+  const manifest = JSON.parse(readFileSync(join(f.bundle, 'bundle.json'), 'utf8'));
+  const missing = { ...manifest };
+  delete missing.squadWorkers;
+  write(f.bundle, 'bundle.json', JSON.stringify(missing));
+  await assert.rejects(restoreManagedReceiptBundle(f.source, f.bundle, f.target, f.game), /requires a squad-tracked receipt bundle/);
+  assert.equal(existsSync(f.target), false);
+  const divergent = { ...manifest, squadWorkers: { [level]: { ...manifest.squadWorkers[level], world: 'f'.repeat(32) } } };
+  write(f.bundle, 'bundle.json', JSON.stringify(divergent));
+  await assert.rejects(restoreManagedReceiptBundle(f.source, f.bundle, f.target, f.game), /bundle identity does not match/);
+  assert.equal(existsSync(f.target), false);
+  write(f.bundle, 'bundle.json', JSON.stringify(manifest));
+  write(join(f.bundle, 'workers', level, 'appdata', 'zonem'), 'squad-epoch.txt', '2'.padStart(29, '0') + '\n');
+  await assert.rejects(restoreManagedReceiptBundle(f.source, f.bundle, f.target, f.game), /proof checksum mismatch/);
+  assert.equal(existsSync(f.target), false);
+});
 
 test('coordinated restore preserves sealed files and binds the original identity to fresh private workers', async (t) => {
   const f = fixture(t);

@@ -1,0 +1,70 @@
+-- Observe the existing stock managers. No manager getters, updates or setters.
+local lease, sequence, last, registered = nil, 0, nil, false
+local zero_date = "0 0 0 0 0 0 0"
+
+local function path(file)
+    return getFS():update_path("$app_data_root$", "zonem/" .. file)
+end
+
+local function read(file, limit)
+    local stream = io.open(path(file), "rb")
+    if not stream then return end
+    local bytes = stream:read(limit + 1) or ""
+    stream:close()
+    if #bytes <= limit then return bytes end
+end
+
+local function date(time)
+    local year, month, day, hour, minute, second, ms = time:get(0,0,0,0,0,0,0)
+    return table.concat({year, month, day, hour, minute, second, ms}, " ")
+end
+
+local function hazard(label, mgr, last_key)
+    if not mgr or mgr._state_loaded ~= true or mgr.first_update ~= true
+        or type(mgr.started) ~= "boolean" or not mgr[last_key]
+        or type(mgr._delta) ~= "number" or not (mgr._delta >= 0 and mgr._delta <= 4294967295)
+        or mgr._delta % 1 ~= 0 or (mgr.started and not mgr.inited_time) then return end
+    local init = mgr.started and date(mgr.inited_time) or zero_date
+    return table.concat({label, mgr.started and "1" or "0", init,
+        string.format("%.0f", mgr._delta), date(mgr[last_key])}, " ")
+end
+
+local function snapshot(map)
+    if not db or not db.actor or not db.actor.afterFirstUpdate or not alife()
+        or not level_weathers or not level_weathers.valid_levels
+        or level_weathers.valid_levels[map] ~= true or map == "l13_generators" or map == "l11_hospital" then return end
+    -- Access the initialized singleton fields directly. The public getters
+    -- can construct a manager before the stock bootstrap has run.
+    local surge = hazard("EMISSION", surge_manager and surge_manager.SurgeManager, "last_surge_time")
+    local psi = hazard("PSI", psi_storm_manager and psi_storm_manager.PsiStormManager, "last_psi_storm_time")
+    if surge and psi then return "CLOCK " .. date(game.get_game_time()) .. "\n" .. surge .. "\n" .. psi .. "\n" end
+end
+
+local function step()
+    local now = time_global()
+    if last and now >= last and now - last < 1000 then return end
+    last = now
+    local flag = read("emission-observe.flag",128)
+    local epoch, observer, map
+    if flag then epoch, observer, map = flag:match("^EMISSIONS1 (%d+) ([a-f0-9]+) ([a-z0-9_]+)\n$") end
+    if not epoch or #epoch ~= 29 or #observer ~= 32 or #map > 64
+        or read("worker-epoch.txt",32) ~= epoch .. "\n" or read("worker-level.txt",80) ~= map .. "\n"
+        or level.name() ~= map then return end
+    local identity = epoch .. ":" .. observer
+    if lease ~= identity then lease, sequence = identity, 0 end
+    local ok, body = pcall(snapshot,map)
+    if not ok then body = nil end
+    local stream = io.open(path("emission-observation.txt"),"wb")
+    if not stream then return end
+    sequence = sequence + 1
+    local header = table.concat({"EMISSIONS1",epoch,observer,map,sequence,body and "ready" or "unavailable"}," ")
+    stream:write(header, "\n", body or "", "END\n")
+    stream:close()
+end
+
+function on_game_start()
+    if registered then return end
+    registered = true
+    RegisterScriptCallback("actor_on_update", step)
+    RegisterScriptCallback("on_game_load", function() last = nil end)
+end

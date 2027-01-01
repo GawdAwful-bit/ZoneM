@@ -535,7 +535,50 @@ function reportOmittedWorkers(output) {
   if (omittedWorkers?.length) console.log(`No committed save for unused maps: ${omittedWorkers.join(', ')}`);
 }
 
-function managedData([world, journal, boots]) {
+const validSquadWorld = (value) => typeof value === 'string' && value.length === 32 && !/[^0-9a-f]/.test(value);
+const validSquadDirectory = (value) => typeof value === 'string' && value.length <= 96 &&
+  /^(?:0|-?[1-9][0-9]*):-?[1-9][0-9]*:[1-9][0-9]*$/.test(value) && !/[\r\n]/.test(value);
+
+// Match the squad authority's directory identity exactly. A pathname alone
+// cannot prove that the current worker owns the checkpoint's stable world.
+function squadDirectory(root) {
+  const stat = lstatSync(root, { bigint: true });
+  if (!stat.isDirectory() || stat.ino === 0n || stat.birthtimeNs <= 0n)
+    throw Error('Squad receipt backup requires a stable local worker directory.');
+  return [stat.dev, stat.ino, stat.birthtimeNs].join(':');
+}
+
+function managedSquads(world, workers, tracking) {
+  const required = ['squad_workers', 'squad_authority', 'squad_authority_members', 'squad_deaths'];
+  const table = world.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?");
+  if (!tracking) {
+    if (required.some((name) => table.get(name) && world.prepare(`SELECT 1 FROM ${name} LIMIT 1`).get()))
+      throw Error('Managed squad identity state requires a squad-tracked receipt bundle.');
+    return;
+  }
+  if (required.some((name) => !table.get(name)) ||
+      world.prepare("SELECT 1 FROM sqlite_schema WHERE type='trigger' AND tbl_name='squad_workers'").get())
+    throw Error('Unrecognized managed squad identity schema.');
+  const bindings = new Map();
+  const identities = new Set(), directories = new Set();
+  for (const { directory, level, world: identity } of world.prepare('SELECT directory, level, world FROM squad_workers').all()) {
+    if (!workers.has(level) || bindings.has(level) || !validSquadDirectory(directory) ||
+        !validSquadWorld(identity) || identities.has(identity) || directories.has(directory))
+      throw Error('Divergent or extra managed squad worker binding.');
+    bindings.set(level, { directory, world: identity });
+    identities.add(identity);
+    directories.add(directory);
+  }
+  if (bindings.size !== workers.size) throw Error('Missing managed squad binding for a sealed worker.');
+  if (world.prepare(`SELECT 1 FROM squad_authority WHERE lease IS NOT NULL OR destination_level IS NOT NULL
+      OR destination_world IS NOT NULL OR checkpoint IS NOT NULL LIMIT 1`).get())
+    throw Error('Managed squad transfer lease is still in flight.');
+  for (const { owner_level, owner_world } of world.prepare('SELECT owner_level, owner_world FROM squad_authority').iterate())
+    if (bindings.get(owner_level)?.world !== owner_world) throw Error('Managed squad owner is outside the sealed worker bindings.');
+  return bindings;
+}
+
+function managedData([world, journal, boots], { squadTracking = false } = {}) {
   validateWorld(world);
   for (const db of [journal, boots])
     if (db.prepare('PRAGMA integrity_check(1)').get()?.integrity_check !== 'ok')
@@ -549,9 +592,6 @@ function managedData([world, journal, boots]) {
       !journal.prepare('SELECT 1 FROM receipt_journal WHERE slot=1 AND version=1 AND world_id=?').get(worldId) ||
       !boots.prepare('SELECT 1 FROM receipt_boot_world WHERE slot=1 AND world_id=?').get(worldId))
     throw Error('Managed receipt databases belong to different worlds.');
-  if (world.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='squad_workers'").get() &&
-      world.prepare('SELECT 1 FROM squad_workers LIMIT 1').get())
-    throw Error('Managed receipt restore does not yet support directory-bound squad identities.');
   const workers = new Map();
   for (const row of boots.prepare('SELECT level, root, epoch, shutdown_hash FROM receipt_worker_boots').all()) {
     if (!surfaceLevels.includes(row.level) || typeof row.root !== 'string' || !isAbsolute(row.root) ||
@@ -583,7 +623,7 @@ function managedData([world, journal, boots]) {
       intents.set(row.level, { ...row, grant });
     }
   }
-  return { worldId, workers, intents };
+  return { worldId, workers, intents, squads: managedSquads(world, workers, squadTracking) };
 }
 
 const sameItem = (first, second) => first && ['section', 'count', 'condition', 'ammo'].every((key) => first[key] === second[key]);
@@ -597,7 +637,7 @@ function readManagedFile(path, max) {
   return contents;
 }
 
-async function receiptWorkerFiles(source, target, worker, intent, expected) {
+async function receiptWorkerFiles(source, target, worker, intent, squad, expected) {
   const { level, epoch, shutdown_hash } = worker;
   const sourceSaves = workerSaves(source);
   const sourceIo = checkedDirectory(join(source, 'appdata', 'zonem'));
@@ -626,7 +666,9 @@ async function receiptWorkerFiles(source, target, worker, intent, expected) {
   mkdirSync(targetIo, { recursive: true, mode: 0o700 });
   const proof = {};
   const evidence = {};
-  const wanted = { ...receiptProof, ...(intent && receiptCommand) };
+  if (!squad && entry(join(sourceIo, 'squad-epoch.txt')))
+    throw Error(`Managed worker ${level} has squad tracking evidence without a sealed squad binding.`);
+  const wanted = { ...receiptProof, ...(squad && { 'squad-epoch.txt': 30 }), ...(intent && receiptCommand) };
   if (expected && (Object.keys(expected.proof).length !== Object.keys(wanted).length ||
       Object.keys(wanted).some((file) => !validDigest(expected.proof[file]))))
     throw Error('Invalid managed receipt proof manifest.');
@@ -641,6 +683,8 @@ async function receiptWorkerFiles(source, target, worker, intent, expected) {
   if (evidence['worker-level.txt'] !== `${level}\n` || evidence['worker-epoch.txt'] !== `${epoch}\n` ||
       evidence['quit.txt'] !== `save ${saved.stem}\n` || evidence['worker-saved.txt'] !== `${saved.stem} marshal\n`)
     throw Error(`Managed receipt worker ${level} has invalid shutdown proof.`);
+  if (squad && evidence['squad-epoch.txt'] !== `${epoch}\n`)
+    throw Error(`Managed squad tracking epoch does not match the sealed ${level} worker.`);
   if (intent) {
     const { parseWorkerResult } = await import('../src/corpses.mjs');
     const legacy = `${intent.command_seq} claim ${intent.target} ${intent.token}\n`;
@@ -658,7 +702,6 @@ async function receiptWorkerFiles(source, target, worker, intent, expected) {
 export async function backupManagedReceiptBundle(directory, destination) {
   const config = loadConfig(directory);
   if (!config.nativeLootReceipts || !destination) throw Error('Configure nativeLootReceipts and specify a new bundle folder.');
-  if (config.squadTracking) throw Error('Managed receipt restore does not yet support directory-bound squad identities.');
   const roots = new Map(configuredWorkers(config).map(([level, root]) => [level, canonical(root)]));
   const paths = [...roots.values()];
   if (paths.some((root, index) => paths.some((other, otherIndex) => {
@@ -684,9 +727,11 @@ export async function backupManagedReceiptBundle(directory, destination) {
       if (!file?.isFile() || file.nlink !== 1) throw Error('Managed receipt backup requires three regular SQLite files.');
       databases.push(lockWorld(path));
     }
-    const managed = managedData(databases);
+    const managed = managedData(databases, config);
     if ([...managed.workers].some(([level, worker]) => roots.get(level) !== worker.root))
       throw Error('Configured managed workers do not match the sealed directory identities.');
+    if (managed.squads && [...managed.squads].some(([level, binding]) => squadDirectory(roots.get(level)) !== binding.directory))
+      throw Error('Managed squad binding does not match the sealed worker directory identity.');
     const unusedWorkers = [...roots.keys()].filter((level) => !managed.workers.has(level));
     if (unusedWorkers.some((level) => entry(join(roots.get(level), 'appdata'))))
       throw Error('Unsealed managed worker contains appdata.');
@@ -702,9 +747,9 @@ export async function backupManagedReceiptBundle(directory, destination) {
       }
       const workers = {};
       for (const [level, worker] of managed.workers)
-        workers[level] = await receiptWorkerFiles(roots.get(level), output, worker, managed.intents.get(level));
+        workers[level] = await receiptWorkerFiles(roots.get(level), output, worker, managed.intents.get(level), managed.squads?.get(level));
       writeManifest(join(output, 'bundle.json'), { version: 2, kind: 'managed-receipts', worldId: managed.worldId,
-        sqlite, workers, unusedWorkers });
+        sqlite, workers, unusedWorkers, ...(managed.squads && { squadWorkers: Object.fromEntries(managed.squads) }) });
     });
   } finally {
     const errors = [];
@@ -725,12 +770,15 @@ export async function restoreManagedReceiptBundle(directory, input, destination,
   const manifest = readManifest(join(bundle, 'bundle.json'), 65536);
   const levels = Object.keys(manifest?.workers ?? {});
   const unused = manifest?.unusedWorkers;
+  const squads = manifest?.squadWorkers;
   if (manifest?.version !== 2 || manifest.kind !== 'managed-receipts' || !/^[a-f0-9]{32}$/.test(manifest.worldId) ||
       !Array.isArray(manifest.sqlite) || manifest.sqlite.length !== 3 || !manifest.sqlite.every(validDigest) ||
       !levels.includes('l01_escape') || !Array.isArray(unused) ||
       new Set([...levels, ...unused]).size !== levels.length + unused.length ||
       [...levels, ...unused].some((level) => !surfaceLevels.includes(level)) ||
-      levels.some((level) => !validDigest(manifest.workers[level]?.manifest) || !manifest.workers[level]?.proof))
+      levels.some((level) => !validDigest(manifest.workers[level]?.manifest) || !manifest.workers[level]?.proof) ||
+      (squads !== undefined && (!squads || Object.keys(squads).length !== levels.length ||
+        levels.some((level) => !validSquadWorld(squads[level]?.world) || !validSquadDirectory(squads[level]?.directory)))))
     throw Error('Invalid managed receipt bundle manifest.');
   const inputs = receiptPaths(join(bundle, 'world.sqlite'));
   for (const file of inputs) requireStandalone(file);
@@ -741,27 +789,39 @@ export async function restoreManagedReceiptBundle(directory, input, destination,
     try {
       for (const [index, file] of files.entries()) {
         await copyChecked(inputs[index], file, manifest.sqlite[index]);
-        databases.push(openDatabase(file, index !== 2));
+        databases.push(openDatabase(file, index === 1 || (index === 0 && !squads)));
       }
-      const managed = managedData(databases);
+      const managed = managedData(databases, { squadTracking: squads !== undefined });
       if (!managedSnapshot(databases[0]) || managed.worldId !== manifest.worldId || managed.workers.size !== levels.length ||
           levels.some((level) => !managed.workers.has(level))) throw Error('Managed receipt bundle identity does not match its databases.');
       const rebind = databases[2].prepare('UPDATE receipt_worker_boots SET root=? WHERE level=? AND root=?');
+      const rebindSquad = managed.squads && databases[0].prepare(
+        'UPDATE squad_workers SET directory=? WHERE directory=? AND level=? AND world=?');
+      if (managed.squads && [...managed.squads].some(([level, binding]) =>
+        binding.directory !== squads[level].directory || binding.world !== squads[level].world))
+        throw Error('Managed squad bundle identity does not match its database.');
       const sourceWorkers = checkedDirectory(join(bundle, 'workers'));
       if (unused.some((level) => entry(join(sourceWorkers, level)))) throw Error('Unused managed map contains bundled state.');
       for (const level of [...levels, ...unused]) {
         const worker = managed.workers.get(level);
         const root = provisionWorker(game, join(output, 'workers', level));
         if (!worker) continue;
+        const squad = managed.squads?.get(level);
         await receiptWorkerFiles(checkedDirectory(join(sourceWorkers, level)), output, worker, managed.intents.get(level),
-          manifest.workers[level]);
+          squad, manifest.workers[level]);
         if (rebind.run(realpathSync(root), level, worker.root).changes !== 1)
           throw Error('Could not rebind the sealed worker to its fresh destination.');
+        if (squad) {
+          const directory = squadDirectory(root);
+          if (directory === squad.directory || rebindSquad.run(directory, squad.directory, level, squad.world).changes !== 1)
+            throw Error('Could not rebind the managed squad world to its fresh worker directory.');
+        }
       }
     } finally {
       for (const db of databases.reverse()) db.close();
     }
-    writeManifest(join(output, 'managed-receipts-restored.json'), { version: 1, worldId: manifest.worldId, levels, unusedWorkers: unused });
+    writeManifest(join(output, 'managed-receipts-restored.json'), { version: 1, worldId: manifest.worldId, levels,
+      unusedWorkers: unused, ...(squads && { squadTracking: true }) });
   });
 }
 
