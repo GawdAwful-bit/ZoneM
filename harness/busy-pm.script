@@ -1,2 +1,0 @@
--- Disposable fault injection only. Keep the saved pistol unconfirmed.
-pm.restore_pm = function() return nil, 'pm-busy' end

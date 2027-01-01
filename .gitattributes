@@ -1,4 +1,1 @@
 * text=auto eol=lf
-native/*.patch whitespace=-blank-at-eol,-space-before-tab
-# Keep the upstream Monolith notice byte for byte.
-launcher/monolith-original-notice.txt -text whitespace=-blank-at-eol

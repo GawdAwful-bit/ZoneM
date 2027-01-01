@@ -87,132 +87,65 @@
   <Border Background="#1E2321" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="24,0">
    <DockPanel VerticalAlignment="Center">
     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-     <TextBlock Text="Player" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-     <TextBox x:Name="PlayerName" Width="164" MaxLength="24" AutomationProperties.Name="Player name" KeyDown="PlayerNameKey"
-      TextChanged="PlayerNameChanged" ToolTip="2–24 letters, numbers, underscores or hyphens"/>
-     <Button x:Name="SaveName" Content="Save" Click="SavePlayerName" Margin="6,0,0,0"/>
-     <Button x:Name="ExportProfileButton" Content="Back up profile" Click="ExportProfile" Margin="13,0,0,0"
-      ToolTip="Save an encrypted copy of your active player identity"/>
-     <Button x:Name="RestoreProfileButton" Content="Restore profile" Click="RestoreProfile" Margin="6,0,0,0"
-      ToolTip="Recover a player identity from an encrypted backup"/>
+     <TextBlock Text="Nickname" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+     <TextBox x:Name="Nick" Width="170" MaxLength="24" AutomationProperties.Name="RayLink nickname"/>
     </StackPanel>
     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
      <Viewbox Height="28" Width="29" Margin="0,0,10,0"><Canvas Width="34" Height="32">
       <Path Fill="{StaticResource Gold}" Data="M 0,0 L 33,0 L 28,7 L 0,7 Z M 25,10 L 9,32 L 0,32 L 16,10 Z M 17,25 L 33,25 L 33,32 L 12,32 Z"/>
      </Canvas></Viewbox>
      <TextBlock FontSize="25" FontWeight="Bold" VerticalAlignment="Center">ZONE<Run Foreground="{StaticResource Gold}">M</Run></TextBlock>
-     <TextBlock x:Name="VersionText" Margin="12,0,0,0" Foreground="{StaticResource Muted}" FontSize="12" VerticalAlignment="Center"/>
+     <TextBlock Text="RAYLINK   /   0.7" Margin="12,0,0,0" Foreground="{StaticResource Muted}" FontSize="12" VerticalAlignment="Center"/>
     </StackPanel>
    </DockPanel>
   </Border>
-  <Grid Grid.Row="1" Margin="24,14,24,10">
-   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+  <Grid Grid.Row="1" Margin="26,22">
+   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="24"/><ColumnDefinition Width="356"/></Grid.ColumnDefinitions>
    <DockPanel>
-    <Button x:Name="ImportButton" DockPanel.Dock="Right" Content="Import invite or directory" Click="ChooseImport" Margin="8,0,0,0"
-     ToolTip="Import a private player invite or a server directory JSON file"/>
-    <Button x:Name="RefreshButton" DockPanel.Dock="Right" Content="Refresh" Click="RefreshList"/>
-    <StackPanel x:Name="Tabs" Orientation="Horizontal">
-     <RadioButton Content="Internet" Tag="internet" GroupName="Browser" IsChecked="True" Click="ChangeTab"/>
-     <RadioButton Content="Favorites" Tag="favorites" GroupName="Browser" Click="ChangeTab"/>
-     <RadioButton Content="History" Tag="history" GroupName="Browser" Click="ChangeTab"/>
-     <RadioButton Content="Private" Tag="private" GroupName="Browser" Click="ChangeTab"/>
-    </StackPanel>
-   </DockPanel>
-   <Grid Grid.Row="1" Margin="0,12,0,12">
-    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-    <Grid>
-     <TextBox x:Name="Search" TextChanged="SearchChanged" AutomationProperties.Name="Search servers"/>
-     <TextBlock Text="Search servers" Margin="10,0" VerticalAlignment="Center" Foreground="{StaticResource Muted}" IsHitTestVisible="False">
-      <TextBlock.Style><Style TargetType="TextBlock">
-       <Setter Property="Visibility" Value="Collapsed"/>
-       <Style.Triggers><DataTrigger Binding="{Binding Text, ElementName=Search}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers>
-      </Style></TextBlock.Style>
-     </TextBlock>
-    </Grid>
-    <CheckBox x:Name="JoinableOnly" Grid.Column="1" Content="Joinable only" VerticalAlignment="Center"
-     Foreground="{StaticResource Muted}" Margin="12,0,17,0" Checked="JoinabilityChanged" Unchecked="JoinabilityChanged"/>
-    <DockPanel Grid.Column="2">
-     <Button x:Name="DirectButton" DockPanel.Dock="Right" Content="Direct Connect" Click="DirectConnect" Margin="6,0,0,0"/>
-     <Grid Width="176">
-      <TextBox x:Name="DirectAddress" KeyDown="DirectAddressKey" MaxLength="260" TextChanged="DirectAddressChanged"
-       AutomationProperties.Name="Direct Connect address" ToolTip="Enter host:port or [IPv6]:port"/>
-      <TextBlock Text="host:port" Margin="10,0" VerticalAlignment="Center" Foreground="{StaticResource Muted}" IsHitTestVisible="False">
-       <TextBlock.Style><Style TargetType="TextBlock">
-        <Setter Property="Visibility" Value="Collapsed"/>
-        <Style.Triggers><DataTrigger Binding="{Binding Text, ElementName=DirectAddress}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers>
-       </Style></TextBlock.Style>
-      </TextBlock>
-     </Grid>
+    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,14">
+     <Button DockPanel.Dock="Right" Content="Refresh" Click="Refresh" />
+     <StackPanel Orientation="Horizontal">
+      <RadioButton Content="Saved" Name="SavedTab" IsChecked="True" Click="ChangeTab"/>
+      <RadioButton Content="Public" Name="PublicTab" Click="ChangeTab"/>
+     </StackPanel>
     </DockPanel>
-   </Grid>
-   <Grid Grid.Row="2">
-    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition Width="275"/></Grid.ColumnDefinitions>
-    <Border Background="#1B201E" BorderBrush="{StaticResource Line}" BorderThickness="1">
-     <Grid>
-      <Grid.RowDefinitions><RowDefinition Height="30"/><RowDefinition/></Grid.RowDefinitions>
-      <Grid Margin="12,0,12,0" VerticalAlignment="Center" TextElement.Foreground="{StaticResource Muted}"
-       TextElement.FontSize="11" TextElement.FontWeight="SemiBold">
-       <Grid.ColumnDefinitions><ColumnDefinition Width="22"/><ColumnDefinition Width="2*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="66"/><ColumnDefinition Width="62"/></Grid.ColumnDefinitions>
-       <TextBlock Grid.Column="1" Text="SERVER"/><TextBlock Grid.Column="2" Text="MAP"/>
-       <TextBlock Grid.Column="3" Text="PLAYERS"/><TextBlock Grid.Column="4" Text="PING"/>
-      </Grid>
-      <ListBox x:Name="Servers" Grid.Row="1" Background="#1B201E" BorderThickness="0" Foreground="#F1F3EE"
-       AutomationProperties.Name="Servers" SelectionChanged="Selection" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-       <ListBox.ItemTemplate><DataTemplate>
-        <Grid>
-         <Grid.ColumnDefinitions><ColumnDefinition Width="22"/><ColumnDefinition Width="2*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="66"/><ColumnDefinition Width="62"/></Grid.ColumnDefinitions>
-         <TextBlock Text="{Binding FavoriteMark}" Foreground="{StaticResource Gold}" VerticalAlignment="Center" FontSize="16"/>
-         <StackPanel Grid.Column="1" Margin="0,0,10,0">
-          <TextBlock Text="{Binding name}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
-          <TextBlock Text="{Binding Subtitle}" Foreground="{StaticResource Muted}" FontSize="12" TextTrimming="CharacterEllipsis"/>
-         </StackPanel>
-         <TextBlock Grid.Column="2" Margin="0,0,8,0" VerticalAlignment="Center" Text="{Binding DisplayMap}" TextTrimming="CharacterEllipsis"/>
-         <TextBlock Grid.Column="3" VerticalAlignment="Center" Text="{Binding players}"/>
-         <TextBlock Grid.Column="4" VerticalAlignment="Center" Text="{Binding latency}" Foreground="#C7D7AC"/>
-        </Grid>
-       </DataTemplate></ListBox.ItemTemplate>
-      </ListBox>
-      <StackPanel Grid.Row="1" x:Name="Empty" Margin="24" VerticalAlignment="Center" IsHitTestVisible="False">
-       <TextBlock x:Name="EmptyTitle" FontWeight="SemiBold" FontSize="17" TextAlignment="Center"/>
-       <TextBlock x:Name="EmptyHint" Foreground="{StaticResource Muted}" Margin="0,5,0,0" TextWrapping="Wrap" TextAlignment="Center"/>
-      </StackPanel>
-     </Grid>
-    </Border>
-    <Border Grid.Column="2" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="1" Padding="15">
-     <Grid>
-      <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-      <TextBlock x:Name="NoSelection" Text="Select a server to see its details." Foreground="{StaticResource Muted}"
-       TextWrapping="Wrap" VerticalAlignment="Center" TextAlignment="Center"/>
-      <ScrollViewer x:Name="Details" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-       <StackPanel>
-        <TextBlock Text="{Binding name}" FontSize="19" FontWeight="SemiBold" TextWrapping="Wrap"/>
-        <TextBlock Text="{Binding address}" Foreground="{StaticResource Muted}" FontSize="12" TextWrapping="Wrap"/>
-        <TextBlock Text="{Binding description}" TextWrapping="Wrap" Margin="0,10,0,0"/>
-        <TextBlock Text="{Binding Metadata}" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,9,0,0"/>
-        <TextBlock Text="{Binding DisplayReason}" Foreground="{StaticResource Gold}" TextWrapping="Wrap" Margin="0,8,0,0"/>
-       </StackPanel>
-      </ScrollViewer>
-      <StackPanel Grid.Row="1" x:Name="ServerActions" Visibility="Collapsed" Margin="0,8,0,0">
-       <Button x:Name="JoinButton" Content="Join server" Style="{StaticResource Primary}" Click="Connect"/>
-       <Button x:Name="FavoriteButton" Content="Add to favorites" Click="ToggleFavorite" Margin="0,6,0,0"/>
-       <Button x:Name="RemoveButton" Content="Remove invite" Click="RemoveProfile" Margin="0,6,0,0"/>
-      </StackPanel>
-     </Grid>
-    </Border>
-   </Grid>
-   <TextBlock Grid.Row="3" x:Name="Status" Foreground="{StaticResource Muted}" FontSize="13" Margin="0,9,0,0"
-    MinHeight="18" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
+    <DockPanel DockPanel.Dock="Bottom" Margin="0,14,0,0">
+     <Button DockPanel.Dock="Right" Content="Save address" Click="Remember" Margin="8,0,0,0"/>
+     <TextBox Name="Label" MaxLength="48" ToolTip="Optional server label" AutomationProperties.Name="Server label"/>
+    </DockPanel>
+    <TextBlock DockPanel.Dock="Bottom" Text="Server label (optional)" Foreground="{StaticResource Muted}" Margin="0,12,0,-8"/>
+    <TextBox DockPanel.Dock="Bottom" Name="Address" FontSize="16" MaxLength="260" AutomationProperties.Name="Host and UDP port"/>
+    <TextBlock DockPanel.Dock="Bottom" Text="Direct connect  ·  hostname or IPv4 and UDP port" Margin="0,16,0,7" Foreground="{StaticResource Muted}"/>
+    <Grid>
+     <ListBox x:Name="Servers" Background="{StaticResource Panel}" BorderThickness="0" Foreground="#EEEFE9" SelectionChanged="Pick">
+      <ListBox.ItemTemplate><DataTemplate>
+       <StackPanel><TextBlock FontSize="16" FontWeight="SemiBold" Text="{Binding Name}"/>
+        <TextBlock Foreground="{StaticResource Muted}" Text="{Binding Address}" Margin="0,3,0,0"/></StackPanel>
+      </DataTemplate></ListBox.ItemTemplate>
+     </ListBox>
+     <TextBlock x:Name="Empty" IsHitTestVisible="False" TextWrapping="Wrap" TextAlignment="Center" Foreground="{StaticResource Muted}" Margin="20" VerticalAlignment="Center"/>
+    </Grid>
+   </DockPanel>
+   <Border Grid.Column="2" Background="{StaticResource Panel}" CornerRadius="6" Padding="20">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+     <StackPanel>
+      <TextBlock Text="Game client" FontSize="21" FontWeight="SemiBold"/>
+      <TextBlock Name="GamePath" Margin="0,8,0,14" Foreground="{StaticResource Gold}" TextWrapping="Wrap"/>
+      <Button Content="Select RayLink client" Click="SelectClient" Margin="0,0,0,12"/>
+      <TextBlock TextWrapping="Wrap" Foreground="{StaticResource Muted}" Text="Already have Anomaly 1.5.3? Drop its EXE here to create a separate RayLink b102 copy next to ZoneM. Your original installation stays intact."/>
+      <Button Content="Choose Anomaly EXE" Click="SelectAnomaly" Margin="0,12,0,0"/>
+      <Separator Background="{StaticResource Line}" Margin="0,18"/>
+      <TextBlock FontSize="15" FontWeight="SemiBold" Text="Server modules"/>
+      <TextBlock x:Name="ModuleStatus" Margin="0,5,0,0" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Text="Stock RayLink"/>
+      <Button Content="Forget selected address" Name="ForgetButton" Click="Forget" Margin="0,18,0,0"/>
+     </StackPanel>
+    </ScrollViewer>
+   </Border>
   </Grid>
-  <Border Grid.Row="2" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="24,12">
+  <Border Grid.Row="2" Background="#1E2321" Padding="26,16">
    <DockPanel>
-    <Button x:Name="UpdateButton" DockPanel.Dock="Right" Width="108" Margin="16,0,0,0"
-     VerticalAlignment="Center" Style="{StaticResource Primary}" Content="Update" Click="UpdateGame"/>
-    <StackPanel>
-     <TextBlock x:Name="GameHint" Foreground="{StaticResource Muted}" FontSize="13" TextWrapping="Wrap"/>
-     <TextBlock x:Name="Manual" FontSize="13" Margin="0,3,0,0">
-      <Hyperlink Click="OfficialPage" Foreground="{StaticResource Gold}">Official Anomaly 1.5.3 download on ModDB</Hyperlink>
-     </TextBlock>
-    </StackPanel>
+    <Button DockPanel.Dock="Right" x:Name="Join" Content="Join server" Style="{StaticResource Primary}" Width="176" Height="46" Click="Connect"/>
+    <TextBlock Name="Status" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,22,0"/>
    </DockPanel>
   </Border>
  </Grid>

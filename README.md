@@ -1,58 +1,23 @@
 # ZoneM
 
-[Core roadmap](ROADMAP.md) · [Windows launcher](docs/launcher.md) · [Dedicated server](docs/dedicated.md) · [Two-client game tests](docs/pair-setup.md)
+A Windows launcher and optional modules for [RayLink on Anomaly](https://github.com/stormie-labs/RayLink-Coop/releases/tag/b102). ZoneM connects directly to a stock RayLink dedicated server. The old ZoneM server, accounts, private JSON invites and TCP ports are retired.
 
-ZoneM is an experimental multiplayer server and mod framework for S.T.A.L.K.E.R. Anomaly. The network service runs headlessly. Shared NPCs and mutants require a separate Anomaly game process per active map on the server PC. Those workers still need Windows and DX11. Nobody has to host from a player character.
+## Join
 
-**[Windows x64 playtest guide](docs/playtest.md)** · [Download ZoneM 0.6.5](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.6.5-playtest.1)
+1. Unzip ZoneM into a writable folder of its own. Run **ZoneM.exe**.
+2. Select an existing unpacked RayLink client’s **bin\AnomalyCoopDX11AVX.exe**, or drop an Anomaly 1.5.3 EXE into the window. The installer copies and checks the required stock files into a new **Game** folder, downloads the pinned official b102 ZIP and applies Engine and Core. For offline setup put **anomaly-coop-0.102.0.zip** next to ZoneM.exe first. Existing destinations are never overwritten.
+3. Enter a nickname and your host’s address including the RayLink **UDP** port, e.g. `localhost:27960`. Or pick a listing under **Public**. Click **Join server**. Client and server must use compatible builds and modules.
 
-Use matching clients and server. In an installed 0.3 or newer launcher, close Anomaly and choose **Refresh** then **Update**. For a fresh installation, extract the launcher ZIP and drop a clean Anomaly 1.5.3 executable or complete official archive onto the launcher. Import your own invite in **Private**, or select a listed game under **Internet**. Servers are private by default.
+**Save address** keeps a local list in ZoneM.json. RayLink uses the selected game's own appdata and player key. Keep that installation to keep the identity. The launcher does not transfer characters from the retired server or send its account tokens. Selecting someone else's server shares your connection information with its operator.
 
-Hosts can enable [shared simulation](docs/setup-worker.md), [Garbage travel](docs/simulation.md#cordon-and-garbage) and NPC attacks. The server tracks supported player state and checkpoints native worlds. Try PM firing and reloads, [targeted first aid](docs/playtest.md#playing-together) and [contested stock loot](docs/loot.md). Use disposable characters. Shared inventory is partial and independent map workers cannot yet migrate a whole squad. Quests, camps and player stashes remain incomplete. See the [release evidence and limitations](docs/releases.md).
+## Host
 
-The [core roadmap](ROADMAP.md#release-scope) distinguishes the signed Windows playtest from later development work. The experiments on `main` require their own matched builds and disposable worlds.
+Use RayLink's normal dedicated setup. No ZoneM server software is required. Forward the chosen UDP port for internet play where necessary. A prior TCP forwarding rule alone will not work. Send the address directly to friends to stay unlisted. An unlisted server can still be reached by someone who knows the address.
 
-## Development server and tests
+To advertise an already-running dedicated instance started with `-coop_dedicated PORT`, run `./Advertise.ps1 -Name "My server"` from PowerShell on the host. This voluntarily publishes the connection's public IPv4, server name and port in the ZoneM browser. Use `-ServerProcessId` when multiple instances are running. Stop the script to stop refreshing. The listing expires within 90 seconds. No router or firewall settings are changed. Listing names are unverified and the directory does not guarantee reachability. The companion does not change any RayLink listing settings.
 
-The commands below target the general development protocol, which accepts a client-supplied starting level. Use the [packaged dedicated server](docs/dedicated.md) for launcher sessions.
+## Development
 
-Use Node.js 24. The server uses built-in modules. A development dependency runs Lua 5.1 callback tests without the game.
+Windows, .NET 8 SDK, PowerShell 7 and Node 22+ for directory checks. Run `dotnet run --project launcher/checks`, `./launcher/checks/Advertise.Tests.ps1`, `node --test launcher/directory/worker.test.mjs` and `./launcher/build.ps1`. The capture executable checks the ZoneM handoff without running Anomaly. For a private full install check use `dotnet run --project launcher/checks -- --install SOURCE_EXE NEW_DIRECTORY ZIP_PATH`. Use a dash for ZIP_PATH to download it. The ZIP and game files are never bundled.
 
-```sh
-npm ci --ignore-scripts
-npm test
-npm run load -- --players 256 --seconds 15 --scenario hotspot
-npm run init -- stalker scout
-npm start
-```
-
-The load test launches its own temporary server. Initialization creates a local configuration and a separate credential file per player in the ignored `runtime/` directory. It refuses to overwrite an existing configuration. The regular server listens on `127.0.0.1:25370` and persists gameplay state in `runtime/zonem.sqlite`. Keep the server file private. Give each tester only their own player file. See [protocol and hosting](docs/protocol.md) for TLS and remote setup.
-
-## Connect a game
-
-1. Use Anomaly 1.5.3 with [Monolith MT 2026.12.26](https://github.com/themrdemonized/xray-monolith/releases/tag/2026.12.26). Install both [addon scripts](client/gamedata/scripts) under `gamedata/scripts/`. Stock Anomaly supports HUD presence only.
-2. From this repo, run `npm run client -- "E:/Games/Anomaly/appdata/zonem" runtime/player-stalker.json` with the actual local path. Launch Anomaly and load a game.
-3. Connect a second instance with a distinct player file and its own appdata. Nearby peers are exposed through `zonem.peers`. See [addon behavior](docs/addon.md).
-
-Use [the paired harness](docs/pair-setup.md) for two live game processes with one temporary server. The [single-client test](docs/game.md) uses a synthetic observer.
-
-## Build a server
-
-The default configuration enables zero gameplay modules. For the roleplay preset set `"enabled": ["housing", "businesses", "missions"]` in `runtime/server.json` and restart. During play, enter one JSON command per line in the bridge terminal.
-
-```json
-{"action":"housing.buy","args":{"propertyId":"cabin-1"}}
-{"action":"businesses.buy","args":{"businessId":"shop-1"}}
-{"action":"missions.post","args":{"description":"Scout the tunnel","reward":100}}
-```
-
-These are server records and credits. Physical doors, inventories and PDA interactions still need game bindings. [Module API](docs/modules.md) covers escrow, trading, and how to register a custom module.
-
-## Engineering notes
-
-- [Load harness and measurements](docs/load.md)
-- [Native X-Ray networking review](docs/engine.md)
-- [Protocol, limits, and deployment](docs/protocol.md)
-- [Unattended game testing](docs/game.md)
-
-ZoneM is an independent project. Obtain [Anomaly](https://www.moddb.com/mods/stalker-anomaly/downloads/stalker-anomaly-153) separately. No game data, upstream engine code, saves, private credentials, or xrRazom assets are distributed here.
+See [roadmap](ROADMAP.md) and [contributor rules](AGENTS.md).

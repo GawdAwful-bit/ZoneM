@@ -1,12 +1,10 @@
-# ZoneM development workflow
+# Working on ZoneM
 
-Before every task, including fixes, tests and follow-up steps, inspect the relevant implementations in original PvP, xrRazom and RayLink. Apply this to delegated work and include these instructions in the handoff.
+ZoneM is a Windows launcher and an optional modding framework for stock RayLink on Anomaly. Fit ZoneM to RayLink's supported interfaces. Keep an unmodified stock server usable without ZoneM installed on the host.
 
-1. Trace the original X-Ray PvP match server and client path. Follow ownership, event handling, replication and cleanup as relevant.
-2. Trace xrRazom's Anomaly host and peer path for the same problem. Check the implementation behind its documentation.
-3. Inspect the pinned RayLink engine and companion scripts/tests before designing a change. Check xrMPE where it can fill a gap, especially server operations. Prefer running existing implementations and tests directly where compatible. Validate licensing, version and trust boundaries before integrating or distributing code.
-4. Compare these with the pinned Monolith engine and the current ZoneM path. Reuse existing engine behavior or an existing solution when compatible. Explain gaps such as a single host actor, one active level, peer trust or nonpersistent match state before adding code. If there is no analogue, record what you checked. Never infer a passing result from reading a reference.
-5. Test the decision in the harness. Record files or symbols for the applicable references, the choice, evidence and remaining limits in the roadmap or its linked notes. Recheck the references on every follow-up. Cite an existing note when it still applies.
-6. Keep game assets, private checkpoints, credentials and test installations out of git. Preserve applicable upstream notices for any reused source or binary. The comparison itself requires no redistribution.
-
-Reference commits and local read-only commands are in [the reference guide](docs/references.md). Run the targeted regression tests before integration and update ROADMAP.md as milestones change. Do not replace Anomaly gameplay with custom mechanics to make a test pass.
+* RayLink owns the network protocol, player keys, world, maps, persistence, NPCs, inventory, combat, movement and all other gameplay. Assume those work. Never build a second authority, inject a gameplay bridge, or restore the retired server.
+* Start with the stock launcher command, package layout and mod API. Change RayLink only when a demonstrated ZoneM compatibility requirement cannot be met externally. Document the reason and keep it isolated. No speculative engine work.
+* Test ZoneM code only. Cover installation, command construction, process handoff, saved endpoints, module selection, installation and rollback. Use a capture executable or local files where possible. A join check ends at the integration boundary. Never run upstream gameplay suites or benchmark RayLink. Do not start a server or open a port without the user's authorization.
+* Keep stock mode free of modules. Use opt-in modules for server-specific features. Keep scripts reviewable and separate from upstream files. No invented gameplay or unrequested mechanics.
+* Keep personal installs, worlds, logs, keys, IPs and licensed binaries out of Git and packages. Preserve upstream licensing and notices. Never overwrite an existing installation to test a change.
+* Update ROADMAP.md with evidence when a ZoneM milestone changes. Record limitations plainly. Apply these rules to any delegated work.
