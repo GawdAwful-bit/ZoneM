@@ -210,10 +210,11 @@ function openFixtureDatabase(source, worldId, participants) {
 }
 
 export async function openStashPairWorker({
-  host, clients, database, disposable, signal, geometry, plan,
+  host, clients, database, disposable, signal, geometry, plan, serverWorld = false,
 } = {}, { connectStash = openStashWorker, connectCustody = openCustodyLiveChannel } = {}) {
   requireWorker(host,disposable);
   signal?.throwIfAborted();
+  assert(typeof serverWorld === 'boolean','Choose explicitly whether to seed the server world');
   assert(Array.isArray(clients) && clients.length === 2 && (!geometry || typeof geometry.clearShot === 'function'),
     'A stash pair needs two admitted private clients');
   const pair = clients.map(admittedClient);
@@ -252,10 +253,17 @@ export async function openStashPairWorker({
     const poses = initial.map(({ pose }) => pose);
     anchor = await checkLayout(bridge,worldId,poses,plan?.anchor ?? midpoint(...poses),geometry,signal);
     assert(anchor && live(0), 'No shared native stash anchor at the accepted poses. Plan and re-admit the private pair.');
-    fixture = openFixtureDatabase(source,worldId,initial);
+    if (serverWorld) {
+      const db = new DatabaseSync(source,{timeout:1000});
+      fixture = {db,path:source};
+      fixture.world = openWorld(db);
+    } else fixture = openFixtureDatabase(source,worldId,initial);
     const { db, world } = fixture;
 
-    const scope = Object.freeze({ ...pair[0].admission, processEpoch: randomUUID(), run: randomUUID() });
+    const seedId = serverWorld ? 'stash-fixture-' + randomUUID().slice(0,18) : pair[0].id;
+    const characterId = serverWorld ? world.character(seedId).id : pair[0].admission.characterId;
+    if (serverWorld) world.checkpoint([{characterId,pose:{...initial[0].pose,id:seedId}}]);
+    const scope = Object.freeze({ ...pair[0].admission, characterId, processEpoch: randomUUID(), run: randomUUID() });
     channel = connectCustody(host,scope,signal);
     const backpackId = randomUUID();
     const request = { request: 'paired-projection', backpackId, revision: 0 };
@@ -287,17 +295,22 @@ export async function openStashPairWorker({
     assert(proof?.exclusive && custody.holds(backpackId) && !inventory.depletion.hasConsumption(backpackId),
       'Native backpack retirement was not checkpointed before spending');
 
-    const handles = [{},{}];
+    const handles = [{},{}], seedHandle = {};
+    function seedLive() {
+      const owner = live(0);
+      if (owner) return {...owner,characterId,pose:{...owner.pose,id:seedId}};
+    }
+    const reachable = ({pose},target) => distance(anchor,target)<=0.50 && viewable(pose,target,geometry);
     const stashes = openStashWorld(db,{
       enabled: true, worldId,
-      liveSession: (handle) => live(handles.indexOf(handle)),
+      liveSession: (handle) => handle === seedHandle ? seedLive() : live(handles.indexOf(handle)),
       placement: () => anchor,
-      reachable: ({ pose }, target) => distance(anchor,target) <= 0.50 && viewable(pose,target,geometry),
+      reachable,
       canSpend: custody.canSpend,
       workerFor: (map) => map === level ? bridge : undefined,
     });
-    assert(custody.permitRequest(live(0),request),'The owner or their retired backpack is no longer admitted');
-    const placed = await stashes.place(handles[0],request);
+    assert(custody.permitRequest(seedLive(),request),'The owner or their retired backpack is no longer admitted');
+    const placed = await stashes.place(seedHandle,request);
     const stashId = placed.container.containerId;
     assert(inventory.depletion.hasConsumption(backpackId) && !placed.items.length,
       'The private fixture must spend one backpack and place an empty stash');
@@ -319,7 +332,14 @@ export async function openStashPairWorker({
     }));
     const verified = await peers[1].readApproved(stashId,peers[1].admission,{ signal });
     assert.equal(verified.checkpoint,placed.checkpoint);
-    return { peers, stashId, close, anchor: placed.position, fixtureDatabase: fixture.path };
+    const network = serverWorld ? {
+      reachable(session,target) {
+        const viewer = pair.findIndex(peer => peer.id === session.id);
+        return live(viewer)?.characterId === session.characterId && reachable(session,target);
+      },
+      workerFor: map => !closing && map === level ? bridge : undefined,
+    } : undefined;
+    return { peers, stashId, close, anchor: placed.position, fixtureDatabase: fixture.path, network, verified };
   } catch (error) {
     try { await close(); }
     catch (cleanup) { throw new AggregateError([error,cleanup],'Stash fixture failed and could not close'); }

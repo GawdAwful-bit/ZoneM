@@ -2,6 +2,8 @@
 
 This harness prepares one empty stock `inv_backpack` on a persistent disposable Cordon worker for the [paired client projection](stash-projection.md). Its two readers use the authenticated playtest admissions and their server-accepted poses. Only the worker materializes a backpack item or a stash. The fixture grants a single `itm_backpack` in its own SQLite ledger beside the private server database. The live database is opened read-only to check the world and character IDs. Keeping the lot in the fixture ledger prevents the playtest server's normal inventory delivery from seeing it, including on reconnect.
 
+The separate `--stash-use` scenario uses `serverWorld: true` to place the stock box in the private server's own SQLite registry. Its setup lot belongs to a fixture character without a login account. [Launcher stash Use](stash-use-live.md)
+
 The worker's existing custody transport binds that lot to its own native actor. The custody coordinator checks ALife, online object and inventory absence and requires two distinct worker checkpoints before authorizing a spend. The stash authority spends exactly one lot, creates and checkpoints the stock stash on the worker, and checks its native contents on every read. Each reader is scoped to its character, replica generation and stash ID. Loss of either test connection, an admission change or a departure from the shared view range invalidates reads. The sidecar and native checkpoint remain as evidence in the disposable run.
 
 ## Playtest integration

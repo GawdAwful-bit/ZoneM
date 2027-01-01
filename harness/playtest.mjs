@@ -63,6 +63,7 @@ const { values } = parseArgs({
     patrols: { type: 'string' },
     'peer-light': {type:'boolean'},
     'stash-pair': {type:'boolean'},
+    'stash-use': {type:'boolean'},
     spawn: { type: 'string' },
     garbage: { type: 'string' },
     duplicate: { type: 'boolean', default: false },
@@ -102,11 +103,13 @@ if(values.family){
   values.mutant=true;
 }
 const stashPair=values['stash-pair'];
-if(stashPair && (!values.native || !values.worker || values.internet || values.garbage || values.stash ||
+const stashUse=values['stash-use'];
+if((stashPair || stashUse) && (!values.native || !values.worker || values.internet || values.garbage || values.stash ||
     values.mixed || values.combat || values.dual || values.patrols || values.incoming || values.rejoin ||
     values.gear || values.lag || values.mutant || values.bandit || values.contest || values.reactions ||
-    values.death || values.duplicate || values.pacing || values.ballistic || values.family))
-  throw Error('Use --stash-pair in a private native Cordon test with --worker GAME and two experimental clients');
+    values.death || values.duplicate || values.pacing || values.ballistic || values.family ||
+    (stashUse && (stashPair || values.joints || values.retaliate))))
+  throw Error('Use one of --stash-use or --stash-pair in a private native Cordon test with --worker GAME and two experimental clients');
 if(values.stash && (!values.native || values.garbage || values.internet))
   throw Error('Use --stash with a disposable private Cordon game');
 if(values.gear && (!values.native || !values.worker || values.garbage || values.internet))
@@ -119,7 +122,7 @@ if(values.retaliate)values.ballistic=true;
 if(values.contest&&(values.rejoin||values.reactions||values.incoming||values.mutant))throw Error('Use contest with a human victim and two looters');
 if(values.rejoin||values.contest) values.combat=true;
 if(values.loadout && (!values.native || values.internet || values.garbage || values.gear || values.rejoin ||
-    values.mixed || values.pacing || values.stash || stashPair || values.combat || values.patrols || values.duplicate))
+    values.mixed || values.pacing || values.stash || stashPair || stashUse || values.combat || values.patrols || values.duplicate))
   throw Error('Use --loadout in a disposable private native Cordon game without combat or other inventory trials');
 if(values.pacing && (!values.native || values.internet || values.garbage || values.gear || values.rejoin)) throw Error('Use --pacing in a disposable private native Cordon game without a cold client restart');
 if(values.compact && (!values.lag || !values.native)) throw Error('Use --compact with --native --lag');
@@ -186,8 +189,12 @@ for (const path of [
   'certificate.mjs',
 ])
   cpSync(join(values.server, path), join(root, path), { recursive: true });
+const receiptRuntime=join(values.server,'receipt-runtime.mjs');
+if(stashUse || existsSync(receiptRuntime)) copyFileSync(receiptRuntime,join(root,'receipt-runtime.mjs'));
 if (values.background) copyFileSync(windowHelper,join(root,'WorkerWindow.exe'));
 copyFileSync(join(root, 'server.cfg.example'), join(root, 'server.cfg'));
+const stashUseTools=stashUse && await import('./stash-use-live.mjs');
+if(stashUse) stashUseTools.stagePrivateStashScene(root,{disposable:true});
 const { run, loadConfig } = await load(join(root, 'server.mjs'));
 const { provision } = await load(join(root, 'provision.mjs'));
 const probe = net.createServer().listen(0, '127.0.0.1');
@@ -267,6 +274,9 @@ const both = () => matches(a, b) && matches(b, a);
 const result = { ok: false, checks, stats: [] };
 let compactWatch;
 let host, worker, simulation, motionTimer, relay, storyWorld, removeStashWorker;
+let stashNetwork;
+const stashPlacement=stashUse && stashUseTools.privateStashUsePolicy(clients.map(c=>c.id),()=>stashNetwork);
+const startPlaytestHost=()=>run(root,{simulation,...(stashUse && {stashPlacement})});
 const initialPositions = new Map();
 const bodies = () =>
   readFileSync(join(worker.dir, 'population-out.txt'), 'utf8')
@@ -379,13 +389,13 @@ try {
       workerGame = provisionWorker(values.worker,join(report,'patrol-worker'));
       result.fixture = copyFixture(values.patrols,workerGame);
     }
-    if(stashPair) {
+    if(stashPair || stashUse) {
       const {provisionWorker}=await load(join(values.server,'worker.mjs'));
       const {stageStashPairWorker}=await import('./stash-pair-worker.mjs');
       workerGame=provisionWorker(values.worker,join(report,'stash-worker'));
       removeStashWorker=stageStashPairWorker(workerGame,{disposable:true});
     }
-    worker = await startWorker(workerGame,{persist:!!values.patrols || stashPair,spawnPath:values.spawn,peerVision:!!values['peer-light']});
+    worker = await startWorker(workerGame,{persist:!!(values.patrols || stashPair || stashUse),spawnPath:values.spawn,peerVision:!!values['peer-light']});
     simulation = connectSimulation(worker.dir,'l01_escape',{npcCombat:values.incoming,registry:storyWorld.registry});
     console.log('Host simulation PID', worker.child.pid);
     if (values.native)
@@ -428,7 +438,7 @@ try {
     try { travelPlan=checkpointMixedTravel(openWorld(db),mixed); }
     finally { db.close(); }
   }
-  host = await run(root, { simulation });
+  host = await startPlaytestHost();
   if (values.lag) {
     const {startNetworkProxy}=await import('./network-proxy.mjs');
     result.relay={latencyMs:60,bytesPerSecond:128*1024};
@@ -515,6 +525,10 @@ try {
       const {stageDisposableStashProjection}=await import('./stash-projection.mjs');
       c.removeProjection=stageDisposableStashProjection(join(c.path,'Game'),{disposable:true});
     }
+    if(stashUse) {
+      c.removeStashUse=stashUseTools.stageDisposableStashUseProbe(join(c.path,'Game'),{disposable:true});
+      c.stashObserved=stashUseTools.observeStashUse();
+    }
     if (values.joints)
       c.removeJoints = stageNpcReactionLive(join(c.path,'Game'), {disposable:true});
     if(values.loadout) {
@@ -528,6 +542,7 @@ try {
     }
     c.launch=()=>c.controller
       .play(file, {
+        ...(stashUse && {stashView:{disposable:true}}),
         profileDir: c.profileDir,
         catalogRoot: c.catalogRoot,
         signal,
@@ -538,6 +553,7 @@ try {
           writeFileSync(join(dir, 'test.flag'), '', { flag: 'wx' });
         },
         onEvent(m) {
+          c.stashObserved?.onEvent(m);
           if (m.type === 'retry') c.retries++;
           if (m.type === 'welcome') {
             c.welcomes++;
@@ -811,32 +827,44 @@ try {
         a.welcome.characterId !== b.welcome.characterId &&
         a.welcome.worldId === b.welcome.worldId,
     );
-    if(stashPair) {
+    if(stashPair || stashUse) {
       const {openStashPairWorker,planStashPairWorker,checkpointStashPairPoses}=await import('./stash-pair-worker.mjs');
-      const {runPairedStashProjection}=await import('./stash-projection.mjs');
-      const database=join(root,'data/world.sqlite');
+      const {database}=loadConfig(root);
       const geometry=values.geometry && (await import('../src/geometry.mjs')).loadGeometry(values.geometry);
       const pose=c=>c.state?.players?.find(player=>player.id===c.id);
       const near=(c,p)=>p && Math.hypot(c.actor.x-p.x,c.actor.y-p.y,c.actor.z-p.z)<=0.55;
       await check('both authenticated actors have accepted Cordon positions',()=>clients.every(c=>
         c.state?.ack>0 && c.actor?.level==='l01_escape' && near(c,pose(c))));
+      if(stashUse) await check('both private launchers receive an empty authenticated stash catalogue',()=>clients.every(c=>
+        stashUseTools.clearedStashUseMailbox(c.dir,{worldId:c.welcome.worldId,characterId:c.welcome.characterId,level:c.actor.level})),12000);
       const plan=await planStashPairWorker({host:worker,worldId:a.welcome.worldId,disposable:true,signal,geometry,
         poses:clients.map(c=>({...pose(c),level:c.actor.level}))});
       if(plan.reposition) {
         const before=clients.map(c=>c.welcomes);
         await stop();
         checkpointStashPairPoses({database,plan,clients,disposable:true,serverStopped:true});
-        host=await run(root,{simulation});
+        host=await startPlaytestHost();
         await check('both test characters resume at verified stash positions',()=>both() && clients.every((c,i)=>
           c.welcomes>before[i] && c.welcome.characterId===c.firstWelcome.characterId && c.state?.ack>0 &&
           near(c,pose(c)) && near(c,plan.poses[i])),20000);
       }
-      const pair=await openStashPairWorker({host:worker,clients,database,disposable:true,signal,geometry,plan});
+      const pair=await openStashPairWorker({host:worker,clients,database,disposable:true,signal,geometry,plan,
+        serverWorld:!!stashUse});
       try {
-        result.stashProjection=await runPairedStashProjection({
-          peers:pair.peers,stashId:pair.stashId,disposable:true,signal});
-        console.log('PASS both clients display and withdraw one native stash');
-      } finally { await pair.close(); }
+        if(stashUse) {
+          stashNetwork=pair.network;
+          result.stashUse=await stashUseTools.runPairedStashUse({
+            peers:pair.peers.map((p,i)=>({...p,observed:clients[i].stashObserved})),
+            expected:pair.verified,disposable:true,signal,
+          });
+          await check('both clients open one authoritative stock stash panel',()=>!!result.stashUse);
+        } else {
+          const {runPairedStashProjection}=await import('./stash-projection.mjs');
+          result.stashProjection=await runPairedStashProjection({
+            peers:pair.peers,stashId:pair.stashId,disposable:true,signal});
+          console.log('PASS both clients display and withdraw one native stash');
+        }
+      } finally { stashNetwork=undefined; await pair.close(); }
     }
     if(values.pacing) {
       for (const c of clients) {
@@ -1115,7 +1143,7 @@ try {
       clients.every((c) => !c.actor.peers && c.render?.objects.length === 0),
     );
     await sleep(1100);
-    host = await run(root, { simulation });
+    host = await startPlaytestHost();
     await check(
       'both reconnected after server restart',
       () => clients.every((c,i) => c.welcomes > beforeRestart[i]) && both(),
@@ -1130,6 +1158,8 @@ try {
             c.welcome.worldId === c.firstWelcome.worldId,
         ) && Math.abs(a.welcome.spawn.x - savedX) < 0.15,
     );
+    if(stashUse) await check('both rejoined replicas discard the stale stash view',()=>clients.every((c,i)=>
+      stashUseTools.clearedStashUseMailbox(c.dir,result.stashUse.peers[i].scope)),12000);
     if (values.combat) {
       // Reposition only the two disposable characters, never the host's AI.
       const { DatabaseSync } = await import('node:sqlite');
@@ -1551,7 +1581,7 @@ try {
   control.abort();
   await relay?.close();
   await Promise.allSettled(clients.map((c) => c.task));
-  for(const c of clients){ c.joints?.close(); c.removeJoints?.(); c.removeStash?.(); c.removeProjection?.(); c.removeLoadout?.(); }
+  for(const c of clients){ c.joints?.close(); c.removeJoints?.(); c.removeStash?.(); c.removeProjection?.(); c.removeLoadout?.(); c.removeStashUse?.(); }
   await stop();
   if(values.clearance){
     const log=readFileSync(join(root,'logs/server.log'),'utf8');
@@ -1621,8 +1651,12 @@ try {
       const { rmdirSync } = await import('node:fs');
       for (const file of readdirSync(c.dir)) {
         if((stashPair && /^stash-projection-[a-f0-9]{32}\.(check|report)$/.test(file)) ||
+            (stashUse && /^stash-use-probe-[a-f0-9]{32}\.result$/.test(file)) ||
             (values.joints && /^npc-reaction-live-[a-f0-9]{32}\.txt$/.test(file))){
-          copyFileSync(join(c.dir,file),join(report,c.id+'-'+file));
+          const archived=join(report,c.id+'-'+file);
+          copyFileSync(join(c.dir,file),archived);
+          const receipt=result.stashUse?.peers.find(peer=>peer.report===join(c.dir,file));
+          if(receipt) receipt.report=archived;
           unlinkSync(join(c.dir,file));
         }
         if(values.stash && /^stash-probe-[0-9a-f-]{36}\.txt$/.test(file)){

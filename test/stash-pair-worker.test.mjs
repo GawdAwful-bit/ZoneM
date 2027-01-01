@@ -6,6 +6,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { openWorld } from '../src/persistence.mjs';
 import { cordonSpawn } from '../src/world.mjs';
+import { createStashScene } from '../src/stash-scene.mjs';
+import { privateStashUsePolicy } from '../harness/stash-use-live.mjs';
 import {
   checkpointStashPairPoses, openStashPairWorker, planStashPairWorker, stageStashPairWorker,
 } from '../harness/stash-pair-worker.mjs';
@@ -181,6 +183,47 @@ test('rejects incompatible accepted poses before opening native custody and supp
   const pair = await openStashPairWorker({ ...data,plan },deps);
   try { assert.deepEqual(pair.anchor,plan.anchor); }
   finally { await pair.close(); }
+});
+
+test('server-world fixture keeps its retired lot off player gear and exposes only authorized scene reads', async t => {
+  const data = fixture(t);
+  const {deps,events}=emulateWorker();
+  let network;
+  const db=new DatabaseSync(data.database);
+  const policy=privateStashUsePolicy(['alpha','bravo'],()=>network);
+  const sessions=data.clients.map(client=>({active:true,id:client.id,characterId:client.welcome.characterId,pose:client.actor}));
+  const liveSession=index=>sessions[index];
+  const worldPolicy={...policy,enabled:true,worldId:data.worldId,liveSession};
+  const scene=createStashScene({...worldPolicy,stashes:policy.openAuthority(db,worldPolicy)});
+  const dispatch=(index,stash)=>scene.dispatch(index,{type:'scene',stash},{type:'scene',down:false});
+  let pair;
+  try {
+    assert.deepEqual((await dispatch(0,{action:'nearby',request:'none'})).stashes,[]);
+    pair=await openStashPairWorker({...data,serverWorld:true},deps);
+    network=pair.network;
+    assert.equal(pair.fixtureDatabase,data.database);
+    const seed=db.prepare(`SELECT p.player,i.owner,i.id,z.units FROM inventory_items i
+      JOIN characters p ON p.character_id=i.owner JOIN inventory_consumption z ON z.item_id=i.id`).get();
+    assert.match(seed.player,/^stash-fixture-/);
+    assert.equal(seed.units,1);
+    assert(!sessions.some(session=>session.characterId===seed.owner));
+    assert.equal(events.filter(op=>op==='retire').length,1);
+    assert.equal(events.filter(op=>op==='create').length,1);
+    assert.equal((await dispatch(0,{request:'no-place',backpackId:seed.id,revision:0})).code,'STASH_BACKPACK_UNAVAILABLE');
+    const {container}=pair.verified;
+    const nearby=await dispatch(1,{action:'nearby',request:'nearby'});
+    assert.deepEqual(nearby.stashes.map(row=>row.container),[container]);
+    const open=await dispatch(1,{action:'view',request:'open',containerId:pair.stashId});
+    assert.deepEqual(open.container,container);
+    assert.deepEqual(open.items,[]);
+    assert(!Object.hasOwn(open,'nativeId'));
+    writeFileSync(join(data.clients[1].dir,'scene.txt'),randomUUID()+' 2 0 0 0\nEND\n');
+    assert.deepEqual((await dispatch(0,{action:'nearby',request:'stale'})).stashes,[]);
+  } finally {
+    await scene.close();
+    await pair?.close();
+    db.close();
+  }
 });
 
 test('reports no layout if the supplied static geometry blocks both approaches', async (t) => {

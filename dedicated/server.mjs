@@ -220,8 +220,11 @@ export function loadConfig(directory) {
   };
 }
 
-export async function run(directory, { extensions = [], moduleSettings, simulation, zones } = {}) {
+export async function run(directory, { extensions = [], moduleSettings, simulation, zones, stashPlacement } = {}) {
   const config = loadConfig(directory);
+  if (stashPlacement && stashPlacement.enabled !== false && (config.public || !config.tlsCert ||
+      !['127.0.0.1', '::1'].includes(config.host)))
+    throw Error('Private stash placement requires a loopback TLS server');
   if (config.nativeLootReceipts && (simulation || zones))
     throw Error('nativeLootReceipts requires the dedicated managed worker lifecycle');
   if (!config.nativeLootReceipts && hasManagedReceiptState(config.database))
@@ -528,6 +531,7 @@ export async function run(directory, { extensions = [], moduleSettings, simulati
     adminItems,
     simulation,
     zones,
+    stashPlacement,
     ...(rotation && { rotation }),
     geometry,garbageGeometry,extraGeometry,portals,packs,
     settleArrival(target) {
