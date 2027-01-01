@@ -329,7 +329,9 @@ async function measure({ worker, link, npc, lane, seconds, cameraMin, trial, sig
 
 export async function runGunmanRange({ live, source: sourcePath, checkpoint: checkpointPath, root: rootPath, geometry,
   spawn, distances = '12,30,55', seconds = '24', npc, section, 'camera-min': cameraMin = '0', 'peer-vision': peerVision = false,
-  controlled = false, repeat = controlled ? '2' : '1', 'active-objects': activeObjects = false, 'proxy-pose': proxyPose = false } = {}, interrupt) {
+  controlled = false, repeat = controlled ? '2' : '1', 'active-objects': activeObjects = false, 'proxy-pose': proxyPose = false,
+  'proxy-settle': settle = false } = {}, interrupt) {
+  if (settle && !(proxyPose && controlled)) throw Error('Use --proxy-settle with --controlled and --proxy-pose');
   if (live !== true || ![sourcePath, checkpointPath, rootPath, geometry, spawn].every((p) => typeof p === 'string' && /^[a-z]:[\\/]/i.test(p)))
     throw Error('Use --live --source STOPPED_WORKER --checkpoint STOPPED_WORKER --root NEW_DIR --geometry CORDON --spawn STOCK_ALL_SPAWN');
   if (process.platform !== 'win32') throw Error('The native range probe requires Windows');
@@ -360,7 +362,7 @@ export async function runGunmanRange({ live, source: sourcePath, checkpoint: che
   const signal = AbortSignal.any([failure.signal, AbortSignal.timeout(budgetMs), ...(interrupt ? [interrupt] : [])]);
   const warning = (value) => { if (value.message === 'Could not hide the stock Monolith worker window.') failure.abort(value); };
   const report = { version: 1, passed: false, ranges, seconds: +seconds, cameraMin: +cameraMin, peerVision,
-    ...(controlled && { controlled, repetitions: +repeat, activeObjects }), trials: [] };
+    ...(controlled && { controlled, repetitions: +repeat, activeObjects }), ...(settle && { proxySettle:true }), trials: [] };
   let plan;
   process.on('warning', warning);
   try {
@@ -379,7 +381,7 @@ export async function runGunmanRange({ live, source: sourcePath, checkpoint: che
       const options = { level, persist: true, spawnPath: spawn, peerVision, authorizeBoot: ({ epoch }) => {
         if (signal.aborted) return false;
         if (proxyPose) {
-          stageGunmanPose(game, epoch);
+          stageGunmanPose(game, epoch, settle);
           poseEpoch = epoch;
         }
         return true;
@@ -446,7 +448,7 @@ if (import.meta.main) {
       root: { type: 'string' }, geometry: { type: 'string' }, spawn: { type: 'string' }, distances: { type: 'string' },
       seconds: { type: 'string' }, npc: { type: 'string' }, section: { type: 'string' }, 'camera-min': { type: 'string' },
       'peer-vision': { type: 'boolean' }, controlled: { type: 'boolean' }, repeat: { type: 'string' }, 'active-objects': { type: 'boolean' },
-      'proxy-pose': { type: 'boolean' } } });
+      'proxy-pose': { type: 'boolean' }, 'proxy-settle': { type: 'boolean' } } });
     const report = await runGunmanRange(values, controller.signal);
     console.log(JSON.stringify(report.trials.map(({ range, repeat, outcome, aimed, routed }) => ({ range, repeat, outcome, aimed, routed }))));
   } catch (error) { console.error(error.message); process.exitCode = 1; }

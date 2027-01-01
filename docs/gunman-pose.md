@@ -32,4 +32,10 @@ Each lane is limited to one proxy lifetime, 6,000 rows, 75 seconds or a 5 MiB re
 node --test test/gunman-range-pose.test.mjs test/gunman-range.test.mjs test/gunman-aim-trace.test.mjs
 ```
 
+## First worker prediction comparison
+
+The [sight trace build](worker-sight-trace.md) ran two 12 m and two 30 m trials with the same checkpoint. Neither 12 m trial needed a position correction. At 30 m the two trials made 294 and 292 corrections, with 147 and 146 immediately off command. One native sample fed the sight prediction a 0.515 m lateral displacement in 69 ms and shifted the base point by 2.984 m for a 400 ms lead. Multiple sight records share a frame, so a unique prediction per bullet has yet to be established. Only one of the 12 m trials routed any hits. The 30 m trials recorded five aimed launches in one trial and no projectile in the other.
+
+In the first 30 m trial the root initially differed by 28.4 mm vertically and less than 0.1 mm horizontally. The setter then moved it about 515 mm in Z. CoP actor reconciliation sets the physics position in `Actor_Network.cpp`. xrRazom's `xrr_peer_avatar.cpp` also calls movement `SetPosition`. Monolith's Lua NPC setter invokes `CCustomMonster::ForceTransform`, which calls `CCharacterPhysicsSupport::set_movement_position` including collision correction. The controlled `--proxy-pose --proxy-settle` experiment preserves the 2 cm planar threshold and tolerates up to 5 cm of vertical settling on the disposable target. It leaves normal workers, AI prediction, bullet dispersion and damage unchanged. Compare the before and after setter calls and shot outcomes separately.
+
 All 14 focused tests passed. The new tests compile the private overlays, reject changed or duplicated anchors, and drive the Lua recorder with a mocked setter shift, independent motion, and actor focus move. They also check the independent ALife and graph points, epoch and proxy validation, and the ordering limits of shot bracketing.

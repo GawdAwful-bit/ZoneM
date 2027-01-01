@@ -70,6 +70,9 @@ jobs:
       - name: Correlate native AI prediction with gunman shots on request
         if: matrix.mode == 'worker'
         run: node native/worker-sight-trace.mjs engine --apply
+      - name: Allow direct software device creation on the offscreen worker
+        if: matrix.mode == 'worker'
+        run: node native/worker-direct-warp.mjs engine --apply
       - name: Add opt-in startup markers to the diagnostic worker only
         if: matrix.mode == 'traced'
         run: node native/renderer-worker.mjs engine worker --apply

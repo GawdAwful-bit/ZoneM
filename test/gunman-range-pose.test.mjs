@@ -23,6 +23,18 @@ test('instrumentation preserves native setters and fails closed on changed or du
   assert.throws(() => instrumentGunmanPose(targets,host,observer,'not an epoch'), /worker epoch/);
   const lua = await Lua.create();
   try {
+    const variant = instrumentGunmanPose(targets,host,observer,epoch,true);
+    assert.equal(staged.targets.includes('math.abs(actual.y - pos.y)'),false);
+    const rule = variant.targets.match(/if (dx\*dx .*?) then/)[1];
+    lua.ctx.variant=variant.targets;
+    await lua.doString(`assert(loadstring(variant))
+      local function correct(dx,dy,dz)
+        local actual, pos = {y=dy}, {y=0}
+        return ${rule}
+      end
+      assert(not correct(0.00003,-0.0284,0.00008))
+      assert(correct(0.021,0,0) and correct(0,-0.051,0) and correct(0,0,-0.021))
+      assert(correct(0.016,0,0.016) and correct(0,0.051,0))`);
     lua.ctx.targetSource = staged.targets;
     lua.ctx.hostSource = staged.host;
     await lua.doString('assert(loadstring(targetSource));assert(loadstring(hostSource))');

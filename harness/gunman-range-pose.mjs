@@ -16,7 +16,7 @@ function replaceOnce(source, anchor, replacement) {
   return source.slice(0,index) + replacement + source.slice(index+anchor.length);
 }
 
-export function instrumentGunmanPose(targets, host, observer, epoch) {
+export function instrumentGunmanPose(targets, host, observer, epoch, settle = false) {
   if (!epochPattern.test(epoch)) throw Error('Invalid gunman pose worker epoch');
   let targetSource = targets.replaceAll('\r\n','\n');
   let hostSource = host.replaceAll('\r\n','\n');
@@ -36,6 +36,13 @@ export function instrumentGunmanPose(targets, host, observer, epoch) {
       '            pcall(gunpose_correction, false)',
       '        end',
     ].join('\n'));
+  if (settle) {
+    targetSource = replaceOnce(targetSource,
+      '        if target_distance(npc:position(), pos) > 0.0004 then',
+      `        local actual = npc:position()
+        local dx, dz = actual.x - pos.x, actual.z - pos.z
+        if dx*dx + dz*dz > 0.0004 or math.abs(actual.y - pos.y) > 0.05 then`);
+  }
   const camera = [
     '                db.actor:set_actor_position(v,false,false)',
     '                db.actor:set_actor_direction(-vector():set(p.x-v.x,p.y-v.y,p.z-v.z):getH(),0.1)',
@@ -51,7 +58,7 @@ export function instrumentGunmanPose(targets, host, observer, epoch) {
   };
 }
 
-export function stageGunmanPose(game, epoch) {
+export function stageGunmanPose(game, epoch, settle = false) {
   const scripts = join(realpathSync(game), 'gamedata', 'scripts');
   if (realpathSync(scripts) !== scripts) throw Error('Gunman pose needs a private script directory');
   const names = { targets:'zonem_targets.script', host:'zonem_host.script' };
@@ -66,7 +73,7 @@ export function stageGunmanPose(game, epoch) {
     originals[key] = current.toString('utf8');
   }
   const observer = readFileSync(new URL('./gunman-range-pose.script', import.meta.url), 'utf8');
-  const patched = instrumentGunmanPose(originals.targets, originals.host, observer, epoch);
+  const patched = instrumentGunmanPose(originals.targets, originals.host, observer, epoch, settle);
   for (const [key,name] of Object.entries(names)) {
     const path = join(scripts,name);
     writeFileSync(path + '.gunman-pose', patched[key], { flag:'wx' });
