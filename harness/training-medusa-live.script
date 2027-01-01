@@ -1,0 +1,477 @@
+-- Private trial input. Native inventory, dialogue and PDA provide the evidence.
+local run, mode = "__MEDUSA_RUN__", "__MEDUSA_MODE__"
+local task_id, map = "task_fanat_training_1", "l01_escape"
+local dialog, done_info = "fanat_training_artefact_taken", "fanat_training_artefact_taken_done"
+local fanatic, village = "esc_2_12_stalker_fanat", "esc_2_14_village_kmb_restr"
+local epoch, actor_id, medusa_id, expected_boxed
+local detector_id, box_id, boxed_id, carried_condition
+local sequence, last, current_status = 0
+local installed, failed, pickup, picked, pack, talk, closed, informed, companion
+local detector_slot_at, holster_at, show_at, draw_started, battery_at, battery_id, aim_at
+local show_attempts, detector_status = 0, nil
+local hud_idle, hud_hidden = 0, 3
+local moves = {}
+local pickup_candidate, candidate_at
+
+local function path(name)
+    return getFS():update_path("$app_data_root$", "zonem/" .. name .. ".txt")
+end
+
+local function read(name, limit)
+    local file = io.open(path(name), "rb")
+    if not file then return end
+    local result = file:read(limit + 1)
+    file:close()
+    if result and #result <= limit then return result end
+end
+
+local function write(name, data, access)
+    local file = assert(io.open(path("training-medusa-" .. name), access or "wb"))
+    local ok = file:write(data)
+    local done = file:close()
+    assert(ok and done)
+end
+
+local function audit(event, value)
+    write("audit", run .. " " .. epoch .. " " .. event .. " " .. (value or "ok") .. "\n", "ab")
+end
+
+local function status(value)
+    if current_status == value then return end
+    write("status", run .. " " .. epoch .. " " .. value .. "\n")
+    current_status = value
+end
+
+local function refuse(reason)
+    if failed then return end
+    failed = true
+    status(reason)
+    audit("refused", reason)
+end
+
+local function armed(action)
+    local signal = read("training-medusa-" .. action, 64)
+    if not signal then return false end
+    if signal ~= run .. " " .. epoch .. "\n" then refuse("foreign-" .. action .. "-arm"); return false end
+    return true
+end
+
+local function current_map(entity)
+    if not entity or type(entity.m_game_vertex_id) ~= "number" then return false end
+    local graph = game_graph()
+    return graph:valid_vertex_id(entity.m_game_vertex_id) and
+        alife():level_name(graph:vertex(entity.m_game_vertex_id):level_id()) == map
+end
+
+local function owned(actor, id, section)
+    local entity = alife():object(id)
+    local item = actor:object_id(id)
+    if item and entity and entity.parent_id == actor_id and item:section() == section and
+        entity:section_name() == section then return item end
+end
+
+local function ruck(actor, section, id)
+    local found
+    actor:iterate_ruck(function(_, item)
+        local candidate = item:id()
+        if item:section() == section and (not id or candidate == id) and
+            (not found or candidate < found) then found = candidate end
+        return false
+    end, actor)
+    if found then return owned(actor, found, section) end
+end
+
+local function inventory_condition(item)
+    local value = item:condition()
+    assert(type(value) == "number" and value >= 0 and value <= 1)
+    return math.floor(value * 10000 + 0.5)
+end
+
+local function pda(actor, title, target)
+    if actor:get_task_state(task_id) ~= task.in_progress then return false end
+    local native = actor:get_task(task_id, true)
+    local lua_task = task_manager.get_task_manager().task_info[task_id]
+    if not native or native:get_id() ~= task_id or not actor:is_active_task(native) or
+        not lua_task or lua_task.stage ~= 0 or lua_task.status ~= "selected" or lua_task.current_title ~= title then return false end
+    local text = native:get_title()
+    if text ~= title and text ~= game.translate_string(title) then return false end
+    if target == "-" then
+        return not lua_task.current_target and native:get_map_object_id() == 65535 and
+            (native:get_map_location() or "") == ""
+    end
+    local id = get_story_object_id(target)
+    return id and get_object_story_id(id) == target and lua_task.current_target == id and
+        native:get_map_object_id() == id and native:get_map_location() == "secondary_task_location"
+end
+
+local function frame(actor, phase, title, target, item)
+    if not pda(actor, title, target) then status("waiting-native-pda-" .. phase); return false end
+    sequence = sequence + 1
+    write("out", table.concat({"medusa-v1", run, epoch, mode, sequence, phase, title, target,
+        actor_id, medusa_id, box_id or "-", boxed_id or expected_boxed or "-",
+        item and inventory_condition(item) or "-"}, " ") .. "\nEND\n")
+    return true
+end
+
+local function usable_vertex(id)
+    -- Link sentinels for the stock and large AI graphs, plus the public invalid ID.
+    return type(id) == "number" and id >= 0 and id % 1 == 0 and id < 0x03ffffff and id ~= 0x007fffff
+end
+
+local function plan_approach(entity, origin, current, state, max_range)
+    local anchor = level.vertex_id(origin)
+    local queue, seen = {}, {}
+    local function enqueue(id)
+        if usable_vertex(id) and not seen[id] and #queue < 96 then
+            queue[#queue + 1] = id
+            seen[id] = true
+        end
+    end
+    enqueue(anchor)
+    enqueue(entity.m_level_vertex_id)
+    local best, best_id, best_distance, best_score, closest
+    local checked, in_range = 0, 0
+    local desired = math.min(1.5, max_range * 0.8)
+    while checked < #queue do
+        checked = checked + 1
+        local id = queue[checked]
+        local point = level.vertex_position(id)
+        if point and level.vertex_id(point) == id then
+            local distance = point:distance_to(origin)
+            if distance <= max_range + 1.5 then
+                closest = not closest and distance or math.min(closest, distance)
+                for side = 0, 3 do enqueue(level.vertex_link(id, side)) end
+                if distance >= 0.5 and distance <= max_range then
+                    in_range = in_range + 1
+                    local score = math.abs(distance - desired)
+                    if not state.tried[id] and point:distance_to(current) >= 0.25 and
+                        (not best_score or score < best_score or (score == best_score and id < best_id)) then
+                        best, best_id, best_distance, best_score = point, id, distance, score
+                    end
+                end
+            end
+        end
+    end
+    return best, best_id, best_distance, anchor, checked, in_range, closest
+end
+
+local function approach(actor, entity, origin, purpose, max_range)
+    if not current_map(entity) then status("waiting-local-" .. purpose); return end
+    local state = moves[purpose] or { count = 0, tried = {} }
+    local now = time_global()
+    if state.when and now - state.when < 1800 then return end
+    if state.count >= 4 then refuse("placement-did-not-reach-" .. purpose); return end
+    local point, id, distance, anchor, checked, in_range, closest =
+        plan_approach(entity, origin, actor:position(), state, max_range)
+    write("approach", table.concat({run, epoch, purpose, anchor or "-", entity.m_level_vertex_id or "-",
+        checked, in_range, closest and math.floor(closest * 100) or "-", id or "-",
+        distance and math.floor(distance * 100) or "-"}, " ") .. "\n")
+    if not point then refuse("no-safe-graph-point-" .. purpose); return end
+    state.count, state.when, state.tried[id] = state.count + 1, now, true
+    moves[purpose] = state
+    pickup_candidate, candidate_at = nil, nil
+    actor:set_actor_position(point, false, false)
+    status("positioned-near-" .. purpose)
+    return true
+end
+
+local function ground_entity()
+    local entity = alife():object(medusa_id)
+    return entity and entity.parent_id == 65535 and entity:section_name() == "af_medusa" and current_map(entity) and entity
+end
+
+local function record_detector(actor, detector, slot, active, critical, enabled)
+    local line = table.concat({run, epoch, detector_id, inventory.detector, slot and slot:id() or "-",
+        actor:active_slot(), active and active:id() or "-", detector:get_state(),
+        inventory_condition(detector), math.floor(critical * 10000 + 0.5),
+        enabled and 1 or 0, show_attempts, battery_id or "-"}, " ")
+    if detector_status == line then return end
+    detector_status = line
+    write("detector", line .. "\n")
+end
+
+local function stock_charge(actor, detector, critical, now)
+    if battery_at then
+        if now - battery_at >= 3000 then refuse("stock-battery-transfer-not-confirmed")
+        else status("waiting-stock-battery-transfer") end
+        return
+    end
+    local section = item_device.device_battery
+    if type(section) ~= "string" or not item_device.dev_consumption[detector:section()] then
+        refuse("stock-detector-battery-path-unavailable")
+        return
+    end
+    local best, charge
+    actor:iterate_ruck(function(_, item)
+        if item:section() == section and owned(actor, item:id(), section) then
+            local value = item:condition()
+            if value >= critical and (not charge or value > charge) then best, charge = item, value end
+        end
+        return false
+    end, actor)
+    if not best then refuse("stock-detector-undercharged-no-owned-battery"); return end
+    battery_id, battery_at = best:id(), now
+    SendScriptCallback("ActorMenu_on_item_drag_drop", best, detector, EDDListType.iActorBag, EDDListType.iActorSlot)
+    status("waiting-stock-battery-transfer")
+end
+
+local function detector_ready(actor, now)
+    local detector = owned(actor, detector_id, "detector_simple")
+    if not detector then refuse("stock-detector-missing"); return false end
+    local slot = actor:item_in_slot(inventory.detector)
+    local active = actor:active_detector()
+    local needs_charge = ini_sys:r_bool_ex("detector_simple", "use_condition") == true
+    local critical = needs_charge and (ini_sys:r_float_ex("detector_simple", "power_critical") or 0.03) or 0
+    local enabled = not needs_charge or detector:is_device_enabled()
+    record_detector(actor, detector, slot, active, critical, enabled)
+    if slot and slot:id() ~= detector_id then refuse("detector-slot-occupied"); return false end
+    if not slot then
+        if not detector_slot_at then
+            detector_slot_at = now
+            actor:move_to_slot(detector, inventory.detector, true)
+        elseif now - detector_slot_at >= 3000 then
+            refuse("native-detector-slot-transfer-not-confirmed")
+            return false
+        end
+        status("waiting-detector-slot")
+        return false
+    end
+    if not enabled then refuse("stock-detector-disabled"); return false end
+    if needs_charge and detector:condition() < critical then stock_charge(actor, detector, critical, now); return false end
+    if battery_id and alife():object(battery_id) then
+        if now - battery_at >= 3000 then refuse("stock-battery-transfer-not-confirmed")
+        else status("waiting-stock-battery-consumption") end
+        return false
+    end
+    if active and active:id() ~= detector_id then refuse("unexpected-active-detector"); return false end
+    local state = detector:get_state()
+    if active and state == hud_idle then return true end
+    if actor:active_slot() ~= inventory.no_active or actor:active_item() then
+        if not holster_at then
+            holster_at = now
+            actor:activate_slot(inventory.no_active)
+        elseif now - holster_at >= 5000 then
+            refuse("weapon-holster-did-not-settle")
+            return false
+        end
+        status("waiting-weapon-holster-for-detector")
+        return false
+    end
+    draw_started = draw_started or now
+    if state == hud_hidden and (not show_at or now - show_at >= 2200) then
+        if show_attempts >= 3 then refuse("native-detector-remained-hidden"); return false end
+        show_attempts, show_at = show_attempts + 1, now
+        actor:show_detector(false)
+    elseif state ~= hud_hidden and now - (show_at or draw_started) >= 5000 then
+        refuse("native-detector-animation-did-not-settle")
+        return false
+    end
+    status(state == hud_hidden and "waiting-native-detector-draw" or "waiting-native-detector-animation")
+    return false
+end
+
+local function try_pickup(actor, entity, now)
+    local live = level.object_by_id(medusa_id)
+    if not live then
+        if actor:position():distance_to(entity.position) <= 3 then
+            status("waiting-for-native-medusa-to-come-online")
+        else
+            approach(actor, entity, entity.position, "medusa-online", 3)
+        end
+        return
+    end
+    local origin = live:center()
+    if actor:position():distance_to(origin) > 2 then
+        approach(actor, entity, origin, "medusa", 1.95)
+        return
+    end
+    if not detector_ready(actor, now) then return end
+    local target = level.get_target_obj()
+    local in_camera = target and target:id() == medusa_id and level.get_target_dist() <= 3.4
+    local stock_candidate = pickup_candidate == medusa_id and candidate_at and now >= candidate_at and now - candidate_at <= 500
+    if not in_camera or not stock_candidate then
+        local dir = vector():set(origin):sub(device().cam_pos)
+        actor:set_actor_direction(-dir:getH(), -math.atan2(dir.y, math.sqrt(dir.x * dir.x + dir.z * dir.z)))
+        aim_at = aim_at or now
+        if now - aim_at > 2200 and approach(actor, entity, origin, "medusa", 1.95) then
+            aim_at = nil
+        elseif not failed then
+            status(in_camera and "waiting-for-stock-pickup-candidate" or "waiting-for-camera-target")
+        end
+        return
+    end
+    if live:section() ~= "af_medusa" or live:parent() or not bind_stalker_ext.actor_on_item_before_pickup(live) then
+        refuse("native-pickup-ineligible")
+        return
+    end
+    audit("pickup", medusa_id)
+    pickup = true
+    actor:take_item(live)
+    status("waiting-native-take-receipt")
+end
+
+local function try_pack(actor, raw_item)
+    local artifact = ruck(actor, "af_medusa", medusa_id)
+    if not artifact then status("waiting-artefact-in-ruck"); return end
+    local box = ruck(actor, "lead_box", box_id)
+    if not box then refuse("stock-lead-box-not-in-ruck"); return end
+    if actor:object("af_medusa_lead_box") or raw_item:id() ~= medusa_id then refuse("unexpected-medusa-packing-input"); return end
+    carried_condition = inventory_condition(artifact)
+    audit("pack", box_id)
+    pack = true
+    itms_manager.ActorMenu_on_item_drag_drop(artifact, box, EDDListType.iActorBag, EDDListType.iActorBag)
+    status("waiting-stock-packed-item")
+end
+
+local function try_return(actor, now)
+    local id = get_story_object_id(fanatic)
+    local entity = id and get_object_story_id(id) == fanatic and get_story_se_object(fanatic)
+    if not current_map(entity) then status("waiting-fanatic-story-entity"); return end
+    local npc = level.object_by_id(id)
+    local origin = npc and npc:position() or entity.position
+    if not npc or actor:position():distance_to(origin) > 4 then
+        approach(actor, entity, origin, "fanatic", 3.4)
+        return
+    end
+    if not npc:alive() or not npc:is_talk_enabled() or npc:is_talking() or actor:is_talking() then
+        status("waiting-fanatic-talk"); return
+    end
+    if not dialogs_mlr.has_1_11_af_medusa_kmb(npc, actor) then refuse("stock-boxed-medusa-predicate"); return end
+    actor:hide_detector(true)
+    audit("dialogue", id)
+    talk = now
+    npc:set_start_dialog(dialog)
+    local ok, err = pcall(function() actor:run_talk_dialog(npc, false) end)
+    npc:restore_default_start_dialog()
+    assert(ok, err)
+    local partner = actor:get_talking_npc()
+    if not partner or partner:id() ~= id then refuse("native-medusa-talk-did-not-open") end
+end
+
+local function take_callback(item)
+    if item:id() ~= medusa_id or item:section() ~= "af_medusa" then return end
+    if mode ~= "drive" or not pickup or picked then refuse("unexpected-native-take-callback"); return end
+    picked = true
+    audit("taken", medusa_id)
+end
+
+local function info_callback(_, info)
+    if info ~= done_info then return end
+    if mode ~= "drive" or not talk or informed then refuse("unexpected-medusa-dialogue-info"); return end
+    informed = true
+    audit("info")
+end
+
+local function update()
+    if failed then return end
+    local now = time_global()
+    if last and now >= last and now - last < 150 then return end
+    last = now
+    local actor = db.actor
+    if not actor or not level.present() or device().precache_frame > 0 then status("waiting-live-actor"); return end
+    if actor:id() ~= actor_id or not actor:alive() or level.name() ~= map or
+        has_alife_info("esc_2_12_stalker_fanat_death") then refuse("actor-or-fanatic-unavailable"); return end
+    if not has_alife_info("fanat_training_anomaly_reached_done") or
+        has_alife_info("fanat_training_back_to_village_done") then refuse("wrong-stock-tutorial-state"); return end
+    if mode == "restore" then
+        local item = owned(actor, expected_boxed, "af_medusa_lead_box")
+        local original = alife():object(medusa_id)
+        if not item or not has_alife_info(done_info) or (original and original:section_name() == "af_medusa") then
+            refuse("restored-boxed-medusa-or-dialogue-missing"); return
+        end
+        frame(actor, "returned", "task_fanat_training_1_6", village, item)
+        return
+    end
+    if not pickup then
+        local entity = ground_entity()
+        if not entity or actor:object("af_medusa") or actor:object("af_medusa_lead_box") or has_alife_info(done_info) then
+            refuse("checkpoint-ground-medusa-mismatch"); return
+        end
+        if not box_id then
+            local box = ruck(actor, "lead_box")
+            local slot = actor:item_in_slot(inventory.detector)
+            local detector = slot and slot:section() == "detector_simple" and slot or actor:object("detector_simple")
+            if not box or not detector or not owned(actor, detector:id(), "detector_simple") then
+                refuse("stock-detector-or-lead-box-missing"); return
+            end
+            box_id, detector_id = box:id(), detector:id()
+        end
+        if frame(actor, "ground", "task_fanat_training_1_9", "-") and armed("pickup") then try_pickup(actor, entity, now) end
+        return
+    end
+    if not pack then
+        local item = owned(actor, medusa_id, "af_medusa")
+        if not item or not picked then return end
+        if frame(actor, "carried", "task_fanat_training_1_10", "-", item) and armed("pack") then try_pack(actor, item) end
+        return
+    end
+    if not boxed_id then
+        local item = ruck(actor, "af_medusa_lead_box")
+        if not item or alife():object(medusa_id) or alife():object(box_id) then return end
+        if math.abs(inventory_condition(item) - carried_condition) > 2 then refuse("stock-boxing-changed-condition"); return end
+        boxed_id = item:id()
+        audit("boxed", boxed_id)
+    end
+    local item = owned(actor, boxed_id, "af_medusa_lead_box")
+    if not item then refuse("boxed-medusa-owner-changed"); return end
+    if not talk then
+        if frame(actor, "boxed", "task_fanat_training_1_8", fanatic, item) and armed("return") then try_return(actor, now) end
+        return
+    end
+    if not closed then
+        if informed and companion and has_alife_info(done_info) then
+            if actor:is_talking() then actor:stop_talk() end
+            closed = true
+            audit("closed")
+        elseif now - talk > 12000 then refuse("native-medusa-dialogue-incomplete")
+        else status("waiting-stock-medusa-phrase") end
+    end
+    if closed then frame(actor, "returned", "task_fanat_training_1_6", village, item) end
+end
+
+function on_game_start()
+    if installed then return end
+    installed = true
+    local raw = assert(read("worker-epoch", 30))
+    epoch = raw:match("^(%d+)\n$")
+    assert(epoch and #epoch == 29)
+    if read("training-medusa-audit", 4096) then refuse("lua-vm-restarted"); return end
+    local header = assert(read("training-medusa-scope", 96))
+    local actor, medusa, boxed = header:match("^" .. run .. " " .. epoch .. " (%d+) (%d+) ([%d-]+)\n$")
+    actor_id, medusa_id, expected_boxed = tonumber(actor), tonumber(medusa), tonumber(boxed)
+    assert(actor_id and actor_id < 65535 and medusa_id and medusa_id < 65535 and medusa_id ~= actor_id and
+        ((mode == "drive" and boxed == "-") or (mode == "restore" and expected_boxed and expected_boxed < 65535)))
+    audit("ready", mode)
+    local stock = assert(dialogs_axr_companion.become_actor_companion)
+    dialogs_axr_companion.become_actor_companion = function(first, second, id, phrase, ...)
+        if id ~= dialog then return stock(first, second, id, phrase, ...) end
+        local npc = get_story_object(fanatic)
+        local participants = npc and first and second and
+            ((first:id() == actor_id and second:id() == npc:id()) or
+             (second:id() == actor_id and first:id() == npc:id()))
+        if mode ~= "drive" or not talk or not informed or companion or tostring(phrase) ~= "1" or not participants then
+            refuse("unexpected-stock-companion-effect")
+        else
+            audit("companion")
+            stock(first, second, id, phrase, ...)
+            companion = true
+            return
+        end
+        return stock(first, second, id, phrase, ...)
+    end
+    RegisterScriptCallback("actor_on_item_take", take_callback)
+    RegisterScriptCallback("actor_on_info_callback", info_callback)
+    if mode == "drive" then
+        RegisterScriptCallback("actor_on_update_pickup", function(item)
+            pickup_candidate = item and item:id()
+            candidate_at = time_global()
+        end)
+    end
+    RegisterScriptCallback("actor_on_update", function()
+        local ok, error_message = pcall(update)
+        if not ok then
+            printf("ZONEM_TRAINING_MEDUSA %s %s", run, tostring(error_message):sub(1, 240))
+            refuse("native-callback-error")
+        end
+    end)
+end

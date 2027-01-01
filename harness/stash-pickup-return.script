@@ -1,0 +1,169 @@
+-- Disposable stock return control. The stock handler owns release and creation.
+local version, prefix = "STASHRETURN1", "stash-pickup-return-"
+local state_key = "zonem_stash_pickup_return_v1"
+local last, tick, registered
+
+local function path(name) return getFS():update_path("$app_data_root$", "zonem/" .. name) end
+local function read(name, limit)
+    local f=io.open(path(name),"rb")
+    if not f then return end
+    local raw=f:read(limit+1) or ""
+    f:close()
+    if #raw<=limit then return raw end
+end
+local function hex(s,n) return s and #s==n and s:match("^[a-f0-9]+$") end
+local function uuid(s)
+    return s and #s==36 and s:sub(15,15)=="4" and s:sub(20,20):match("[89ab]")
+        and s:sub(9,9)=="-" and s:sub(14,14)=="-" and s:sub(19,19)=="-" and s:sub(24,24)=="-"
+        and #s:gsub("%-","")==32 and s:match("^[a-f0-9%-]+$")
+end
+local function native_id(id) return type(id)=="number" and id>=0 and id<=65534 and id%1==0 end
+local function near(a,b,d)
+    return a and b and (a.x-b.x)^2+(a.y-b.y)^2+(a.z-b.z)^2<=d^2
+end
+
+local function decode()
+    local flag=read(prefix.."flag",384)
+    if not flag then return end
+    local boot,lease,world,stash,box,name,section,operation=flag:match(
+        "^"..version.." (%d+) (%S+) (%S+) (%S+) (%d+) ([A-Za-z0-9_.%-]+) (itm_backpack) (%S+)\n$")
+    if not boot or #boot~=29 or not hex(lease,32) or not hex(world,32) or not uuid(stash) or #box>5
+        or #name>96 or not uuid(operation) or level.name()~="l01_escape" or read("worker-level.txt",80)~="l01_escape\n"
+        or read("worker-epoch.txt",32)~=boot.."\n" then return end
+    box=tonumber(box)
+    if not native_id(box) then return end
+    local raw=read(prefix.."request.txt",384)
+    if not raw then return end
+    local e,l,nonce,action,id=raw:match("^"..version.." (%S+) (%S+) (%S+) (%a+) (%S+)\nEND\n$")
+    if e~=boot or l~=lease or id~=operation or not hex(nonce,32) or (action~="execute" and action~="audit") then return end
+    return {boot=boot,lease=lease,nonce=nonce,operation=operation,world=world,stash=stash,box=box,boxName=name,section=section,action=action}
+end
+
+local function inventory(sim,actor,section)
+    local items,count,bad={},0,false
+    actor:iterate_inventory(function(_,item)
+        if not item or item:section()~=section then return false end
+        local id,name=item:id(),item:name()
+        local se,parent=sim:object(id),item:parent()
+        if not native_id(id) or not name:match("^[A-Za-z0-9_.%-]+$") or #name>96 or items[id]
+            or not se or se.id~=id or se:name()~=name or se:section_name()~=section or se.parent_id~=actor:id()
+            or not parent or parent:id()~=actor:id() then bad=true; return true end
+        items[id]=name
+        count=count+1
+        if count>64 then bad=true end
+        return bad
+    end,actor)
+    if not bad then return items,count end
+end
+
+local function has_children(sim,id)
+    local found=false
+    sim:iterate_objects(function(se)
+        if se.parent_id==id then found=true; return true end
+        return false
+    end)
+    return found
+end
+
+local function empty_box(sim,actor,state,scope)
+    local world=state.zonem_worker_stash_world_v1
+    local row=world and world.id==scope.world and world.records and world.records[scope.stash]
+    local se=sim:object(scope.box)
+    local live=level.object_by_id(scope.box)
+    local saved=state.se_object and state.se_object[scope.box]
+    if not row or row.state~="ready" or row.map~=level.name() or row.nativeId~=scope.box or row.name~=scope.boxName
+        or not se or se.id~=scope.box or se.parent_id~=65535 or se:section_name()~="inv_backpack" or se:name()~=row.name
+        or not IsInvbox(nil,se:clsid()) or not live or live:id()~=scope.box or live:section()~="inv_backpack"
+        or live:name()~=row.name or live:parent() or not IsInvbox(live)
+        or not saved or saved.name~=row.name or saved.zonem_worker_stash_v1~=scope.world..":"..scope.stash
+        or not near(se.position,row.position,0.5) or not near(live:position(),se.position,0.25)
+        or not near(actor:position(),live:position(),3) or live:is_inv_box_empty()~=true then return end
+    local online_child=false
+    live:iterate_inventory_box(function() online_child=true; return true end,live)
+    if not online_child and not has_children(sim,scope.box) then return live end
+end
+
+local function same(row,scope,actor)
+    return row and row.operation==scope.operation and row.world==scope.world and row.stash==scope.stash
+        and row.box==scope.box and row.boxName==scope.boxName and row.section==scope.section and row.actor==actor:id()
+end
+
+local function observe(sim,actor,state,scope,row)
+    if sim:object(scope.box) or level.object_by_id(scope.box) or has_children(sim,scope.box)
+        or (state.player_created_stashes and state.player_created_stashes[scope.box]~=nil) then return end
+    local items,count=inventory(sim,actor,scope.section)
+    if not items or count~=row.before+1 then return end
+    -- Array entries are safe in the Marshal companion even for sparse native IDs.
+    for _,old in ipairs(row.items) do
+        if items[old.id]~=old.name then return end
+        items[old.id]=nil
+    end
+    local id,name=next(items)
+    if id and id~=scope.box and not next(items,id) then return id,name,count end
+end
+
+local function answer(row,count)
+    return table.concat({"RETURNED",row.actor,row.box,row.returned,row.name,row.section,row.before,count,row.origin}," ")
+end
+
+local function execute(scope,actor,sim)
+    local state=alife_storage_manager.get_state()
+    local row=state[state_key]
+    if row and not same(row,scope,actor) then return "unverified" end
+    if row and row.phase=="verified" then
+        local id,name,count=observe(sim,actor,state,scope,row)
+        if id~=row.returned or name~=row.name then return "unverified" end
+        local original=scope.boot==row.origin and scope.nonce==row.dispatchNonce
+        return (scope.action=="audit" or original) and "verified" or "replayed",answer(row,count)
+    end
+    if scope.action=="audit" then return "unverified" end
+    if not row then
+        local box=empty_box(sim,actor,state,scope)
+        local items,count=inventory(sim,actor,scope.section)
+        local stock=state.player_created_stashes
+        if not box or not items or (stock and stock[scope.box]~=nil and stock[scope.box]~=scope.section)
+            or not item_backpack or type(item_backpack.actor_on_item_take_from_box)~="function" then return "unverified" end
+        row={operation=scope.operation,world=scope.world,stash=scope.stash,box=scope.box,boxName=scope.boxName,section=scope.section,actor=actor:id(),
+            before=count,items={},phase="dispatching",origin=scope.boot,dispatchNonce=scope.nonce}
+        for id,name in pairs(items) do row.items[#row.items+1]={id=id,name=name} end
+        state[state_key]=row
+        -- This worker's placement kept server provenance, rather than the SP
+        -- map-marker table. Restore only the paid stock section for this box.
+        state.player_created_stashes=stock or {}
+        state.player_created_stashes[scope.box]=scope.section
+        tick=time_global()
+        item_backpack.actor_on_item_take_from_box(box,nil)
+        return
+    end
+    if row.phase~="dispatching" or scope.boot~=row.origin or not tick or time_global()<=tick then return end
+    local id,name,count=observe(sim,actor,state,scope,row)
+    if not id then return end
+    row.returned,row.name,row.phase=id,name,"verified"
+    return "verified",answer(row,count)
+end
+
+local function step()
+    if not USE_MARSHAL then return end
+    local scope=decode()
+    local actor=db and db.actor
+    if not scope or not actor or not actor.afterFirstUpdate or not actor:alive() or not alife() then return end
+    local key=scope.lease..scope.nonce
+    if last==key then return end
+    local ok,status,body=pcall(execute,scope,actor,alife())
+    if not ok then status,body="unverified",nil end
+    if not status then return end
+    local f=io.open(path(prefix.."output.txt"),"wb")
+    if not f then return end
+    local header=table.concat({version,scope.boot,scope.lease,scope.nonce,scope.operation,status}," ")
+    local wrote=f:write(header,"\n",body and body.."\n" or "","END\n")
+    local closed=f:close()
+    if wrote and closed then last=key end
+end
+
+function on_game_start()
+    if registered then return end
+    registered=true
+    RegisterScriptCallback("actor_on_update",step)
+    RegisterScriptCallback("on_game_load",function() last,tick=nil,nil end)
+    RegisterScriptCallback("actor_on_net_destroy",function() last,tick=nil,nil end)
+end

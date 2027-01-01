@@ -74,6 +74,8 @@ async function fingerprint(path,cap,{unique=true,signal}={}) {
   return {size,sha256:hash.digest('hex')};
 }
 
+export { fingerprint as fingerprintPickupArtifact };
+
 function generation(saved,needsMarshal) {
   const valid = part=>Number.isSafeInteger(part?.size) && part.size>0 && part.size<=512*1024*1024 &&
     typeof part.sha256==='string' && sha.test(part.sha256);

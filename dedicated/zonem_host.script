@@ -101,7 +101,12 @@ local function target_step(now)
     if seq then
         target_seq,target_time,target_rows,target_revision=seq,now,rows,revision
     end
-    local peers=target_rows and now>=target_time and now-target_time<=1600 and target_rows or {}
+    if target_rows and (now<target_time or now-target_time>1600) then
+        -- Keep the revision fence after expiry so a frozen frame cannot come
+        -- back into scope when the worker clock moves backwards.
+        target_rows,target_time,target_revision=nil,nil,nil
+    end
+    local peers=target_rows or {}
     if seq or (scheduled_peers and #peers == 0) then
         scheduled_peers = schedule_peers(peers)
     end
