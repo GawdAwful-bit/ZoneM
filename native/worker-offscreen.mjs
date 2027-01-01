@@ -39,6 +39,19 @@ bool IsZoneMOffscreenWorker()
     return enabled;
 }
 
+// Keep the reported mode, initial target and any reset on one private size.
+static bool ZoneMCompactSurface(RECT& rect)
+{
+    static const bool enabled = [] {
+        wchar_t setting[2] = {};
+        return IsZoneMOffscreenWorker() && IsZoneMWarpWorker() &&
+            GetEnvironmentVariableW(L"ZONEM_WORKER_SMALL_SURFACE", setting, 2) == 1 && setting[0] == L'1';
+    }();
+    if (!enabled) return false;
+    rect = RECT{0, 0, 640, 360};
+    return true;
+}
+
 void RequireZoneMOffscreen(HRESULT result, const char* stage)
 {
     if (SUCCEEDED(result)) return;
@@ -65,6 +78,22 @@ ID3D11Texture2D* GetZoneMOffscreenColor()
     if (offscreen) RequireZoneMOffscreen(warp ? S_OK : E_INVALIDARG, "warp-required");
     if (warp)
         RequireZoneMSoftware(g_screenmode == 0 && !ps_r4_hdr10_on ? S_OK : E_INVALIDARG, "windowed-sdr-required");`],
+    ['        RequireZoneMSoftware(GetClientRect(_hw->m_hWnd, &rect) && rect.right > rect.left && rect.bottom > rect.top',
+      '        RequireZoneMSoftware(ZoneMCompactSurface(rect) || (GetClientRect(_hw->m_hWnd, &rect) && rect.right > rect.left && rect.bottom > rect.top)'],
+    ['void CHW::selectResolution(u32& dwWidth, u32& dwHeight, BOOL bWindowed)\n{\n    fill_vid_mode_list(this);',
+      `void CHW::selectResolution(u32& dwWidth, u32& dwHeight, BOOL bWindowed)
+{
+    fill_vid_mode_list(this);
+#ifdef USE_DX11
+    RECT compact{};
+    if (ZoneMCompactSurface(compact))
+    {
+        dwWidth = static_cast<u32>(compact.right);
+        dwHeight = static_cast<u32>(compact.bottom);
+        Log("${tag} small-surface");
+        return;
+    }
+#endif`],
     ['    // create swapchain\n    if (warp)', `    // create swapchain only for presenting modes
     if (offscreen)
         RequireZoneMOffscreen(!m_pSwapChain ? S_OK : E_FAIL, "unexpected-swapchain");

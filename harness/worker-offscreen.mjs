@@ -21,6 +21,7 @@ export function analyzeWorkerOffscreen(text) {
   let destroyed = false;
   let failure = null;
   const targets = [];
+  let smallSurface = false;
   for (const raw of text.split('\n')) {
     const line = raw.trim().replace(timestamp, (_match, mark) => mark ? '* ' : '');
     if (line.startsWith(softwareMarker + ' ')) {
@@ -47,7 +48,10 @@ export function analyzeWorkerOffscreen(text) {
       const [, pin, event, first, second, ...rest] = line.split(' ');
       if (pin !== enginePin || failure || destroyed || rest.length) throw Error('Invalid or mixed worker offscreen capture.');
       if (event === 'target' && featureLevel && dimensions(first) && dimensions(second) && targets.length < 256) {
+        if (smallSurface && (first !== '640' || second !== '360')) throw Error('Unexpected compact target size.');
         targets.push({ width: Number(first), height: Number(second) });
+      } else if (first === undefined && event === 'small-surface' && (smallSurface || !targets.length)) {
+        smallSurface = true;
       } else if (event === 'failure' && /^[a-z0-9-]{1,40}$/.test(first ?? '') && /^[0-9A-F]{8}$/.test(second ?? '')) {
         failure = { stage: first, hresult: second };
       } else if (first === undefined && event === 'capability-skipped' && !capabilitySkipped && !featureLevel) {
@@ -61,7 +65,7 @@ export function analyzeWorkerOffscreen(text) {
   }
   if (!featureLevel && !capabilitySkipped && !failure) throw Error('No offscreen device trace. Check the build and opt-in flags.');
   return {
-    pin: enginePin, featureLevel: featureLevel ?? null, capabilitySkipped, targets, frameEnded, mainLoop, steadyWorker, destroyed, failure,
+    pin: enginePin, featureLevel: featureLevel ?? null, capabilitySkipped, smallSurface, targets, frameEnded, mainLoop, steadyWorker, destroyed, failure,
     ready: !failure && mainLoop && frameEnded && steadyWorker && destroyed,
   };
 }

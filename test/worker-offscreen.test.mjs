@@ -67,7 +67,14 @@ test('offscreen applies last and preserves the complete software and precache st
   assert.match(hw, /if \(offscreen\)\s+RequireZoneMOffscreen\(!m_pSwapChain \? S_OK : E_FAIL, "unexpected-swapchain"\);\s+else if \(warp\)\s+{\s+RequireZoneMSoftware\(m_pFactory->CreateSwapChainForHwnd/);
   assert.match(hw, /if \(!IsZoneMOffscreenWorker\(\)\)\s+{\s+const HRESULT resized = m_pSwapChain->ResizeBuffers/);
   assert.match(hw, /if \(m_pSwapChain && !is_windowed\) \{\s+m_pSwapChain->SetFullscreenState/);
+  assert.match(hw, /IsZoneMOffscreenWorker\(\) && IsZoneMWarpWorker\(\) &&\s+GetEnvironmentVariableW\(L"ZONEM_WORKER_SMALL_SURFACE"/);
+  assert.match(hw, /ZoneMCompactSurface\(rect\) \|\| \(GetClientRect\(_hw->m_hWnd/);
+  assert.match(hw, /CHW::selectResolution[\s\S]+ZoneMCompactSurface\(compact\)[\s\S]+small-surface"\);\s+return;[\s\S]+GetClientRect\(Device\.m_hWnd/);
   assert.match(hw, /pDevice->CreateTexture2D\(&color, nullptr, &pBuffer\), "create-color"\);[\s\S]+CreateRenderTargetView\(pBuffer[\s\S]+CreateDepthStencilView\(pDepthStencil/);
+  for (const file of [probe, backend]) {
+    assert.doesNotMatch(file, /ZoneMCompactSurface/);
+    assert.match(file, /extern void RequireZoneMOffscreen\(HRESULT result, const char\* stage\);/);
+  }
   assert.match(probe, /if \(IsZoneMOffscreenWorker\(\)\)\s+{[\s\S]+capability-skipped"\);\s+return true;\s+}\s+HMODULE hD3D11/);
   assert.match(backend, /GetDeviceRemovedReason\(\), "device-removed"\);\s+return dsOK;[\s\S]+Present\(0, DXGI_PRESENT_TEST\)/);
   assert.match(backend, /!IsZoneMOffscreenWorker\(\) &&\n#endif\n\s+!Device.m_SecondViewport[\s\S]+m_pSwapChain->Present\(present_interval/);
@@ -85,6 +92,12 @@ const complete = software('device-created software B100') + event('target 640 48
 test('offline trace requires real WARP, a texture-backed frame, steady simulation and teardown', () => {
   const report = analyzeWorkerOffscreen(event('capability-skipped') + complete + event('target 800 600') + event('destroyed'));
   assert.equal(report.ready, true);
+  assert.equal(report.smallSurface, false);
+  const compact = event('small-surface') + complete.replace('640 480', '640 360');
+  const reset = analyzeWorkerOffscreen(compact + event('small-surface') + event('target 640 360') + event('destroyed'));
+  assert.equal(reset.ready && reset.smallSurface, true);
+  assert.throws(() => analyzeWorkerOffscreen(compact + event('target 1280 720')), /compact target/);
+  assert.throws(() => analyzeWorkerOffscreen(event('small-surface') + complete), /compact target/);
   assert.deepEqual(report.targets, [{ width: 640, height: 480 }, { width: 800, height: 600 }]);
   assert.equal(analyzeWorkerOffscreen(complete).ready, false);
   assert.equal(analyzeWorkerOffscreen(complete + event('failure device-removed 887A0005')).ready, false);
