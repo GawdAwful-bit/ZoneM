@@ -1160,8 +1160,16 @@ try {
       writeFileSync(join(a.dir,'aid-target.txt'),b.id);
       await issue(a,'aimally');
       await check('rescuer aims at the named wounded skeleton',()=>{
-        const file=join(a.dir,'aid-test.txt');
-        return existsSync(file) && readFileSync(file,'utf8').startsWith('aim '+b.id+' ');
+        const read = name => {
+          try { return readFileSync(join(a.dir,name),'utf8').slice(0,512); }
+          catch (e) { if (e.code !== 'ENOENT') throw e; }
+        };
+        const status = read('aid-test.txt');
+        if (!result.aidAim || result.aidAim.status !== status) {
+          result.aidAim = { status, hint:read('aid-hint.txt'), animation:read('animations.txt') };
+          console.log('Native aid target',JSON.stringify(result.aidAim));
+        }
+        return status?.startsWith('aim '+b.id+' ');
       },5000);
       await sleep(350);
       const readHint=()=>existsSync(join(a.dir,'aid-hint.txt'))?readFileSync(join(a.dir,'aid-hint.txt'),'utf8'):'';

@@ -1976,7 +1976,7 @@ local function native_step(lvl,now)
     local treatment
     local body,items,outcome=nil,{},nil
     local sound_poses=shot_sound_positions()
-    for line in data:gmatch('\n(u [^\n]+)') do
+    for line in data:gmatch('[^\n]+') do
         local t={}
         for v in line:gmatch('%S+') do t[#t+1]=v end
         if t[1]=='n' then
