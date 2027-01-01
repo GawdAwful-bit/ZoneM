@@ -8,8 +8,12 @@ const MAX_SECTIONS = 128 * 1024;
 const MAX_CHUNKS = 65536;
 const MAX_POSITION = 100000;
 const SOURCE_RADIUS = 18;
+const SOURCE_CONTACT_MARGIN = 2;
 const HANDOFF_RADIUS = 2;
 const UNLINKED_RADIUS = 6;
+const RECOVERY_RADIUS = 8;
+const RECOVERY_HEIGHT = 1;
+const RECOVERY_PAIR = ['esc_space_restrictor_to_garbage_1', 'gar_space_restrictor_to_escape_1'];
 const identifier = /^[a-zA-Z0-9_-]{1,128}$/;
 const levelName = /^[a-z0-9_]{1,64}$/;
 
@@ -151,6 +155,7 @@ function iniSections(text) {
 
 function readShapes(reader) {
   const count = reader.u8();
+  const shapes = [];
   let reach = 0;
   for (let i = 0; i < count; i++) {
     const type = reader.u8();
@@ -159,21 +164,55 @@ function readShapes(reader) {
       const radius = reader.float();
       if (radius < 0) reader.fail('negative shape radius');
       reach = Math.max(reach, norm(offset) + radius);
+      shapes.push({ offset, radius });
     } else if (type === 1) {
       const a = reader.vector(), b = reader.vector(), c = reader.vector();
       const offset = reader.vector();
       const corners = [1, -1].flatMap((s) => [1, -1].map((t) =>
         Math.hypot(a.x + s * b.x + t * c.x, a.y + s * b.y + t * c.y, a.z + s * b.z + t * c.z)));
       reach = Math.max(reach, norm(offset) + Math.max(...corners) / 2);
+      const planes = [plane(a, b, c), plane(b, c, a), plane(c, a, b)];
+      if (planes.every(Boolean)) shapes.push({ offset, planes });
     } else {
       reader.fail('unsupported shape');
     }
   }
-  return reach;
+  return { reach, shapes };
 }
 
 const norm = ({ x, y, z }) => Math.hypot(x, y, z);
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+const difference = (a, b) => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z });
+const dot = (a, b) => a.x * b.x + a.y * b.y + a.z * b.z;
+
+function plane(axis, a, b) {
+  const cross = { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x };
+  const length = norm(cross);
+  if (!length) return;
+  const normal = { x: cross.x / length, y: cross.y / length, z: cross.z / length };
+  const half = Math.abs(dot(axis, normal)) / 2;
+  if (half > 1e-6) return { normal, half };
+}
+
+function contactVolume(origin, angles, shapes) {
+  // Invert the spawn object's orthonormal setXYZ rotation by transposing
+  // its basis. Shape offsets and box planes are stored in that local frame.
+  const sh = Math.sin(angles.y), ch = Math.cos(angles.y);
+  const sp = Math.sin(angles.x), cp = Math.cos(angles.x);
+  const sb = Math.sin(angles.z), cb = Math.cos(angles.z);
+  const i = { x: ch * cb - sp * sh * sb, y: -cp * sb, z: sp * ch * sb + sh * cb };
+  const j = { x: sp * sh * cb + ch * sb, y: cp * cb, z: sh * sb - sp * ch * cb };
+  const k = { x: -cp * sh, y: sp, z: cp * ch };
+  return (pose) => {
+    const delta = difference(pose, origin);
+    const point = { x: dot(delta, i), y: dot(delta, j), z: dot(delta, k) };
+    return shapes.some(({ offset, planes, radius }) => {
+      const rel = difference(point, offset);
+      return planes ? planes.every(({ normal, half }) => Math.abs(dot(rel, normal)) <= half + SOURCE_CONTACT_MARGIN)
+        : norm(rel) <= radius + SOURCE_CONTACT_MARGIN;
+    });
+  };
+}
 
 function readSpawns(bytes, settings, graph, levels) {
   const outer = chunks(bytes, 'spawns');
@@ -193,7 +232,7 @@ function readSpawns(bytes, settings, graph, levels) {
     if (!identifier.test(name)) reader.fail('invalid entity name');
     reader.skip(2);
     const position = reader.vector();
-    reader.vector();
+    const rotation = reader.vector();
     reader.skip(10);
     const version = reader.u16();
     if (version !== 128) reader.fail('expected spawn packet version 128');
@@ -208,14 +247,15 @@ function readSpawns(bytes, settings, graph, levels) {
     state.skip(4);
     const custom = state.string(65535);
     state.skip(8);
-    const reach = readShapes(state);
+    const { reach, shapes } = readShapes(state);
     state.u8();
     const from = graph.locate(gameVertexId, levelVertexId);
-    if (!levels.has(from) || !reach) continue;
+    if (!levels.has(from) || !reach || !shapes.length) continue;
     const here = { level: from, ...position, levelVertexId, gameVertexId };
+    const contact = contactVolume(here, rotation, shapes);
     if (section === 'space_restrictor') {
       if (!prompts.has(name)) prompts.set(name, []);
-      prompts.get(name).push(here);
+      prompts.get(name).push({ here, contact });
       continue;
     }
 
@@ -235,7 +275,7 @@ function readSpawns(bytes, settings, graph, levels) {
     const reject = /^\[pt_move_if_reject\]\s*\r?\n\s*path\s*=\s*([a-zA-Z0-9_-]{1,128})\s*$/m.exec(custom)?.[1];
     const yaw = Math.atan2(Math.sin(angles.y), Math.cos(angles.y));
     native.push({
-      name, spawnId, from, to, here, reach, reject, silent: !!silent, graphPoint, available,
+      name, spawnId, from, to, here, reach, reject, silent: !!silent, graphPoint, available, contact,
       arrival: { level: to, ...arrivalPosition, levelVertexId: arrivalLevel, gameVertexId: arrivalGame, yaw },
     });
   }
@@ -272,12 +312,13 @@ function readPaths(bytes, wanted, graph) {
 
 function buildRoutes(settings, spawns, paths) {
   const routes = [];
+  const contacts = new Map();
   for (const [id, section] of settings) {
     const prompts = spawns.prompts.get(id) ?? [];
     const handoffs = paths.get(section.get('path')) ?? [];
-    const pairs = prompts.flatMap((trigger) => handoffs.filter((p) => p.level === trigger.level).map((p) => [trigger, p]));
+    const pairs = prompts.flatMap((prompt) => handoffs.filter((p) => p.level === prompt.here.level).map((p) => [prompt, p]));
     if (pairs.length !== 1) continue;
-    const [trigger, handoff] = pairs[0];
+    const [{ here: trigger, contact }, handoff] = pairs[0];
     const sameMap = spawns.native.filter((native) => native.from === trigger.level);
     const linked = sameMap.filter((native) => native.reject && native.reject === section.get('reject_path'));
     // The stock reject path disambiguates neighboring changers. When names differ, a
@@ -289,23 +330,34 @@ function buildRoutes(settings, spawns, paths) {
     if (candidates.length !== 1) continue;
     const native = candidates[0];
     if (!native.available) continue;
-    routes.push(Object.freeze({
+    const route = Object.freeze({
       id, changer: native.name, spawnId: native.spawnId, from: native.from, to: native.to,
       trigger: Object.freeze(trigger), handoff: Object.freeze(handoff), arrival: Object.freeze(native.arrival),
       nativeTrigger: Object.freeze(native.here), silent: native.silent, graphPoint: native.graphPoint,
-    }));
+    });
+    routes.push(route);
+    contacts.set(route, (pose) => contact(pose) || native.contact(pose));
   }
-  return Object.freeze(routes);
+  return { routes: Object.freeze(routes), contacts };
 }
 
 function isPose(pose) {
   return pose && [pose.x, pose.y, pose.z].every((v) => Number.isFinite(v) && Math.abs(v) <= MAX_POSITION);
 }
 
-function catalogue(levels, routes) {
+function catalogue(levels, { routes, contacts }) {
   const outgoing = new Map(levels.map((level) => [level, routes.filter((r) => r.from === level)]));
   const sourceDistance = (route, pose) => Math.min(distance(route.trigger, pose),
     distance(route.handoff, pose), distance(route.nativeTrigger, pose));
+  // This is the reciprocal stock pair covered by the mixed travel staging lanes.
+  const [out, back] = RECOVERY_PAIR.map((id) => routes.find((route) => route.id === id));
+  const recovery = out?.from === 'l01_escape' && out.to === 'l02_garbage' && back?.from === out.to && back.to === out.from
+    ? new Map([[out, back.arrival], [back, out.arrival]]) : new Map();
+  function atRecovery(route, pose) {
+    const anchor = recovery.get(route);
+    return anchor && Math.abs(pose.y - anchor.y) <= RECOVERY_HEIGHT &&
+      Math.hypot(pose.x - anchor.x, pose.z - anchor.z) <= RECOVERY_RADIUS;
+  }
   return Object.freeze({
     levels: Object.freeze([...levels]),
     routes,
@@ -316,7 +368,7 @@ function catalogue(levels, routes) {
       for (const route of outgoing.get(pose.level)) {
         if (route.to !== level) continue;
         const away = sourceDistance(route, pose);
-        if (away <= SOURCE_RADIUS && away < best) {
+        if (away <= SOURCE_RADIUS && away < best && (contacts.get(route)(pose) || atRecovery(route, pose))) {
           selected = route;
           best = away;
         }
@@ -326,7 +378,7 @@ function catalogue(levels, routes) {
     enteringChanger(pose, next) {
       if (!isPose(pose) || !isPose(next) || !outgoing.has(pose.level) ||
           (next.level !== undefined && next.level !== pose.level)) return false;
-      return outgoing.get(pose.level).some((route) => sourceDistance(route, pose) <= SOURCE_RADIUS &&
+      return outgoing.get(pose.level).some((route) => sourceDistance(route, pose) <= SOURCE_RADIUS && contacts.get(route)(pose) &&
         distance(route.handoff, next) < HANDOFF_RADIUS);
     },
   });

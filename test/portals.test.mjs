@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -48,15 +48,16 @@ function fixtureGraph() {
     ...maps, ...vertices, ...cross);
 }
 
-function spawnRecord(index, { section, name, source = 0, vertex = 1, x = 0, radius = 2, destination, reject, enabled = true }) {
+function spawnRecord(index, { section, name, source = 0, vertex = 1, x = 0, radius = 2, rotation = vec(),
+  shapes = [joinBytes(byte(0), vec(), float(radius))], destination, reject, enabled = true }) {
   const state = joinBytes(
     word(source), zeros(8), dword(vertex), zeros(4), str(reject ? `[pt_move_if_reject]\npath = ${reject}` : ''),
-    zeros(8), byte(1), byte(0), vec(), float(radius), byte(3),
+    zeros(8), byte(shapes.length), ...shapes, byte(3),
     ...(destination ? [word(destination.game), dword(destination.vertex), vec(destination.x), vec(0, 1.5),
       str(destination.level), str('arrival_graph_point'), byte(1), byte(Number(enabled)),
       str('invitation'), word(26)] : []),
   );
-  const packet = joinBytes(word(1), str(section), str(name), byte(0), byte(254), vec(x), vec(), zeros(10),
+  const packet = joinBytes(word(1), str(section), str(name), byte(0), byte(254), vec(x), rotation, zeros(10),
     word(128), zeros(4), word(0), word(index), word(state.length + 2), state);
   return tag(1, tag(0, joinBytes(word(packet.length), packet)));
 }
@@ -130,6 +131,29 @@ test('server validation rejects far, non-finite, wrong-map and forged placement 
   assert.equal(portals.enteringChanger(at('map_a', 0), { x: 20, y: Infinity, z: 0 }), false);
 });
 
+test('stock source admission respects rotated and displaced shapes and the native changer volume', () => {
+  const box = joinBytes(byte(1), vec(12), vec(0, 2), vec(0, 0, 2), vec(3));
+  const sphere = joinBytes(byte(0), vec(0, 0, 7), float(1));
+  const portals = parsePortals(fixture({
+    spawns: [
+      { ...prompt('forward', 0, 0), rotation: vec(0, Math.PI / 2), shapes: [box, sphere] },
+      changer('forward_changer', 0, 20, 1, 3, 70, 'forward_reject'),
+    ],
+    paths: [waypoint('forward_drop', 0, 20)],
+  }), config, options);
+  const handoff = at('map_a', 20);
+  // Departure from the rotated box, displaced sphere or native changer.
+  for (const close of [at('map_a', 0, 0, 9.5), at('map_a', -7), handoff]) {
+    assert.equal(portals.destination(close, 'map_b')?.x, 70);
+    assert.equal(portals.enteringChanger(close, handoff), true);
+  }
+  // Points near the origins or waypoint can still miss every stock shape.
+  for (const outside of [at('map_a', 9.5), at('map_a', 0, 4, 5), at('map_a', 14)]) {
+    assert.equal(portals.destination(outside, 'map_b'), undefined);
+    assert.equal(portals.enteringChanger(outside, handoff), false);
+  }
+});
+
 test('rejects ambiguous and disabled routes without substituting a nearby enabled map', () => {
   const fixtures = fixture({
     spawns: [prompt('forward', 0, 0), changer('to_b', 0, 20, 1, 3, 50, 'b_reject'),
@@ -182,4 +206,45 @@ test('rejects malformed input and production loader rejects modified stock bytes
   writeFileSync(sectionsPath, config);
   assert.throws(() => loadLevelCrossTable(spawnPath,'map_a'), /pinned stock Anomaly/);
   assert.throws(() => loadPortals({ spawnPath, sectionsPath, ...options }), /pinned stock Anomaly/);
+});
+
+const replayReport = process.env.ZONEM_PORTAL_SOURCE_REPORT;
+test('pinned stock source gate admits native approaches and preserves both verified recovery directions', { skip: !replayReport }, () => {
+  const { levels, scripted } = JSON.parse(readFileSync('.local/portal-batch/combined-coverage.json', 'utf8'));
+  const portals = loadPortals({ levels: Object.keys(levels), spawnPath: '.local/mapdata8/spawns/all.spawn',
+    sectionsPath: '.local/mapdata8/configs/sr_teleport_sections.ltx' });
+  assert.equal(portals.routes.length, scripted.length);
+  for (const route of portals.routes) {
+    assert.ok(portals.destination(route.trigger, route.to), route.id);
+    assert.ok(portals.enteringChanger(route.trigger, route.handoff), route.id);
+  }
+
+  const { ok, trace, evidence } = JSON.parse(readFileSync(replayReport, 'utf8'));
+  assert.equal(ok, true);
+  assert.equal(evidence.completed, 32);
+  let lastActor, prompts = 0;
+  for (const line of readFileSync(trace, 'utf8').trim().split(/\r?\n/)) {
+    const [, , type, time, level, id, ...values] = line.split(' ');
+    if (type === 'actor') lastActor = { time: Number(time), ...at(level, ...values.map(Number)) };
+    if (type !== 'prompt') continue;
+    const route = portals.routes.find((entry) => entry.id === id);
+    assert.ok(route, id);
+    assert.equal(lastActor?.level, level, id);
+    assert.ok(Number(time) - lastActor.time <= 500, id);
+    const prompt = at(level, ...values.slice(3).map(Number));
+    for (const pose of [lastActor, prompt]) {
+      assert.deepEqual(portals.destination(pose, route.to), route.arrival, id);
+      assert.ok(portals.enteringChanger(pose, route.handoff), id);
+    }
+    prompts++;
+  }
+  assert.equal(prompts, 32);
+
+  const out = portals.routes.find(({ id }) => id === 'esc_space_restrictor_to_garbage_1');
+  const back = portals.routes.find(({ id }) => id === 'gar_space_restrictor_to_escape_1');
+  const lane = at(out.from, 26.35, 16.52, 674.4);
+  assert.deepEqual(portals.destination(lane, out.to), out.arrival);
+  assert.equal(portals.enteringChanger(lane, out.handoff), false);
+  assert.equal(portals.destination({ ...lane, y: 18 }, out.to), undefined);
+  assert.deepEqual(portals.destination(out.arrival, back.to), back.arrival);
 });
