@@ -166,6 +166,24 @@ test('startup releases its own lock when the mailbox directory cannot be created
   );
 });
 
+test('only new simulation profiles select reduced texture detail',async t=>{
+  const {source,destination}=fixture(t);
+  const start=await mockWorker(t);
+  provisionWorker(source,destination);
+  const profile=join(destination,'appdata/zonem-user.ltx');
+  const custom='texture_lod 1\n';
+  for (const expected of [4,1]) {
+    const worker=await start(destination);
+    const settings=readFileSync(profile,'utf8');
+    assert.match(settings,new RegExp('^texture_lod '+expected+'$','m'));
+    if (expected===1) assert.equal(settings,custom);
+    const stopping=worker.stop();
+    worker.child.close(0);
+    await stopping;
+    if (expected===4) writeFileSync(profile,custom);
+  }
+});
+
 test('peer vision is confined to the requested worker and never mutates the process environment',async t=>{
   const {source,destination}=fixture(t);
   const start=await mockWorker(t);

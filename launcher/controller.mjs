@@ -305,7 +305,7 @@ export function stageWeaponShader(root, { terrain = false } = {}) {
   }
 }
 
-export function prepareGame(root) {
+export function prepareGame(root, { worker = false } = {}) {
   const app = join(root, 'appdata');
   mkdirSync(join(app, 'zonem_saves'), { recursive: true });
   mkdirSync(join(app, 'screenshots'), { recursive: true });
@@ -320,7 +320,8 @@ export function prepareGame(root) {
   if (!existsSync(video))
     writeFileSync(
       video,
-      'rs_screenmode windowed\nvid_mode 1280x720\ng_always_active on\nkeypress_on_start off\n',
+      'rs_screenmode windowed\nvid_mode 1280x720\ng_always_active on\nkeypress_on_start off\n' +
+        (worker ? 'texture_lod 4\n' : ''),
       { flag: 'wx' },
     );
   const settings = join(root, 'gamedata', 'configs', 'axr_options.ltx');

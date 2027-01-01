@@ -87,6 +87,7 @@ test('playtest starts fresh without using old native saves and restores configur
   mkdirSync(join(oldSave, '..'), { recursive: true });
   writeFileSync(oldSave, 'old native save');
   const { args, restore } = prepareGame(temp);
+  assert.doesNotMatch(readFileSync(join(temp, 'appdata/zonem-user.ltx'), 'utf8'), /texture_lod/);
   assert.deepEqual(args.slice(-3), ['-start', 'server(all/single/alife/new)', 'client(localhost)']);
   assert.ok(!payloadFiles.includes('client/checkpoint.mjs'));
   assert.ok(payloadFiles.includes('src/maps.mjs'));

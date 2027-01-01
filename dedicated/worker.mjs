@@ -444,7 +444,7 @@ export async function startWorker(root, { level = 'l01_escape', persist = false,
       writeFileSync(join(dir,'level-graph.bin'),loadLevelCrossTable(spawnPath,level),{flag:'wx'});
     }
     rmSync(join(game, 'zonem-fs.ltx'), { force: true });
-    boot = prepareGame(game);
+    boot = prepareGame(game, { worker: true });
     if (resume || level !== 'l01_escape') {
       const settings = join(configs, 'axr_options.ltx');
       const original = readFileSync(settings, 'utf8');
