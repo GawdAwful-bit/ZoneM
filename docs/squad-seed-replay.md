@@ -23,7 +23,7 @@ The calls to `openStoryWorld` use the copied native-derived roster and authority
 | Receiver, missing claim |  | 0 |
 | Receiver, canonical claim |  | 6, including the detached casualty |
 
-The unrelated control survived every case. Its target was cleared whenever the referenced tracked row was withheld. The reopen phase passed no seed argument and matched every installed-fence decision. The post-replay SQLite database retained two registrations, one casualty, the original authority revisions and one seed record. The observed output is in the [local replay report](../.local/squad-seed-replay-cohort330-verified/report.json).
+The unrelated control survived every case. Its target was cleared whenever the referenced tracked row was withheld. The reopen phase passed no seed argument and matched every installed-fence decision. The post-replay SQLite database retained two registrations, one casualty, the original authority revisions and one seed record. The command above writes a private report in the work directory.
 
 ## Remaining native evidence
 
