@@ -9,14 +9,14 @@ const container = {worldId:scope.worldId,level:scope.level,containerId,revision:
 const position = {level:scope.level,x:-222,y:-19,z:-160};
 const nativeFrame = scope.generation + ' 123 0 wpn_pm 8 32\nEND\n';
 
-function fixture() {
+function fixture(options) {
   let place;
   const seen = [];
   const stash = withStashViews({
     session() {}, reset() {}, rows: () => ['stash-session placeholder'],
     attach(_native,message) { if (place) message.stash = place; },
     receive(result) { seen.push(result); return result; },
-  });
+  },options);
   return {stash,seen,place(payload) { place = payload; }};
 }
 
@@ -79,4 +79,29 @@ test('a stock stash snapshot must match the selected container and current admis
   assert.equal(attach(stash),undefined);
   stash.reset();
   assert.equal(stash.open(containerId),undefined);
+});
+
+test('native interaction uses a current catalogue and emits only the correlated snapshot', () => {
+  const {stash} = fixture({interaction:true});
+  stash.session(scope);
+  const nearby = attach(stash);
+  assert.equal(nearby.action,'nearby');
+  const catalogue = {type:'stash-result',action:'nearby',request:nearby.request,ok:true,stashes:[{container,position}]};
+  assert(stash.receive(catalogue));
+  assert(stash.rows().includes(`stashv-box ${containerId} 0 -222 -19 -160`));
+  assert.equal(attach(stash,true,nativeFrame.replace('END',`stashv-use 1 ${randomUUID()}\nEND`)),undefined);
+  const use = nativeFrame.replace('END',`stashv-use 1 ${containerId}\nEND`);
+  const view = attach(stash,true,use);
+  assert.deepEqual(view,{action:'view',request:view.request,containerId});
+  assert.equal(attach(stash,true,use),undefined);
+  const item = {id:randomUUID(),section:'bandage',condition:0.8,revision:1,count:1,ammo:0};
+  const response = {type:'stash-result',action:'view',request:view.request,ok:true,container,position,items:[item]};
+  assert(stash.receive(response));
+  assert(stash.rows().includes(`stashv-open 1 ${containerId} 0 -222 -19 -160 1`));
+  assert(stash.rows().includes(`stashv-item ${item.id} 1 0.8 bandage`));
+  assert.equal(attach(stash,true,use),undefined);
+  attach(stash,false,use);
+  assert(!stash.rows().some(row => row.startsWith('stashv-')));
+  stash.session({...scope,generation:randomUUID()});
+  assert.equal(stash.receive(response),undefined);
 });

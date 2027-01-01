@@ -37,10 +37,18 @@ function readRows(values) {
 
 // Wrap the placement adapter passed to startBridge. Read-only requests are
 // transient and always yield the single scene stash field to placement.
-export function withStashViews(placement) {
-  if (!['reset','session','rows','attach','receive'].every(key => typeof placement?.[key] === 'function'))
-    throw Error('Stash views require an existing authenticated placement bridge');
-  let scope, pending;
+export function withStashViews(placement, { interaction = false } = {}) {
+  if (typeof interaction !== 'boolean') throw Error('Invalid stash interaction option');
+  if (placement === undefined ? !interaction :
+    !['reset','session','rows','attach','receive'].every(key => typeof placement?.[key] === 'function'))
+    throw Error('Stash views require an authenticated scene bridge');
+  let scope, pending, catalogue, presentation;
+  let serial = 0, lastIntent = 0, nextBrowse = 0;
+
+  function clearInteraction() {
+    catalogue = presentation = undefined;
+    serial = lastIntent = nextBrowse = 0;
+  }
 
   function request(action, containerId) {
     const now = performance.now();
@@ -56,30 +64,72 @@ export function withStashViews(placement) {
     open: (id) => matches(uuid,id) ? request('view',id) : undefined,
     reset() {
       scope = pending = undefined;
-      placement.reset();
+      clearInteraction();
+      placement?.reset();
     },
     session(active) {
-      placement.session(active);
+      placement?.session(active);
       if (!matches(world,active?.worldId) || !matches(uuid,active.characterId) ||
           !matches(level,active.level) || !matches(uuid,active.generation)) {
         scope = pending = undefined;
+        clearInteraction();
         return;
       }
-      if (!keys.every(key => active[key] === scope?.[key])) pending = undefined;
+      if (!keys.every(key => active[key] === scope?.[key])) {
+        pending = undefined;
+        clearInteraction();
+      }
       scope = Object.fromEntries(keys.map(key => [key,active[key]]));
     },
-    rows: () => placement.rows(),
+    rows() {
+      const lines = placement?.rows() ?? (scope ? [
+        ['stash-session',scope.generation,scope.worldId,scope.characterId,scope.level].join(' '),
+      ] : []);
+      const now = performance.now();
+      if (!interaction || !scope || !catalogue || now >= catalogue.expires) return lines;
+      const view = [['stashv-state',scope.generation,scope.worldId,scope.characterId,scope.level,catalogue.serial].join(' ')];
+      for (const {container,position:{x,y,z}} of catalogue.stashes)
+        view.push(['stashv-box',container.containerId,container.revision,x,y,z].join(' '));
+      if (presentation && now < presentation.expires) view.push(...presentation.lines);
+      return [...lines,...view];
+    },
     attach(native,message,now,canSend) {
-      placement.attach(native,message,now,canSend);
-      if (!pending || !scope || !canSend || message.stash || now >= pending.expires || now < pending.nextSend ||
-          !native.startsWith(scope.generation + ' ')) return;
+      placement?.attach(native,message,now,canSend);
+      if (!scope || !native.startsWith(scope.generation + ' ')) return;
+      if (!canSend) {
+        if (interaction) {
+          if (pending?.automatic || pending?.intent) pending = undefined;
+          catalogue = presentation = undefined;
+        }
+        return;
+      }
+      if (pending && now >= pending.expires) pending = undefined;
+      if (interaction) {
+        const rows = native.split('\n').filter(line => line.startsWith('stashv-'));
+        const match = rows.length === 1 && /^stashv-use ([1-9]\d{0,9}) ([a-f0-9-]{36})$/.exec(rows[0]);
+        if (match && +match[1] > lastIntent && catalogue && now < catalogue.expires &&
+            catalogue.stashes.some(row => row.container.containerId === match[2]) &&
+            (!pending || pending.automatic)) {
+          pending = undefined;
+          request('view',match[2]);
+          pending.intent = lastIntent = +match[1];
+          presentation = undefined;
+        }
+        if (!message.stash && !pending && now >= nextBrowse) {
+          request('nearby');
+          pending.automatic = true;
+          pending.expires = now + 1800;
+          nextBrowse = now + 850;
+        }
+      }
+      if (!pending || message.stash || now < pending.nextSend) return;
       if (JSON.stringify({...message,stash:pending.input}).length > 3900) return;
       message.stash = {...pending.input};
       pending.sent = true;
       pending.nextSend = now+1500;
     },
     receive(frame) {
-      if (!Object.hasOwn(frame ?? {},'action')) return placement.receive(frame);
+      if (!Object.hasOwn(frame ?? {},'action')) return placement?.receive(frame);
       if (!scope || !pending?.sent || performance.now() >= pending.expires || frame.type !== 'stash-result' ||
           frame.action !== pending.input.action || frame.request !== pending.input.request) return;
       const result = {type:frame.type,action:frame.action,request:frame.request,generation:scope.generation,ok:frame.ok};
@@ -95,6 +145,21 @@ export function withStashViews(placement) {
         if (!stash || stash.container.containerId !== pending.input.containerId || !items) return;
         Object.assign(result,stash,{items});
       } else return;
+      if (interaction) {
+        const expires = performance.now() + 2700;
+        if (frame.action === 'nearby') {
+          catalogue = {serial:++serial,expires,stashes:result.stashes ?? []};
+        } else if (pending.intent) {
+          const { intent } = pending;
+          const lines = [];
+          if (result.ok) {
+            const {x,y,z} = result.position;
+            lines.push(['stashv-open',intent,result.container.containerId,result.container.revision,x,y,z,result.items.length].join(' '));
+            for (const row of result.items) lines.push(['stashv-item',row.id,row.revision,row.condition,row.section].join(' '));
+          } else lines.push(['stashv-denied',intent].join(' '));
+          presentation = {lines,expires};
+        }
+      }
       pending = undefined;
       return result;
     },

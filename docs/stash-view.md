@@ -30,7 +30,7 @@ Opening requires the server's registry row, the active worker's `inspect`, reach
 
 ## Stock Use integration boundary
 
-The existing [paired projection](stash-projection.md) draws a render-only `inv_backpack` and verifies a real press of the bound Use key. A render attachment has no `CInventoryBox` target or native ownership list. The caller should associate an eligible projected anchor with its verified stock Use intent and call `stash.open` for that stable UUID. Enable the stock menu only when a safe game-side target or stock row adapter can show the approved snapshot. The world and bridge work here supplies the snapshot. The current game hook still needs to consume it, withdraw the menu on stale scope or reach, and prevent local take or put from acting as an ownership change.
+The existing [paired projection](stash-projection.md) draws a render-only `inv_backpack` and verifies a real press of the bound Use key. A render attachment has no `CInventoryBox` target or native ownership list. The separate client adapter selects the focused projection on Use and displays the verified snapshot using stock showcase widgets. Wire its private launcher and Lua entry points before the next paired run. [Use adapter](stash-view-use.md)
 
 ## Reference decisions and evidence
 

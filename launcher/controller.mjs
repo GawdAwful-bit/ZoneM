@@ -392,6 +392,9 @@ export function verifyGameScripts() {
 
 export async function play(file, options) {
   const content = await import('./payload/launcher/content.mjs');
+  if (options?.stashView !== undefined && options.stashView !== false &&
+      (options.stashView?.disposable !== true || !content.customClientEngine))
+    throw Error('Stash Use requires an explicit disposable custom-engine playtest');
   if (!content.customClientEngine) return playSession(file, options, content.verifyContent);
   const { withClientEngine } = await import('./payload/launcher/client-engine.mjs');
   return playSession(file, options, content.verifyContent, (launch) => withClientEngine(home, home, {
@@ -401,7 +404,7 @@ export async function play(file, options) {
 
 async function playSession(
   file,
-  { onStart, onEvent, signal, password, getPassword, profileDir, catalogRoot } = {},
+  { onStart, onEvent, signal, password, getPassword, profileDir, catalogRoot, stashView } = {},
   verifyContent,
   withEngine = (launch) => launch(),
 ) {
@@ -414,6 +417,7 @@ async function playSession(
     build: PLAYTEST,
     run: randomUUID(),
   };
+  if (stashView && (catalog || !config.secure)) throw Error('Stash Use requires a private TLS invite');
   const status = await query(config, PLAYTEST);
   if (!status.joinable) throw Error(status.reason);
   if (catalog && !status.profiles) throw Error('This server requires a private invite.');
@@ -423,10 +427,10 @@ async function playSession(
   }
   console.log('Verifying Monolith and game files. The first check can take several minutes…');
   signal?.throwIfAborted();
-  return withEngine(() => launchSession(config, file, { personal, signal, onStart, onEvent, verifyContent, PLAYTEST, startBridge }));
+  return withEngine(() => launchSession(config, file, { personal, signal, onStart, onEvent, verifyContent, PLAYTEST, startBridge, stashView }));
 }
 
-async function launchSession(config, file, { personal, signal, onStart, onEvent, verifyContent, PLAYTEST, startBridge }) {
+async function launchSession(config, file, { personal, signal, onStart, onEvent, verifyContent, PLAYTEST, startBridge, stashView }) {
   await verifyContent(home);
   const packManifest = await query(config, PLAYTEST, true);
   const packTools = packManifest === undefined ? null : await loadPacks();
@@ -434,7 +438,7 @@ async function launchSession(config, file, { personal, signal, onStart, onEvent,
   const dir = join(game, 'appdata', 'zonem');
   if (existsSync(join(dir, 'test.flag'))) throw Error('Game is in test mode.');
   const marker = join(dir, 'replica.txt');
-  let bridge, child, exited, failure, boot, packs, markerWritten, playError;
+  let bridge, child, exited, failure, boot, packs, privateStash, markerWritten, playError;
   const cancel = () => {
     if (child && child.exitCode === null && child.signalCode === null) child.kill();
   };
@@ -465,10 +469,15 @@ async function launchSession(config, file, { personal, signal, onStart, onEvent,
       const old = join(dir, name);
       if (existsSync(old)) unlinkSync(old);
     }
+    if (stashView) {
+      const { stagePrivateStashView } = await import('./payload/launcher/stash-view.mjs');
+      privateStash = stagePrivateStashView(game,payload,config,stashView);
+    }
     boot = prepareGame(game);
     writeFileSync(marker, 'client');
     markerWritten = true;
     bridge = startBridge(dir, config, {
+      ...(privateStash && { stash: privateStash.stash }),
       onEvent(msg) {
         if (msg.type === 'welcome') {
           try {
@@ -521,6 +530,7 @@ async function launchSession(config, file, { personal, signal, onStart, onEvent,
         await exited?.catch(() => {});
       },
       () => { if (markerWritten && existsSync(marker)) unlinkSync(marker); },
+      () => privateStash?.close(),
       () => boot?.restore(),
       () => packs?.cleanup(),
     ]) {

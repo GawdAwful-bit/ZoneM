@@ -1,0 +1,79 @@
+-- The stock inventory's loot-side panel in section-only showcase mode.
+local ui_name = 'ZoneMStashSnapshot'
+local active
+
+class "ZoneMStashSnapshot" (CUIScriptWnd)
+
+function ZoneMStashSnapshot:__init(rows, close, keep)
+    super()
+    self.close_snapshot = close
+    self.keep_snapshot = keep
+    self:SetWndRect(Frect():set(0,0,1024,768))
+    self:SetAutoDelete(true)
+    self.xml = CScriptXmlInit()
+    self.xml:ParseFile('ui_inventory.xml')
+    local panel = self.xml:InitStatic('npc',self)
+    self.xml:InitStatic('npc:background',panel)
+    self.cells = utils_ui.UICellContainer('npc_bag',self,nil,'npc:cont_bag',panel)
+    self.cells.showcase = true
+    self.cells.disable_drag = true
+    self.cells.disable_stack = true
+    self.cells.ignore_scroll = true
+    for _,row in ipairs(rows) do
+        assert(self.cells:AddItem(nil,row.section),'stock showcase refused a stash row')
+    end
+    self.cells.ignore_scroll = false
+    self.cells:Scroll_Reinit()
+    self.info = utils_ui.UIInfoItem(self,1000)
+end
+
+function ZoneMStashSnapshot:Update()
+    local ok, current = pcall(self.keep_snapshot)
+    if not ok or current ~= true then self:Close(); return end
+    CUIScriptWnd.Update(self)
+    if not self.cells:Update(self.info) then self.info:Update() end
+end
+
+function ZoneMStashSnapshot:OnKeyboard(key, action)
+    if key == DIK_keys.DIK_ESCAPE and action == ui_events.WINDOW_KEY_PRESSED then
+        self:Close()
+    end
+    return true
+end
+
+function ZoneMStashSnapshot:Close()
+    self.close_snapshot()
+end
+
+function idle()
+    if active or type(Check_UI) ~= 'function' or type(GetActorMenu) ~= 'function'
+        or type(level.is_input_captured) ~= 'function' then return false end
+    local native, stock = GetActorMenu(), ui_inventory and ui_inventory.GUI
+    return native and not native:IsShown() and (not stock or not stock:IsShown())
+        and not level.is_input_captured() and not Check_UI()
+end
+
+function open(rows, keep)
+    if type(keep) ~= 'function' or not idle() then return end
+    local window, registered
+    local control = {}
+    function control.close()
+        if active ~= control then return end
+        active = nil
+        GUI = nil
+        if window then pcall(window.HideDialog,window) end
+        if registered then pcall(Unregister_UI,ui_name) end
+    end
+    function control.shown()
+        return active == control and window and GUI == window and window:IsShown()
+    end
+    local ok = pcall(function()
+        window = ZoneMStashSnapshot(rows,control.close,keep)
+        active, GUI = control, window
+        window:ShowDialog(true)
+        registered = true
+        Register_UI(ui_name,'zonem_stash_menu')
+    end)
+    if not ok or not control.shown() then control.close(); return end
+    return control
+end

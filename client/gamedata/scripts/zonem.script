@@ -918,16 +918,55 @@ end
 
 local scene_key, scene_seq, scene_serial, scene_last, scene_actions, won, sound_seen
 local downed,recover,revives,ally_hp=false,0,0,{}
-local restored_vitals,aid
+local restored_vitals,aid,stash_view
 local function scene_reset()
     if zonem_menu and zonem_menu.reset then pcall(zonem_menu.reset) end
     if zonem_admin and zonem_admin.reset then pcall(zonem_admin.reset) end
     restored_vitals=nil
     if aid then aid.reset() end
+    if stash_view then stash_view.reset() end
     downed,recover,revives,ally_hp=false,0,0,{}
     scene_key,scene_seq,scene_serial,scene_last,scene_actions,won,sound_seen=nil,0,0,nil,{},{},{}
 end
 scene_reset()
+
+stash_view=(function()
+    local controller,checked,linked
+    local flag='ZM_STASH_USE_1\n'
+    local function online()
+        local now=time_global()
+        if not scene_key or not refreshed or now<refreshed or now-refreshed>=1800 or downed
+            or not db or not db.actor or not supported_level(level.name()) then return false end
+        if not checked or now<checked or now-checked>=100 then
+            checked=now
+            linked=read_file('stash-view.flag',32)==flag and read_file('link.txt',32)=='online' and replica_mode()
+        end
+        return linked==true
+    end
+    local function reset()
+        if controller then controller.reset() end
+        checked,linked=nil,nil
+    end
+    return {
+        start=function()
+            if read_file('stash-view.flag',32)~=flag or not replica_mode() then return end
+            if zonem_stash_view and type(zonem_stash_view.new)=='function' then
+                controller=zonem_stash_view.new({enabled=true,online=online})
+            end
+        end,
+        reset=reset,
+        tick=function() if controller and not online() then reset() end end,
+        update=function(data) if controller then controller.update(data) end end,
+        focus=function() if controller then return controller.focus() end end,
+        use=function(key) return controller and controller.use(key)==true end,
+        append=function(lines)
+            if not controller then return end
+            local count=#lines
+            controller.append(lines)
+            if #lines>count and #table.concat(lines,'\n')>4091 then lines[#lines]=nil end
+        end,
+    }
+end)()
 local function scene_action(action,id,count,pos)
     if not scene_key or #scene_actions>=(action=='down' and 6 or 5) or not id then return end
     scene_serial=scene_serial+1
@@ -1194,6 +1233,7 @@ aid=(function()
         local peer=target()
         if peer then offer(peer,test==true)
         elseif nearest_body then loot_nearest()
+        elseif not test and stash_view.use(key) then return
         else record('no target') end
     end
     local function spend(t)
@@ -1248,7 +1288,8 @@ aid=(function()
         local p=free and target()
         local search=free and not p and nearest_body and loot_current(nearest_body)
             and not loot_request and not loot_queue and not (loot_ui and loot_ui.is_open())
-        if not p and not search then
+        local stash=free and not p and not nearest_body and stash_view.focus()
+        if not p and not search and not stash then
             if visible_hint and read_file('test.flag',1024) then mark_receipt('aid-hint.txt','hidden') end
             visible_hint=nil
             return
@@ -1258,6 +1299,10 @@ aid=(function()
         if search then
             text=game.translate_string('dead_character_use')
             if not text or text=='dead_character_use' then text='Search body ($$ACTION_USE$$)' end
+            text=text:gsub('%$%$ACTION_USE%$%$',function() return key end)
+        elseif stash then
+            text=game.translate_string('inventory_box_use')
+            if not text or text=='inventory_box_use' then return end
             text=text:gsub('%$%$ACTION_USE%$%$',function() return key end)
         else
             local name=p.label or p.id
@@ -1879,15 +1924,16 @@ local function native_step(lvl,now)
     if scene_last and now>=scene_last and now-scene_last<scene_interval then return end
     scene_last=now
     local data=read_file('scene.txt',65536)
-    if not data or data:sub(-4)~='END\n' then return end
+    if not data or data:sub(-4)~='END\n' then stash_view.reset();return end
     local key,ack,isdown,heals,cooldown=data:match('^([%x%-]+) (%d+) (%d) (%d+) (%d+)\n')
-    if not key then return end
+    if not key then stash_view.reset();return end
     if key~=scene_key then
         if scene_key then native_clear() end
         scene_key=key
         strike_ack=0
         drops_start(scene_action)
     end
+    stash_view.update(data)
     if not sync_stock(data,now) then return end
     if not restored_vitals then
         local hp,down=data:match('\nv ([%d%.eE%+%-]+) (%d)\n')
@@ -2013,7 +2059,10 @@ local function native_step(lvl,now)
     if strike_ack>0 then lines[#lines+1]='h '..strike_ack end
     for _,ack in ipairs(receipts) do lines[#lines+1]=ack end
     local f=io.open(path('native.txt'),'wb')
-    if f then f:write(table.concat(lines,'\n')..'\nEND\n'); f:close() end
+    if f then
+        stash_view.append(lines)
+        f:write(table.concat(lines,'\n')..'\nEND\n'); f:close()
+    end
     if read_file('test.flag',1024) then
         local sample=read_file('probe-stock.txt',96)
         if sample and sample:match('^[%w%._%-]+$') then
@@ -2148,6 +2197,7 @@ end
 
 local function update()
     local now = time_global()
+    stash_view.tick()
     if rendering and not render_error then
         local ok, err = pcall(zonem_render.frame, now)
         if not ok then render_error = tostring(err) end
@@ -2321,6 +2371,7 @@ function on_game_start()
         rendering = level and type(level.add_attachment) == 'function'
         if rendering then RegisterScriptCallback('actor_on_net_destroy', reset) end
         if rendering then
+            pcall(stash_view.start)
             pcall(register_weapon,function(id,count)
                 local seq=scene_action('shot',id,count)
                 if not seq then return end

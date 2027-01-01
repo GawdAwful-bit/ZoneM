@@ -221,6 +221,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Exercise transactional storage and withdrawal of owned items against an [isolated container ledger](docs/containers.md). Native stash interactions remain unwired.
 - [x] Test the [stash request adapter](docs/stash-world.md) with trusted sessions and a verified backpack.
 - [x] Connect the [opt-in server handler](docs/stash-network.md) and [client bridge](docs/stash-bridge.md) over TLS. Verify a lost response and a reconnect create only one stash in SQLite. This test uses simulated game and worker mailboxes. Native custody and projection are still required before enabling the feature.
+- [x] Wire [stock stash Use and a read-only inventory panel](docs/stash-view-use.md) into the private custom launcher and script. Tested under simulated game bindings. Live interaction and item transfers remain open.
 - [x] Verify [nearby stash discovery and read-only contents](docs/stash-view.md) against server geometry and the item ledger with simulated worker replies. The bound Use action and stock menu still need end-to-end integration.
 - [x] Exercise an isolated [pending receipt journal](docs/receipt-journal.md) across process exit and commit retries. Worker recovery now checks a sealed shutdown save. Abrupt failure remains open.
 - [x] Connect [receipt recovery to dedicated startup and shutdown](docs/managed-receipts.md) on opt-in fresh worlds. All 25 dedicated and receipt tests passed. Unverified boots block rather than risk duplicate loot.

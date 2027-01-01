@@ -3,6 +3,7 @@ import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { payloadFiles } from './controller.mjs';
+import { stashViewPayloadFiles } from './stash-view.mjs';
 import { bundledEngineFile, pinClientEngine, readEngineBuildInput } from './client-engine.mjs';
 import { upstreamClientEngine } from './content.mjs';
 
@@ -37,6 +38,7 @@ for (const name of ['controller.mjs', 'installer.mjs', 'PLAYTEST.txt'])
   put(join(project, 'launcher', name), name);
 for (const name of payloadFiles) put(join(project, name), 'payload/' + name);
 if (custom) {
+  for (const name of stashViewPayloadFiles) put(join(project,name),'payload/' + name);
   const content = join(output, 'payload/launcher/content.mjs');
   writeFileSync(content, pinClientEngine(readFileSync(content, 'utf8'), custom.pin));
   put(join(project, 'launcher/client-engine.mjs'), 'payload/launcher/client-engine.mjs');
