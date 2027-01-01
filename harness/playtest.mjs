@@ -195,7 +195,7 @@ if(values.mixed!==undefined || values['mixed-seconds']!==undefined || values['mi
   if (!values.mixed || !values.native || !values.lag || values.internet || values.returning || values.simultaneous || (values.garbage && values.geometry) || values.dual ||
       values.gear || values.rejoin || values.duplicate || values.combat || values.stash ||
       !Number.isInteger(mixedSeconds) || mixedSeconds<30 || mixedSeconds>28800)
-    throw Error('Use --mixed 8..32 with --native --lag in private Cordon and --mixed-seconds 30..28800');
+    throw Error('Use --mixed 8..32 or --mixed 48 with --native --lag in private Cordon and --mixed-seconds 30..28800');
 }
 const trips=Number(values['mixed-trips']??1);
 if(values['mixed-trips']!==undefined && (!values.mixed || !values.garbage || !Number.isInteger(trips) || trips<1 || trips>33))
@@ -208,7 +208,9 @@ if (walkTrace) validateMixedNpcWalkTrace({
   native:values.native,mixed:values.mixed,durationMs:mixedSeconds*1000,zoneAtMs,
   restart:values['mixed-restart'] || mixedHardStop,
 });
-const mixed=values.mixed && (await import('./mixed-soak.mjs')).planMixedSoak(Number(values.mixed));
+const mixed=values.mixed && (await import('./mixed-soak.mjs')).planMixedSoak(Number(values.mixed), undefined, {
+  allow48Connections: values.mixed === '48',
+});
 const started = Date.now();
 const report = resolve('artifacts', 'playtest-' + started);
 const root = join(report, 'private-server');
@@ -593,7 +595,7 @@ try {
   if (values.lag) {
     const {startNetworkProxy}=await import('./network-proxy.mjs');
     result.relay={latencyMs:60,bytesPerSecond:128*1024};
-    relay=await startNetworkProxy({targetPort:port,...result.relay,maxConnections:mixed?.totalPlayers});
+    relay=await startNetworkProxy({targetPort:port,...result.relay,...mixed?.relayOptions});
     if(values.compact) {
       const {watchCompact}=await import('./compact-watch.mjs');
       compactWatch=watchCompact(relay.port,clients.map(c=>c.id));

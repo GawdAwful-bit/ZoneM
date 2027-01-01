@@ -41,6 +41,38 @@ CoP and pinned Monolith check GodMode in `Actor.cpp`. xrRazom uses the engine's 
 
 `harness/mixed-soak.mjs` adds synthetic traffic to the two-controller packaged playtest. The requested 8–32 players include the two human clients. Synthetic peers use account invites created by the same dedicated provisioner and connect through the same private TLS relay. Use the normal paired harness arguments with `--native --lag --mixed 8 --mixed-seconds 60`. Optional `--compact --pacing` verify scene revisions after a relay outage and record incoming NPC positions alongside actual attachment transforms. The harness keeps both games running through the rest of the paired assertions. Increase the count as far as 32 or the duration up to eight hours. The mixed phase is restricted to the disposable loopback Cordon fixture.
 
+### Opt-in 48-connection tier
+
+The proposed tier is two native observers and 46 synthetic movers. Each observer's full snapshot has its own pose and 47 nearby peers, including the other observer. `src/world.mjs::indexWorld` admits the 47 nearest remote poses on the same level and retains self separately. The full and delta snapshot paths can represent that state. The Lua world mailbox parser accepts up to 256 peer rows, and the crowd telemetry reader accepts up to 128 diagnostic rows under its existing file limit. The focused fixture verified both observers' 48-pose full and delta views, 47-peer telemetry, and removal of the farthest additional peer at the visibility boundary. Native attachment capacity and timing at that load remain unmeasured.
+
+The planner and loopback relay support exactly 48 connections when each receives `allow48Connections: true`. The relay checks the option before creating a listener and reports its admitted capacity. `runMixedSoak` checks that capacity before marking observers or opening the metrics log. It requires the 46 bots and the other observer in each observer's network and renderer evidence. The 48 samples add `visibleCohortPeers` to the existing bot-only counts.
+
+| Component | Integration |
+| --- | --- |
+| Loopback relay | The opt-in tier keeps the default capacity of eight, the ordinary 1–32 range, the per-direction queue thresholds, rate shaping and backpressure. |
+| Paired playtest | The private paired playtest accepts `--mixed 48` with `--native --lag`. Only that exact option selects the expanded planner and relay at preflight. The normal 8–32 range is unchanged. |
+| Provisioning and server | Pass `plan.players` to the existing provisioner. The dedicated session limit defaults to 256. Use a configuration that admits 48 and keep `maxVisible=47`. |
+
+```js
+// Apply before provisioning or starting native processes.
+const total = Number(values.mixed);
+const mixed = values.mixed && planMixedSoak(total, undefined, { allow48Connections: values.mixed === '48' });
+// Inside the existing shaped relay setup.
+relay = await startNetworkProxy({ targetPort: port, ...result.relay, ...mixed?.relayOptions });
+```
+
+At full co-location there are 2,256 remote pose slots across 48 viewers, compared with 992 across 32. The loopback fixture used 60 ms per direction and 128 KiB/s per connection. A native run still needs frame timing, recovery and resource evidence with two real clients at the larger count.
+
+CoP's `MAX_PLAYERS_COUNT=32` is checked by the client state importer. `xrServer::MakeUpdatePackets` filters owned, network-ready relevant entities before broadcasting updates. Pinned Monolith retains the match limit and that packet path. xrRazom's HELLO handler counts peers separately from the host and enforces `xrr_max_players`, whose current console range is 1–4. ZoneM's JSON snapshots and loopback TLS relay supply separate admission and visibility limits. The reference engines do not provide a 48-connection result for this architecture. [CoP match cap](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/game_sv_base.h) · [CoP client import](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/game_cl_base.cpp) · [Monolith updates](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/xrServer.cpp) · [xrRazom admission](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom/net/xrr_net_handshake.cpp) · [xrRazom setting](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom/core/xrr_console_commands.cpp)
+
+Twelve focused tests passed. The mixed fixture admitted all 48 TLS sessions, recovered from individual churn and a shared outage on the same relay, and ended with only the two synthetic observers online. A separate saturation test refused pair 49 before forwarding it and continued serving an admitted connection. The 8- and 32-client fixtures, address guards, rate shaping and delayed-reader checks also passed. These tests used disposable loopback listeners and synthetic controllers.
+
+```powershell
+$env:TEMP = $env:TMP = 'E:\ZoneM\.local\temp98'
+node --test --test-concurrency=1 --test-name-pattern 'provisioning plan|shared relay requires|48 co-located|48 opted-in|30 moving bots|opted-in relay passes|rate-limits both|temporarily stop consuming|limits active connections' test/mixed-soak.test.mjs test/network-proxy.test.mjs
+node --test --test-concurrency=1 --test-name-pattern 'real TLS relay carries both observers|rejects non-loopback|keeps TLS end to end' test/mixed-soak.test.mjs test/network-proxy.test.mjs
+```
+
 ### Protected native follow-up
 
 A separate short run passed all 27 checks on Windows. Two disposable games used the development scripts and server with 30 synthetic peers, 60 ms per direction and 128 KiB/s per shaped connection. The command selected `--mixed 32 --mixed-seconds 120 --mixed-protect --mixed-restart --native --lag --compact --background` and separate Cordon and Garbage workers. The mixed phase took 145.9 seconds including recovery and the cold zone visit. It completed four individual reconnects, one network drop and one server restart. Both games confirmed the existing owner protection on initial join and both reconnects. Each reported full health and a 17 ms p95 game update interval at the final sample.
@@ -85,7 +117,7 @@ const { local } = provision(root, {
 
 // Both controller invites use relay.port as in the existing --lag path.
 const relay = await startNetworkProxy({ targetPort: port, latencyMs: 60,
-  bytesPerSecond: 128 * 1024, maxConnections: plan.totalPlayers });
+  bytesPerSecond: 128 * 1024, ...plan.relayOptions });
 
 // After both existing controllers are online and updating the same level.
 const summary = await runMixedSoak({
@@ -95,7 +127,7 @@ const summary = await runMixedSoak({
 });
 ```
 
-Pass each live playtest record with `id`, `dir`, `actor`, `state`, `scene`, `welcomes` and `exited` updated by the existing callbacks. The package must include the disposable `test.flag` and crowd telemetry hook in `zonem.script`. The module writes a private `crowd-token.txt` into each supplied mailbox using exclusive creation, reads `crowd-render.txt`, and removes its markers on exit. It does not drive the humans. Position both humans where they can see all staged bots and keep them in that area. Wait for any invite queries to finish before starting the measured run at the full 32-slot relay cap. On a scripted outage, the existing human bridges perform their own retries.
+Pass each live playtest record with `id`, `dir`, `actor`, `state`, `scene`, `welcomes` and `exited` updated by the existing callbacks. The package must include the disposable `test.flag` and crowd telemetry hook in `zonem.script`. The module writes a private `crowd-token.txt` into each supplied mailbox using exclusive creation, reads `crowd-render.txt`, and removes its markers on exit. Position both humans where they can see all staged bots and keep them in that area. Wait for any invite queries to finish before starting a run that fills every relay slot. On a scripted outage, the existing human bridges perform their own retries.
 
 The default run lasts 60 seconds after ramp-up, churns one bot at a time, and drops all relay sessions once halfway through for 450 ms. `dropAtMs: []` disables relay drops, and `churnEveryMs: 0` disables single-peer churn. The `durationMs` range is 600 ms to eight hours. It excludes setup, cleanup and optional zone legs, and scheduled recovery can run past the steady deadline. Give the enclosing playtest deadline enough time for those operations. Set `timeoutMs`, `sampleMs`, and an optional integer `p95Ms` to suit the test machine.
 

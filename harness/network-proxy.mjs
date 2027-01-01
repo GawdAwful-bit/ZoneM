@@ -145,10 +145,11 @@ function connection(client, targetHost, targetPort, latency, rate, released) {
  * Listen exclusively on loopback and forward raw TCP to a fixed loopback target.
  * Latency is in milliseconds per direction. bytesPerSecond is per connection
  * and direction, with 0 for unlimited.
+ * The 48-connection test tier requires an explicit opt-in.
  */
 export async function startNetworkProxy({
   targetPort, targetHost = '127.0.0.1', listenPort = 0, listenHost = '127.0.0.1',
-  latencyMs = 0, bytesPerSecond = 0, maxConnections = 8,
+  latencyMs = 0, bytesPerSecond = 0, maxConnections = 8, allow48Connections = false,
 } = {}) {
   targetHost = loopback(targetHost, 'Target host');
   listenHost = loopback(listenHost, 'Listener host');
@@ -156,7 +157,10 @@ export async function startNetworkProxy({
   integer(listenPort, 0, 65535, 'Listener port');
   integer(latencyMs, 0, 5000, 'Latency');
   integer(bytesPerSecond, 0, 100_000_000, 'Bandwidth');
-  integer(maxConnections, 1, 32, 'Connection limit');
+  if (typeof allow48Connections !== 'boolean') throw new TypeError('allow48Connections must be a boolean.');
+  if (allow48Connections) {
+    if (maxConnections !== 48) throw new RangeError('allow48Connections requires a connection limit of exactly 48.');
+  } else integer(maxConnections, 1, 32, 'Connection limit');
   if (targetHost === listenHost && targetPort === listenPort) throw new Error('Proxy cannot target its own listener.');
 
   const pairs = new Set();
@@ -217,5 +221,5 @@ export async function startNetworkProxy({
     return resumed.promise;
   }
 
-  return Object.freeze({ host: listenHost, port, disconnectFor, close });
+  return Object.freeze({ host: listenHost, port, maxConnections, disconnectFor, close });
 }

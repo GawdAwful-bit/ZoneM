@@ -61,7 +61,7 @@ The storage guard checks free space before staging and at short intervals during
 
 `node --test test/worker-footprint.test.mjs test/worker-offscreen.test.mjs test/worker-precache.test.mjs test/worker-renderer-fog.test.mjs test/worker-fast-geometry.test.mjs` passed 13 tests. The private sampler was also exercised against an owned PowerShell process. No game was launched while adding the driver. Native memory and both boot results remain to be measured with the command above.
 
-The loading-draw follow-up passed 16 offline tests, including both build pins, profile isolation, owned PID matching and distinct closed log fixtures for fresh and restore. The supplied build compiled in CI. Native frame counts and footprint deltas for the focused pair remain pending.
+The loading-draw follow-up passed 16 offline tests, including both build pins, profile isolation, owned PID matching and distinct closed log fixtures for fresh and restore. The supplied build compiled in CI. On Windows the [native comparison](worker-load-draw.md) passed. The skip variant avoided 26 device calls in each boot. Peak private memory in MiB was 10,518 control versus 10,544 skip on fresh startup through shutdown and 10,557 versus 10,544 on restore.
 
 Nine focused offline tests passed for the detail-graphics follow-up and existing comparisons. The checks cover the verified build pin, profile isolation, native PID matching and separate fresh and restore resource comparisons. Native detail allocation and memory evidence for the focused pair remain pending.
 

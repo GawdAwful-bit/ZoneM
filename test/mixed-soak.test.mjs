@@ -1,25 +1,30 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
 import { connect } from '../client/session.mjs';
 import { provision } from '../dedicated/provision.mjs';
 import { run as runDedicated } from '../dedicated/server.mjs';
+import { readCrowdFrame } from '../harness/crowd.mjs';
 import { planMixedSoak, runMixedSoak } from '../harness/mixed-soak.mjs';
 import { startNetworkProxy } from '../harness/network-proxy.mjs';
+import { decoder, snapshot } from '../src/replication.mjs';
 import { startServer } from '../src/server.mjs';
-import { cordonSpawn, PLAYTEST } from '../src/world.mjs';
+import { cordonSpawn, indexWorld, PLAYTEST } from '../src/world.mjs';
 
 const host = '127.0.0.1';
 const cordon = 'l01_escape', garbage = 'l02_garbage';
 
-async function makeFixture(t, { frames = true, totalPlayers = 8, dedicated = false, coldMs = 0 } = {}) {
-  const plan = planMixedSoak(totalPlayers);
-  const dir = mkdtempSync(join(tmpdir(), 'zonem-mixed-test-'));
+async function makeFixture(t, { frames = true, totalPlayers = 8, dedicated = false, coldMs = 0,
+  allow48Connections = false, shaping = { latencyMs: 8 } } = {}) {
+  const plan = planMixedSoak(totalPlayers, undefined, { allow48Connections });
+  const temp = realpathSync(tmpdir());
+  const dir = mkdtempSync(join(temp, 'zonem-mixed-test-'));
   let server, relay, runtime;
   const stops = [];
   t.after(async () => {
@@ -27,6 +32,7 @@ async function makeFixture(t, { frames = true, totalPlayers = 8, dedicated = fal
     await relay?.close();
     if (runtime) await runtime.stop();
     else await server?.close();
+    assert.equal(dirname(realpathSync(dir)), temp);
     rmSync(dir, { recursive: true, force: true });
   });
   const probe = net.createServer().listen(0, host);
@@ -58,7 +64,7 @@ async function makeFixture(t, { frames = true, totalPlayers = 8, dedicated = fal
       maxPlayers: plan.totalPlayers, transport: { cert: readFileSync(join(privateRoot, 'server-cert.pem')),
         key: readFileSync(join(privateRoot, 'server-key.pem')) } });
   }
-  relay = await startNetworkProxy({ targetPort: port, maxConnections: plan.totalPlayers, latencyMs: 8 });
+  relay = await startNetworkProxy({ targetPort: port, ...shaping, ...plan.relayOptions });
   const humans = plan.humanIds.map((id) => {
     const client = { id, dir: join(dir, id), welcomes: 0, retries: 0 };
     mkdirSync(client.dir);
@@ -123,10 +129,78 @@ test('provisioning plan enforces the shared relay capacity and unique IDs', () =
   const plan = planMixedSoak(32);
   assert.equal(plan.botIds.length, 30);
   assert.equal(plan.players.split(',').length, 32);
+  assert.deepEqual(plan.relayOptions, { maxConnections: 32 });
   assert.throws(() => planMixedSoak(7), /Total players/);
   assert.throws(() => planMixedSoak(33), /Total players/);
+  assert.throws(() => planMixedSoak(48), /Total players for the shared loopback relay must be an integer from 8 to 32/);
+  const extended = planMixedSoak(48, undefined, { allow48Connections: true });
+  assert.deepEqual(extended.relayOptions, { maxConnections: 48, allow48Connections: true });
+  assert.equal(extended.botIds.length, 46);
+  assert.equal(extended.players.split(',').length, 48);
+  for (const n of [8, 32, 33, 47, 49]) {
+    assert.throws(() => planMixedSoak(n, undefined, { allow48Connections: true }), /exactly 48/);
+  }
+  assert.throws(() => planMixedSoak(48, undefined, { allow48Connections: 'true' }), /must be a boolean/);
   assert.throws(() => planMixedSoak(8, ['soak-01', 'bravo']), /collide/);
   assert.throws(() => planMixedSoak(8, ['ALPHA', 'alpha']), /collide/);
+});
+
+test('the shared relay requires exact capacity and an explicit opt-in before creating a listener', async () => {
+  const url = new URL('../harness/network-proxy.mjs?mixed-soak-capacity-test', import.meta.url).href;
+  const stub = `export function createServer() { throw Error('fixture listener constructor'); }
+    export function createConnection() { throw Error('fixture outbound connection'); }`;
+  let intercepted = false;
+  const hooks = registerHooks({ resolve(specifier, context, next) {
+    if (context.parentURL === url && specifier === 'node:net') {
+      intercepted = true;
+      return { url: 'data:text/javascript,' + encodeURIComponent(stub), shortCircuit: true };
+    }
+    return next(specifier, context);
+  } });
+  let probe;
+  try { ({ startNetworkProxy: probe } = await import(url)); }
+  finally { hooks.deregister(); }
+  assert.ok(intercepted, 'the probe must use only the inert socket fixture');
+  await assert.rejects(probe({ targetPort: 25478, maxConnections: 32 }), /fixture listener constructor/);
+  await assert.rejects(probe({ targetPort: 25478, maxConnections: 48 }), /Connection limit must be an integer from 1 to 32/);
+  await assert.rejects(probe({ targetPort: 25478, maxConnections: 48, allow48Connections: true }), /fixture listener constructor/);
+  for (const n of [8, 33, 47, 49]) {
+    await assert.rejects(probe({ targetPort: 25478, maxConnections: n, allow48Connections: true }), /exactly 48/);
+  }
+  await assert.rejects(probe({ targetPort: 25478, maxConnections: 48, allow48Connections: 'true' }), /must be a boolean/);
+});
+
+test('48 co-located poses fit the 47-other-player snapshot and crowd telemetry caps', () => {
+  const observers = ['alpha', 'bravo'];
+  const bots = Array.from({ length: 46 }, (_, i) => `soak-${String(i + 1).padStart(2, '0')}`);
+  const players = [...observers, ...bots].map((id, i) => ({ pose: { id, level: cordon, x: i, y: 0, z: 0 } }));
+  const visible = indexWorld(players);
+  const token = '1'.repeat(32);
+  for (const { pose } of players.slice(0, 2)) {
+    const session = { delta: true, ack: 0 };
+    const decode = decoder(cordon);
+    const initial = decode(snapshot(session, 1, visible(pose)));
+    assert.equal(initial.players.length, 48);
+    const peers = initial.players.filter(row => row.id !== pose.id).map(row => row.id);
+    assert.equal(peers.length, 47);
+    assert.equal(peers.filter(id => bots.includes(id)).length, 46);
+    assert.ok(peers.includes(observers.find(id => id !== pose.id)));
+    const rows = peers.map(id => `p ${id} 1 1 1 1`);
+    const telemetry = readCrowdFrame([`ZMC1 ${token} 1 3 200 0`, 'dt 17 18 17', ...rows, 'END', ''].join('\n'), token);
+    assert.equal(telemetry.peers.filter(row => row.visible).length, 47);
+
+    const moved = players.map(player => player.pose.id === bots[0]
+      ? { pose: { ...player.pose, x: player.pose.x + 0.05 } } : player);
+    const update = snapshot(session, 2, indexWorld(moved)(pose));
+    assert.equal(update.type, 'delta');
+    const after = decode(update);
+    assert.equal(after.players.length, 48);
+    assert.equal(after.players.find(row => row.id === bots[0]).x, 2.05);
+  }
+  const extra = { pose: { id: 'extra', level: cordon, x: 55, y: 0, z: 0 } };
+  const capped = indexWorld([...players, extra])(players[0].pose);
+  assert.equal(capped.length, 48);
+  assert.ok(!capped.some(row => row.id === extra.pose.id));
 });
 
 test('real TLS relay carries both observers, paced bots, churn, outage and zone round trip', { timeout: 14000 }, async (t) => {
@@ -180,6 +254,26 @@ test('both observers and 30 moving bots fit the same bounded TLS relay', { timeo
   assert.ok(result.humans.every((human) => human.visibleBots === 30 && human.movingBots === 30));
   assert.ok(result.bots.every((bot) => bot.welcomes === 1 && bot.scenes > 0));
   assert.equal(fixture.server.stats().online, 2);
+});
+
+test('48 opted-in TLS clients refill the same relay after individual churn and a shared outage', { timeout: 24000 }, async (t) => {
+  const fixture = await makeFixture(t, { totalPlayers: 48, allow48Connections: true,
+    shaping: { latencyMs: 60, bytesPerSecond: 128 * 1024 } });
+  await assert.rejects(runMixedSoak({ ...fixture, relay: { ...fixture.relay, maxConnections: 32 } }), /requires the explicitly configured 48/);
+  assert.equal(existsSync(fixture.output), false);
+  const result = await runMixedSoak({ ...fixture, durationMs: 2400, timeoutMs: 4000, joinSpacingMs: 30,
+    churnEveryMs: 500, dropAtMs: [1300], outageMs: 150, sampleMs: 100, p95Ms: 30 });
+  assert.equal(result.server.online, 48);
+  assert.equal(result.drops, 1);
+  assert.ok(result.churns >= 1);
+  assert.ok(result.humans.every(human => human.welcomes === 2 && human.visibleBots === 46 &&
+    human.movingBots === 46 && human.visibleCohortPeers === 47));
+  assert.ok(result.bots.every(bot => bot.welcomes >= 2 && bot.moves > 0 && bot.scenes > 0));
+  assert.equal(fixture.server.stats().online, 2);
+  assert.ok(fixture.humans.every(client => !existsSync(join(client.dir, 'crowd-token.txt'))));
+  const records = readFileSync(fixture.output, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.ok(records.some(row => row.type === 'drop-end' && row.server.online === 48));
+  assert.equal(records.at(-1).after.server.online, 2);
 });
 
 test('dedicated restart restores existing TLS identities and fresh scenes and motion on the same relay', { timeout: 14000 }, async (t) => {

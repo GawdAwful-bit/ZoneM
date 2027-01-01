@@ -195,6 +195,33 @@ test('limits active connections and closes idempotently during an outage', { tim
   await assert.rejects(once(after, 'connect'), { code: 'ECONNREFUSED' });
 });
 
+test('the opted-in relay passes 48 TLS pairs and refuses pair 49 before forwarding', { timeout: 12000 }, async (t) => {
+  const { cert, key } = createCertificate('127.0.0.1');
+  let forwarded = 0;
+  const server = await target(t, createTlsServer({ cert, key }, (socket) => socket.pipe(socket)));
+  server.on('connection', () => forwarded++);
+  const proxy = await relay(t, server, { maxConnections: 48, allow48Connections: true, latencyMs: 8 });
+  assert.equal(proxy.maxConnections, 48);
+  async function secure() {
+    const socket = connectTls({ host: proxy.host, port: proxy.port, ca: cert });
+    socket.on('error', () => {});
+    t.after(() => socket.destroy());
+    await once(socket, 'secureConnect');
+    assert.equal(socket.authorized, true);
+    return socket;
+  }
+  const clients = [];
+  for (let batch = 0; batch < 6; batch++) {
+    clients.push(...await Promise.all(Array.from({ length: 8 }, () => secure())));
+  }
+  assert.equal(forwarded, 48);
+  await assert.rejects(secure());
+  assert.equal(forwarded, 48);
+  const echo = once(clients.at(-1), 'data');
+  clients.at(-1).write('capacity remains usable');
+  assert.equal((await echo)[0].toString(), 'capacity remains usable');
+});
+
 test('supports the explicit IPv6 loopback address', { timeout: 5000 }, async (t) => {
   let server;
   try {

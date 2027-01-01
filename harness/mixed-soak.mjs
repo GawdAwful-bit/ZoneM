@@ -19,17 +19,21 @@ function bounded(value, min, max, name) {
   return value;
 }
 
-// Use players verbatim in provision() and totalPlayers as the relay limit.
-export function planMixedSoak(totalPlayers, humanIds = ['alpha', 'bravo']) {
-  bounded(totalPlayers, 8, 32, 'Total players');
+// Use players verbatim in provision() and relayOptions in startNetworkProxy().
+export function planMixedSoak(totalPlayers, humanIds = ['alpha', 'bravo'], { allow48Connections = false } = {}) {
+  if (typeof allow48Connections !== 'boolean') throw new TypeError('allow48Connections must be a boolean.');
+  if (allow48Connections) {
+    if (totalPlayers !== 48) throw new RangeError('allow48Connections requires exactly 48 total players.');
+  } else bounded(totalPlayers, 8, 32, 'Total players for the shared loopback relay');
   if (!Array.isArray(humanIds) || humanIds.length !== 2 || !humanIds.every((id) => typeof id === 'string' && idPattern.test(id)))
     throw Error('Two private playtest IDs are required');
   const botIds = Array.from({ length: totalPlayers - 2 }, (_, index) => `soak-${String(index + 1).padStart(2, '0')}`);
   const ids = [...humanIds, ...botIds];
   if (new Set(ids.map((id) => id.toLowerCase())).size !== ids.length || ids.includes('crowd-viewer'))
     throw Error('Mixed soak IDs collide or use a reserved observer ID');
+  const relayOptions = Object.freeze({ maxConnections: totalPlayers, ...(allow48Connections && { allow48Connections }) });
   const plan = Object.freeze({ totalPlayers, humanIds: Object.freeze([...humanIds]),
-    botIds: Object.freeze(botIds), players: ids.join(',') });
+    botIds: Object.freeze(botIds), players: ids.join(','), relayOptions });
   plans.add(plan);
   return plan;
 }
@@ -103,7 +107,7 @@ function updateObserver(observer, now, botIds) {
   }
 }
 
-function observerReport(observer, botIds, now) {
+function observerReport(observer, botIds, now, otherHuman) {
   const { client, frame, state, samples } = observer;
   const count = (rows, predicate) => rows?.filter(predicate).length ?? 0;
   let cumulative = 0;
@@ -119,6 +123,8 @@ function observerReport(observer, botIds, now) {
     ...(frame?.conditions && {conditions:frame.conditions}),
     expectedBots: count(frame?.peers, (row) => row.expected && botIds.has(row.id)),
     visibleBots: count(frame?.peers, (row) => row.visible && botIds.has(row.id)),
+    ...(otherHuman && { visibleCohortPeers: count(frame?.peers, (row) =>
+      row.expected && row.visible && (row.id === otherHuman || botIds.has(row.id))) }),
     peakVisibleBots: observer.peakVisible, missedBatches: observer.missed ?? 0,
     frameTimes: { samples, p95MsUpper: p95, maxMs: observer.maxFrameMs ?? null } };
 }
@@ -253,6 +259,8 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
   bounded(relay.port, 1, 65535, 'Relay port');
   bounded(server.port, 1, 65535, 'Server port');
   if (relay.port === server.port) throw Error('Mixed soak requires the same distinct relay as the humans');
+  if (plan.relayOptions.allow48Connections && relay.maxConnections !== 48)
+    throw Error('The 48-player plan requires the explicitly configured 48-connection relay');
   if (!Array.isArray(humans) || humans.length !== 2 || !plan.humanIds.every((id) => humans.some((client) =>
     client.id === id && client.welcomes > 0 && client.actor?.level && Array.isArray(client.state?.players) && typeof client.dir === 'string')) ||
     new Set(humans.map((client) => resolve(client.dir))).size !== 2)
@@ -288,6 +296,7 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
     throw Error('Checkpoint welcome validation requires a dedicated restart');
 
   const botIds = new Set(plan.botIds);
+  const otherHuman = (id) => plan.relayOptions.allow48Connections && plan.humanIds.find(other => other !== id);
   const roster = () => new Set(server.getPlayers().map(({ id }) => id));
   const before = roster();
   if (before.size !== 2 || !plan.humanIds.every((id) => before.has(id)))
@@ -331,7 +340,7 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
     return { churns, drops: allDrops, restarts, serverEpoch, ...(protectObservers && {protectedJoins}), server: server.stats(),
       ...(server.controllerProcess && {controllerProcess:server.controllerProcess()}), process: { rssBytes: rss,
       heapUsedBytes: heapUsed, cpuUserUs: cpu.user, cpuSystemUs: cpu.system },
-    humans: observers.map((observer) => observerReport(observer, botIds, now)),
+    humans: observers.map((observer) => observerReport(observer, botIds, now, otherHuman(observer.client.id))),
     bots: bots.map(({ id, welcomes, moves, scenes, maxMoveMs, maxSceneMs, peakNpcRows, transfers, link }) =>
       ({ id, welcomes, moves, scenes, maxMoveMs: round(maxMoveMs), maxSceneMs: round(maxSceneMs),
         peakNpcRows, transfers, level: link?.base?.level ?? null })) };
@@ -372,7 +381,9 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
   }
   const seen = (id, present) => observers.every((observer) => sees(observer, id, present));
   const ready = (bot) => bot.link?.scene && bot.link.pose && !bot.link.expectedClose;
-  const visible = () => bots.every((bot) => ready(bot) && seen(bot.id, true));
+  const visible = () => bots.every((bot) => ready(bot) && seen(bot.id, true)) &&
+    (!plan.relayOptions.allow48Connections || observers.every((observer) =>
+      sees(observer, otherHuman(observer.client.id), true)));
   const moving = () => observers.every((observer) => bots.every((bot) => observer.motion.get(bot.id)?.moved));
   async function joinAll(restore = false) {
     for (const bot of bots) {
