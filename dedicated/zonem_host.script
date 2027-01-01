@@ -342,6 +342,27 @@ local function melee_state(npc)
         s==monster_state.eStateAttack_Attack_On_Run or s==monster_state.eStateBurerAttack_Melee)
 end
 
+local melee_families = {zombie=true,snork=true,tushkano=true,pseudodog=true}
+local function worker_melee_contact(victim,event)
+    if not worker_in_zone() or not victim or not event or not hit or type(hit.wound)~='number' or
+        event.type~=hit.wound or not worker_number(event.power,10000) or event.power<=0 then return end
+    local attacker=event.draftsman
+    if not attacker or not attacker:alive() or not attacker.get_enemy then return end
+    local target,source=victim:id(),attacker:id()
+    -- CBaseMonster::HitEntity identifies the monster as both attacker and weapon.
+    -- Player proxies already report native contacts through target_step.
+    if target==source or event.weapon_id~=source or (targets and targets.owns(target)) then return end
+    if not melee_families[attacker:section():match('^([a-z]+)_')] then return end
+    local enemy=attacker:get_enemy()
+    if not enemy or enemy:id()~=target or not worker_id(attacker) then return end
+    local record=worker_records[source]
+    if record.kind~='m' or record.melee then return end
+    -- Do not re-announce an active melee state when its contact arrives.
+    local valid,active=pcall(melee_state,attacker)
+    if valid and active then record.melee=true end
+    attacked(record,time_global())
+end
+
 local function worker_impact_side(npc,direction,bone)
     -- CEntity skips BI_NONE. CBaseMonster receives a signed bone and skips
     -- negative elements and dead creatures before emitting this callback.
@@ -551,6 +572,10 @@ local function worker_step(now)
             end
         end)
         pcall(RegisterScriptCallback,'bullet_on_init', function(bullet) pcall(shot_fired,bullet) end)
+        local function observe_melee(victim,event) pcall(worker_melee_contact,victim,event) end
+        pcall(RegisterScriptCallback,'npc_on_before_hit',observe_melee)
+        pcall(RegisterScriptCallback,'monster_on_before_hit',observe_melee)
+        pcall(RegisterScriptCallback,'actor_on_before_hit',function(event) observe_melee(db and db.actor,event) end)
         RegisterScriptCallback('npc_on_hit_callback', function(npc,amount) worker_wounded(npc,amount) end)
         RegisterScriptCallback('monster_on_hit_callback', function(npc,amount,direction,_,bone)
             worker_wounded(npc,amount,direction,bone)
