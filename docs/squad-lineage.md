@@ -1,0 +1,43 @@
+# Verify the second stopped squad handoff
+
+The second handoff continues the same authority from adopted Garbage to a freshly reserved Darkscape worker. The new adapter builds the existing `adoptWorldCheckpoint` proof from native observation strings. It compares the exact surviving roster, successor, detached casualty, measured item IDs, parents, condition and rounds. The probes validate the expected activation separately on each map. The compared state excludes transient online flags and verified client-only bolts. The first handoff's full-frame digest includes those fields and cannot be reused for this cross-activation comparison. [First native cohort handoff](squad-cohort-live.md) · [Protected adoption contract](squad-world-checkpoint.md)
+
+## Audit the available archives
+
+```powershell
+$env:TEMP = $env:TMP = 'E:\ZoneM\.local\temp98'
+node harness/squad-lineage.mjs --cohort .local/cohort330 --native .local/seed376 --work .local/squad-lineage-audit-next
+```
+
+The command checks the original authority fingerprint against the native capture and queries a read-only disposable SQLite copy. The audit passed against the existing archives and reported `archive-not-adoptable`. Garbage still owns revisions `3` and `2`. The two genuine Darkscape population frames came from a private observation run. The archived authority has no Darkscape reservation under Garbage, and the capture lacks a paired stopped-source and cold-receiver proof, including watched-item and direct-inventory samples for both cohorts. These inputs cannot establish the second handoff. [Audit report](../.local/squad-lineage-audit-seed376/report.json)
+
+## Native coordinator integration
+
+1. Continue inside a new disposable run that already completed the first protected Cordon → Garbage adoption. Use the same world database and directory-bound identities throughout. Call `lineageBaseline(firstReport)` for the trusted first report. This test uses the exact retained adopted Garbage generation. Keep that generation unchanged while the private Garbage observer checks it. Start from an unmodified captured generation and use the common-root observer stop path that preserves the selected checkpoint.
+2. Provision an unused Darkscape directory and call `authority.reserveCheckpointDestination` with the adopted Garbage worker and retained generation before staging or starting the receiver. If the private world already has a stored seed fence, extend its branch list from this reservation before adoption. Export a whole-world descendant of that generation through the private native graph transition used by `squad-seed-native`. Keep the source and bridge isolated, and preserve the original adopted Garbage generation. Cold-load the export only in the reserved Darkscape directory. [Native bridge procedure](squad-seed-native.md) · [Seed extension contract](squad-seed-store.md)
+3. Use `renderLineageProbes(level)` in each private cold boot. The outputs are stock-derived Lua scripts for the native primary casualty and watched-item probe, the primary survivor inventory probe, and the secondary inventory probe. Write the four control files returned by `lineageControls(baseline)` under the worker mailbox. Capture two complete, advancing sets of the four raw outputs per worker. Each set must be read within three seconds. Record `worker-epoch.txt` and the exact committed generation loaded in that worker. The actor stays in Garbage for the source observations and in Darkscape for the receiver observations.
+4. Stop those exact processes while preserving their observed generation files. Through the existing trusted controller, acquire the private worker locks exclusively and write `squadCheckpointSeal` with `retired` for Garbage and `verified-cold` for Darkscape. Keep both seals across the attempt. Pass the private world database path to `adoptStoppedLineage`. Its preflight and the production adapter open the same SQLite file. The production adapter checks both native files and Marshal companions, boot markers and locks, and commits the cohort atomically. It will refuse a receiver already used for independent simulation. Release only the verified receiver seal after successful adoption and through the controlled boot procedure. The retired Garbage and Cordon seals remain fenced.
+
+Each stopped node supplies its worker handle, root, epoch, generation and state. The destination also supplies `origin`, the exact Garbage generation. The trusted controller binds each raw observation to the generation actually cold-loaded there.
+
+```js
+const baseline = lineageBaseline(firstReport);
+source.observations = { generation: source.generation, frames: [sourceFirst, sourceLast] };
+destination.observations = { generation: destination.generation, frames: [coldFirst, coldLast] };
+const adopted = await adoptStoppedLineage({ databasePath, baseline, source, destination });
+```
+
+Each frame is `{ casualty, trackedItems, primaryInventory, auxiliaryInventory, skewMs }`, where the first four fields are the untouched UTF-8 mailbox strings. They come respectively from `squad-casualty-sample.txt`, `squad-reconcile-items-out.txt`, `squad-inventory-out.txt`, and `squad-cohort-inventory-out.txt`. Restore-only probes keep the existing native group markers. The validator refuses missing measurements, unknown item identities or quantity, live/serialized condition or magazine disagreements, changing native roster state, and inventory drift. With the observed cohort, success advances revisions `3` and `2` to `4` and `3`, keeps the same death, and retires Garbage as well as Cordon. The native coordinator still needs to run the reserved second capture, create its genuine stopped proofs, and verify publication after cold adoption. The archive CLI performs no adoption.
+
+## References and verification
+
+- CoP `CALifeStorageManager::load` reserves native IDs through `PerformIDgen` before registering the existing objects. `xrServer::PerformMigration` returns without moving them between active match registries. This test uses closed native generations and a separate durable authority chain. [CoP load](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/alife_storage_manager.cpp#L108) · [CoP migration](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/xrServer_perform_migration.cpp)
+- xrRazom claims the host squad identity before linking members on a peer. `xrr_on_alife_save` associates peer state with a native save, and `xrr_on_alife_ids_restored` rebinds after the engine replaces the live registry. ZoneM verifies the complete stopped cohort and transfers its existing authority once. [xrRazom squad binding](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom/sync/xrr_squad_rows.cpp#L169) · [xrRazom save and reload](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom/net/xrr_net_level_change.cpp#L998)
+- Pinned Monolith saves the ALife object and world registries together. `CALifeUpdateManager::change_level` saves after assigning the actor's destination coordinates, and `CSE_ALifeOnlineOfflineGroup::unregister_member` clears a detached member's live group link. The validator keeps the original corpse identity independently of the surviving roster. [Monolith load](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/alife_storage_manager.cpp#L141) · [Monolith level-change save](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/alife_update_manager.cpp#L234) · [Monolith group unlink](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/alife_online_offline_group.cpp#L153)
+
+```powershell
+$env:TEMP = $env:TMP = 'E:\ZoneM\.local\temp98'
+node --test --test-concurrency=1 test/squad-lineage.test.mjs test/squad-world-checkpoint.test.mjs test/squad-common-root-cohort.test.mjs
+```
+
+The focused fixtures compile the native probe overlays, validate cross-activation failure cases, and run two real SQLite adoptions through the protected transaction using synthetic tiny save pairs and native-format fixture receipts. They verify the surviving roster, immutable death and both earlier authority denials after reopen. The archive audit uses genuine prior native evidence. No game ran in this verification.

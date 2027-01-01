@@ -1,9 +1,9 @@
 import { randomBytes } from 'node:crypto';
-import { lstatSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
-import { lstat, open, realpath, unlink, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { lstatSync, readFileSync, realpath, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import { lstat, open, unlink, writeFile } from 'node:fs/promises';
+import { dirname, join, parse, resolve, sep } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
-import { parseArgs } from 'node:util';
+import { parseArgs, promisify } from 'node:util';
 import { analyzeNpcWalkTrace, maxTraceBytes } from './npc-walk-trace-analysis.mjs';
 
 const script = new URL('./npc-walk-trace.script', import.meta.url);
@@ -13,11 +13,22 @@ const generationPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const finalLine = /\nEND (complete|scope|clock|limit)\n$/;
 const entry = path => lstatSync(path,{throwIfNoEntry:false});
 const canonical=path=>process.platform==='win32' ? resolve(path).toLowerCase() : resolve(path);
+const nativeRealpath=promisify(realpath.native);
 
-function physicalDirectory(path) {
-  if (!entry(path)?.isDirectory() || canonical(realpathSync(path))!==canonical(path))
-    throw Error('Use a physical disposable game directory');
-  return path;
+function physicalDirectory(path,allowWindowsAlias=false) {
+  const error=()=>Error('Use a physical disposable game directory');
+  if (!entry(path)?.isDirectory()) throw error();
+  const physical=realpathSync.native(path);
+  if (canonical(physical)===canonical(path)) return physical;
+  if (!allowWindowsAlias || process.platform!=='win32') throw error();
+  // Windows may expand 8.3 names in TEMP. Accept the spelling only if
+  // every component is a real directory, never a symlink or a junction.
+  let parent=parse(path).root;
+  for (const part of path.slice(parent.length).split(sep)) {
+    parent=join(parent,part);
+    if (!entry(parent)?.isDirectory()) throw error();
+  }
+  return physical;
 }
 
 function regular(path,max) {
@@ -57,7 +68,7 @@ async function readCapture(path,max=maxTraceBytes,{prefix,tail}={}) {
 
 function layout(game,disposable) {
   if (disposable!==true) throw Error('Pass --disposable for a private trial game');
-  const root=physicalDirectory(resolve(game));
+  const root=physicalDirectory(resolve(game),true);
   const ini=bounded(join(root,'fsgame.ltx'),65536)?.toString() ?? '';
   const aliases=new Map();
   for (const line of ini.split(/\r?\n/)) {
@@ -110,7 +121,7 @@ async function captureFrom({target,mailbox},{seconds=30,tracks=4,signal,onArmed}
   if (!Number.isInteger(seconds) || seconds<5 || seconds>60 || !Number.isInteger(tracks) || tracks<1 || tracks>6)
     throw Error('Use 5 to 60 seconds and 1 to 6 tracks');
   for (const directory of [dirname(target),mailbox]) {
-    if (canonical(await realpath(directory))!==canonical(directory))
+    if (!(await lstat(directory)).isDirectory() || canonical(await nativeRealpath(directory))!==canonical(directory))
       throw Error('Use a physical disposable game directory');
   }
   const [staged,expected,header,link,role]=await Promise.all([

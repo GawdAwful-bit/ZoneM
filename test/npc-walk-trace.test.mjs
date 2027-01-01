@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -148,7 +148,7 @@ test('the probe wraps the Lua entry points without mutating transforms or exposi
 });
 
 test('the stager waits for an armed capture before supplying disposable fixture data', { timeout: 12000 }, async t => {
-  const root=mkdtempSync(join(tmpdir(),'zonem-npc-walk-'));
+  const root=mkdtempSync(join(realpathSync.native(tmpdir()),'zonem-npc-walk-'));
   const control=new AbortController();
   let task, removeScratch;
   t.after(async()=>{
@@ -191,7 +191,7 @@ test('the stager waits for an armed capture before supplying disposable fixture 
 });
 
 test('launcher script verification preserves both staged probes and their boot hooks compose', async t => {
-  const root=mkdtempSync(join(tmpdir(),'zonem-walk-launcher-'));
+  const root=mkdtempSync(join(realpathSync.native(tmpdir()),'zonem-walk-launcher-'));
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   const controllerPath=join(root,'controller.mjs');
   writeFileSync(controllerPath,readFileSync(new URL('../launcher/controller.mjs',import.meta.url)));
@@ -269,4 +269,29 @@ test('launcher script verification preserves both staged probes and their boot h
     stopPacing();
     removeNpcWalkTrace(game,{disposable:true});
   }
+});
+
+test('a redirected Game ancestor or replacement mailbox cannot arm the probe', async t => {
+  const root=mkdtempSync(join(realpathSync.native(tmpdir()),'zonem-walk-reparse-'));
+  const game=join(root,'owned','Game');
+  const ancestor=join(root,'redirect');
+  const mailbox=join(game,'appdata','zonem');
+  const outside=join(root,'other-mailbox');
+  t.after(()=>{
+    for (const link of [ancestor,mailbox]) if (existsSync(link)) unlinkSync(link);
+    rmSync(root,{recursive:true,force:true});
+  });
+  mkdirSync(join(game,'gamedata','scripts'),{recursive:true});
+  mkdirSync(join(game,'appdata'));
+  mkdirSync(outside);
+  writeFileSync(join(game,'fsgame.ltx'),stockAliases);
+  const type=process.platform==='win32' ? 'junction' : 'dir';
+  symlinkSync(join(root,'owned'),ancestor,type);
+  assert.throws(()=>stageNpcWalkTrace(join(ancestor,'Game'),{disposable:true}),/physical disposable/);
+
+  const gameSpelling=process.platform==='win32' ? game.toUpperCase() : game;
+  const capture=stageNpcWalkTrace(gameSpelling,{disposable:true});
+  symlinkSync(outside,mailbox,type);
+  await assert.rejects(capture({seconds:5,tracks:1}),/physical disposable/);
+  assert.equal(existsSync(join(outside,'npc-walk-trace.flag')),false);
 });

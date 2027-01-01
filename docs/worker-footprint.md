@@ -59,7 +59,16 @@ The storage guard checks free space before staging and at short intervals during
 - xrRazom retains the standalone loading pass. Its `xrr_mirror_spawn.cpp` also delays renderer registration during precache, and `xrr_perf_probe.cpp` records optional in-engine work spans. The footprint harness pairs closed-log frame evidence with external process samples. [xrRazom loading draw](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrEngine/x_ray.cpp#L1605-L1621) · [Pinned references](references.md)
 - Monolith retains the standalone pass and uses `CRenderDevice::End` for final texture cleanup, light teardown and sound restoration. The new footprint pair uses the loading-draw markers for both boots alongside the existing offscreen and reduced-precache gates. Native-save still checks combat and stock save recovery separately. [Monolith loading draw](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrEngine/x_ray.cpp#L1598-L1614) · [Offscreen experiment](worker-offscreen.md) · [Precache experiment](worker-precache.md)
 
-`node --test test/worker-footprint.test.mjs test/worker-offscreen.test.mjs test/worker-precache.test.mjs test/worker-renderer-fog.test.mjs test/worker-fast-geometry.test.mjs` passed 13 tests. The private sampler was also exercised against an owned PowerShell process. No game was launched while adding the driver. Native memory and both boot results remain to be measured with the command above.
+`node --test test/worker-footprint.test.mjs test/worker-offscreen.test.mjs test/worker-precache.test.mjs test/worker-renderer-fog.test.mjs test/worker-fast-geometry.test.mjs` passed 13 tests. The private sampler was also exercised against an owned PowerShell process. No game was launched while adding the driver. The Windows run with `--fog-bypass` completed all eight boots including four combat saves, four corpse restores and eight normal exits. These are sampled high-water marks for each process in MiB.
+
+| Profile | Fresh private | Restored private | Fresh working set | Restored working set |
+| --- | ---: | ---: | ---: | ---: |
+| WARP | 10,593 | 10,644 | 3,849 | 3,918 |
+| Alternate mesh buffers disabled | 10,565 | 10,653 | 3,801 | 3,898 |
+| Same mesh settings at 640 × 360 | 10,490 | 10,535 | 3,753 | 3,797 |
+| Fog bypass only | 10,595 | 10,677 | 3,853 | 3,954 |
+
+Changing only the surface size in the two mesh runs reduced the sampled private peak by 75 MiB fresh and 118 MiB restored. Both fog boots reported disabled with the option configured. This one pass supplies no evidence of a fog memory saving. All variants retained a software DX11 device.
 
 The loading-draw follow-up passed 16 offline tests, including both build pins, profile isolation, owned PID matching and distinct closed log fixtures for fresh and restore. The supplied build compiled in CI. On Windows the [native comparison](worker-load-draw.md) passed. The skip variant avoided 26 device calls in each boot. Peak private memory in MiB was 10,518 control versus 10,544 skip on fresh startup through shutdown and 10,557 versus 10,544 on restore.
 

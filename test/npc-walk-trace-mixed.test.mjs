@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -38,7 +38,7 @@ async function eventually(predicate) {
 }
 
 function fixture(t) {
-  const game=mkdtempSync(join(tmpdir(),'zonem-mixed-walk-'));
+  const game=mkdtempSync(join(realpathSync.native(tmpdir()),'zonem-mixed-walk-'));
   const mailbox=join(game,'appdata','zonem');
   const scripts=join(game,'gamedata','scripts');
   const log=join(game,'mixed-soak.ndjson');
@@ -55,7 +55,11 @@ function fixture(t) {
     rmSync(game,{recursive:true,force:true});
   });
   return {probe,log,output,flag,scripts,mailbox,
-    armed:()=>existsSync(flag) && readFileSync(flag,'utf8').endsWith('\n'),
+    armed() {
+      assert.ok(!['staging-failed','failed','cancelled'].includes(probe.report.status),
+        probe.report.error ?? 'The NPC walk fixture failed before arming');
+      return existsSync(flag) && readFileSync(flag,'utf8').endsWith('\n');
+    },
     connect() {
       writeFileSync(join(mailbox,'replica.txt'),'client');
       writeFileSync(join(mailbox,'link.txt'),'online');
