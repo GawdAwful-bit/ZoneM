@@ -6,7 +6,7 @@ import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { Lua } from 'wasmoon-lua5.1';
 import { corpseMagazineChange, corpseWeaponTransfer, compareCommonInventory, comparePostDeathItems, parseCommonCasualtyFrame, parseCommonInventoryFrame, renderCommonCasualtyProbe,
-  renderCommonInventoryProbe, runSquadCommonRoot } from '../harness/squad-common-root.mjs';
+  readReconcileItems, renderCommonInventoryProbe, runSquadCommonRoot } from '../harness/squad-common-root.mjs';
 
 const cordon = 'l01_escape', garbage = 'l02_garbage', bar = 'l05_bar';
 const tag = 'e'.repeat(32), epoch = '1'.repeat(29);
@@ -30,6 +30,7 @@ const casualtyFrame = ({ actorLevel = bar, sequence = 1, mark = tag, seed = epoc
   });
   return [`common-casualty-v1 ${mark} ${seed} ${actorLevel} ${sequence} 12 ${dead ? 2 : 3} ${commander}`, ...rows, 'END', ''].join('\n');
 };
+const trackedItem = (item) => ({ ...item, state: 'same-owner', liveCondition: null });
 
 test('evidence is bound to the actual actor map, run tag, and worker epoch', () => {
   const parse = (text) => parseCommonInventoryFrame(text, { tag, epoch, actorLevel: cordon });
@@ -82,8 +83,8 @@ test('post-death comparison detects a duplicated native identity and distinguish
   const [weapon] = original.members[0].items;
   const moved = { ...weapon, parentId: 51 };
   inventory.members[0].items.unshift(moved);
-  const owner = { inventory, items: [{ ...moved, state: 'different-owner' }, ...original.members.slice(1)
-    .flatMap((member) => member.items.map((item) => ({ ...item, state: 'same-owner' }))), { id: 63, state: 'absent' }] };
+  const owner = { inventory, items: [{ ...trackedItem(moved), state: 'different-owner' }, ...original.members.slice(1)
+    .flatMap((member) => member.items.map(trackedItem)), { id: 63, state: 'absent' }] };
   const clone = structuredClone(owner);
   clone.inventory.members[1].items.push({ ...moved, id: 99, parentId: 52 });
   clone.items[1] = { ...clone.items[1], rounds: null, serverRounds: null };
@@ -99,13 +100,13 @@ test('post-death comparison detects a duplicated native identity and distinguish
 test('only reconciles a single measured magazine still on the original offline body', () => {
   const original = parseCommonInventoryFrame(frameText(), { tag, epoch, actorLevel: cordon });
   const inventory = { ...original, members: original.members.slice(1), squad: { ...original.squad, leaderId: 51 } };
-  const owner = { inventory, items: original.members.flatMap(m => m.items.map(item => ({ ...item, state: 'same-owner' }))) };
+  const owner = { inventory, items: original.members.flatMap(m => m.items.map(trackedItem)) };
   const clone = structuredClone(owner);
   Object.assign(clone.items[0], { rounds: 6, serverRounds: 6 });
   assert.deepEqual(corpseMagazineChange(original, owner, clone),
     { id: 60, name: 'weapon_60', section: 'wpn_pm', before: 6, target: 7 });
   for (const patch of [{ online: true }, { name: 'replacement' }, { parentId: 51 }, { rounds: 5 },
-    { rounds: 8, serverRounds: 8 }, { state: 'absent' }]) {
+    { rounds: 8, serverRounds: 8 }, { state: 'absent' }, { serverCondition: 0.25 }, { serverCondition: null }]) {
     const invalid = structuredClone(clone);
     Object.assign(invalid.items[0], patch);
     assert.equal(corpseMagazineChange(original, owner, invalid), undefined);
@@ -118,14 +119,15 @@ test('weapon transfer selects exactly one corpse weapon and the original owner-i
   const original = parseCommonInventoryFrame(frameText(), { tag, epoch, actorLevel: cordon });
   const frame = parseCommonCasualtyFrame(casualtyFrame(), { original, epoch, actorLevel: bar });
   const inventory = { ...original, members: original.members.slice(1), squad: { ...original.squad, leaderId: 51 } };
-  const clone = { frame, inventory, items: original.members.flatMap(m => m.items.map(item => ({ ...item, state: 'same-owner' }))) };
+  const clone = { frame, inventory, items: original.members.flatMap(m => m.items.map(trackedItem)) };
   const owner = structuredClone(clone);
   Object.assign(owner.items[0], { state: 'different-owner', parentId: 51 });
   owner.inventory.members[0].items.unshift({ ...owner.items[0] });
   assert.deepEqual(corpseWeaponTransfer(original, owner, clone), { id: 60, name: 'weapon_60', section: 'wpn_pm',
-    recipient: 51, recipientName: 'stalker_51', recipientSection: 'sim_default_stalker_0', rounds: 7 });
+    recipient: 51, recipientName: 'stalker_51', recipientSection: 'sim_default_stalker_0', rounds: 7, serverCondition: 0.95 });
   assert.equal(corpseWeaponTransfer(original, clone, owner), undefined);
-  for (const patch of [{ rounds: 6, serverRounds: 6 }, { name: 'replacement' }, { parentId: 65535 }, { online: true }]) {
+  for (const patch of [{ rounds: 6, serverRounds: 6 }, { name: 'replacement' }, { parentId: 65535 }, { online: true },
+    { serverCondition: 0.25 }, { serverCondition: null }]) {
     const invalid = structuredClone(clone);
     Object.assign(invalid.items[0], patch);
     assert.equal(corpseWeaponTransfer(original, owner, invalid), undefined);
@@ -133,6 +135,50 @@ test('weapon transfer selects exactly one corpse weapon and the original owner-i
   const wrongLife = structuredClone(clone);
   wrongLife.frame.members[1].alive = false;
   assert.equal(corpseWeaponTransfer(original, owner, wrongLife), undefined);
+});
+
+test('tracked telemetry preserves distinct condition sources and rejects invalid condition claims', () => {
+  const original = parseCommonInventoryFrame(frameText(), { tag, epoch, actorLevel: cordon });
+  const sample = casualtyFrame();
+  const frame = parseCommonCasualtyFrame(sample, { original, epoch, actorLevel: bar });
+  const weapon = original.members[0].items[0];
+  const parse = (evidence) => readReconcileItems(`${sample.split('\n')[0]}\n${evidence}\nEND\n`, frame, [weapon], tag, 12);
+  assert.deepEqual(parse('60 weapon_60 wpn_pm 65535 1 weapon 4 5 0.211764619 0.250980288')[0], {
+    id: 60, state: 'ground', name: 'weapon_60', section: 'wpn_pm', parentId: 65535, online: true, kind: 'weapon',
+    rounds: 4, serverRounds: 5, serverCondition: 0.211764619, liveCondition: 0.250980288,
+  });
+  const offline = parse('60 weapon_60 wpn_pm 50 0 weapon 5 5 0 -')[0];
+  assert.equal(offline.serverCondition, 0);
+  assert.equal(offline.liveCondition, null);
+  assert.equal(parse('60 weapon_60 wpn_pm 50 1 weapon - 5 0.25 -')[0].liveCondition, null);
+  assert.equal(parse('60 weapon_60 wpn_pm 50 0 weapon 5 5 0.25 0.25'), undefined);
+  for (const value of ['NaN', '1.01', '-0.5', 'Infinity']) assert.equal(parse(`60 weapon_60 wpn_pm 50 0 weapon 5 5 ${value} -`), undefined);
+});
+
+test('tracks corpse and ground condition without survivor-inventory coverage, and checks survivor evidence', () => {
+  const original = parseCommonInventoryFrame(frameText(), { tag, epoch, actorLevel: cordon });
+  const inventory = { ...original, members: original.members.slice(1), squad: { ...original.squad, leaderId: 51 } };
+  const makeEvidence = () => ({ inventory: structuredClone(inventory), items: original.members.flatMap((m) => m.items.map(trackedItem)) });
+  for (const [state, parentId] of [['same-owner', 50], ['ground', 65535]]) {
+    const owner = makeEvidence(), clone = makeEvidence();
+    Object.assign(owner.items[0], { state, parentId, serverCondition: 0.211764619 });
+    Object.assign(clone.items[0], { state, parentId, serverCondition: 0.250980288 });
+    const result = comparePostDeathItems(original, owner, clone);
+    assert.equal(result.inventory.match, true);
+    assert.equal(result.match, false);
+    assert.deepEqual(result.differences, [{ id: 60, kind: 'condition-drift',
+      owner: { serverCondition: 0.211764619, liveCondition: null }, clone: { serverCondition: 0.250980288, liveCondition: null } }]);
+    assert.deepEqual(result.effects.owner, [{ id: 60, kind: 'changed-condition', before: 0.95, after: 0.211764619 }]);
+    clone.items[0].serverCondition = null;
+    assert.ok(comparePostDeathItems(original, owner, clone).differences.some(({ id, kind }) => id === 60 && kind === 'unmeasured-condition'));
+  }
+  const owner = makeEvidence(), clone = makeEvidence();
+  clone.items.find(({ id }) => id === 61).serverCondition = 0.25;
+  const result = comparePostDeathItems(original, owner, clone);
+  assert.ok(result.differences.some(({ id, kind }) => id === 61 && kind === 'inconsistent-condition'));
+  const online = makeEvidence();
+  Object.assign(online.items[0], { online: true, liveCondition: 0.25 });
+  assert.ok(comparePostDeathItems(original, online).differences.some(({ id, kind }) => id === 60 && kind === 'inconsistent-condition-views'));
 });
 
 test('private Lua export gates travel, native save, and quit to the exact request', async () => {
@@ -240,7 +286,8 @@ test('private Lua export gates travel, native save, and quit to the exact reques
   } finally { lua.global.close(); }
 });
 
-function fixture(t, diverge = false, casualty = false, { reconcile = false, survivorDrift = false, corpseTransfer = false } = {}) {
+function fixture(t, diverge = false, casualty = false, { reconcile = false, survivorDrift = false, corpseTransfer = false,
+  corpseConditionDrift = false } = {}) {
   const work = mkdtempSync(join(realpathSync(tmpdir()), 'zonem-common-root-'));
   t.after(() => rmSync(work, { recursive: true, force: true }));
   const source = join(work, 'Game'), root = join(work, 'trial');
@@ -272,7 +319,7 @@ function fixture(t, diverge = false, casualty = false, { reconcile = false, surv
     const measurement = reconcile && (clone || name === 'cordon-worker');
     const reconciledStem = `zonem_${garbage}_${'b'.repeat(32)}`;
     let actorLevel = level, sequence = 0, dead = clone && existsSync(join(saves, reconciledStem + '.scop'));
-    let moved = !clone || !corpseTransfer || dead;
+    let moved = !corpseConditionDrift && (!clone || !corpseTransfer || dead);
     mkdirSync(saves, { recursive: true });
     writeFileSync(join(dir, 'worker-epoch.txt'), seed + '\n');
     writeFileSync(lock, name, { flag: 'wx' });
@@ -355,9 +402,13 @@ function fixture(t, diverge = false, casualty = false, { reconcile = false, surv
         if (measurement && existsSync(join(dir, 'squad-reconcile-items.txt'))) {
           const online = Number(actorLevel === bar);
           const rounds = clone && dead && survivorDrift ? '2 2' : '0 0';
+          const weaponCondition = corpseConditionDrift && dead ? (clone ? '0.250980288' : '0.211764619') : '0.95';
+          const conditions = (value) => `${value} ${online ? value : '-'}`;
           writeFileSync(join(dir, 'squad-reconcile-items-out.txt'), [sample.split('\n')[0],
-            `60 weapon_60 wpn_pm ${dead && moved ? 51 : 50} ${online} weapon 7 7`, `61 weapon_61 wpn_svt40 51 ${online} weapon ${rounds}`,
-            `62 weapon_62 wpn_pm 52 ${online} weapon 1 1`, dead ? '63 absent' : `63 pda_63 device_pda 50 ${online} other - -`,
+            `60 weapon_60 wpn_pm ${dead && moved ? 51 : 50} ${online} weapon 7 7 ${conditions(weaponCondition)}`,
+            `61 weapon_61 wpn_svt40 51 ${online} weapon ${rounds} ${conditions(1)}`,
+            `62 weapon_62 wpn_pm 52 ${online} weapon 1 1 ${conditions(1)}`,
+            dead ? '63 absent' : `63 pda_63 device_pda 50 ${online} other - - ${conditions(1)}`,
             'END', ''].join('\n'));
         }
       }
@@ -435,7 +486,7 @@ async function checkNativeCasualtyLua(reconcile, transfer = false) {
       se_load_var = function() return {tag = tag, name = 'group', section = 'squad_section'} end
       IsStalker = function(obj) return members[obj.id] == obj end
       get_object_story_id = function() return nil end
-      local weapon = {id = 60, parent_id = 50, online = true, name = function() return 'weapon_60' end,
+      local weapon = {id = 60, parent_id = 50, online = true, condition = 0.25, name = function() return 'weapon_60' end,
         section_name = function() return 'wpn_pm' end, get_ammo_elapsed = function() return 5 end}
       IsWeapon = function(obj) return obj == weapon end
       IsAmmo = function() return false end
@@ -443,7 +494,8 @@ async function checkNativeCasualtyLua(reconcile, transfer = false) {
         level_name = function(_, id) return id == 1 and home or 'l05_bar' end} end
       level.object_by_id = function(id)
         if active ~= 'l05_bar' then return end
-        if id == 60 then return {id = function() return 60 end, section = weapon.section_name, get_ammo_in_magazine = function() return 4 end} end
+        if id == 60 then return {id = function() return 60 end, section = weapon.section_name, parent = function() return nil end,
+          get_ammo_in_magazine = function() return 4 end, condition = function() return 0.21 end} end
         return {id = function() return id end, section = members[id].section_name, alive = members[id].alive,
           kill = function(self, killer, bypass)
             assert(id == 50 and killer == (reconcile and self or actor) and bypass == false and files[prefix .. 'kill-sent.txt'] == request)
@@ -495,7 +547,14 @@ async function checkNativeCasualtyLua(reconcile, transfer = false) {
       if reconcile then files['squad-reconcile-items.txt'] = '60\n' end
       callback()
       assert(files['squad-casualty-sample.txt']:find('50 stalker_50 sim_default_stalker_1 l05_bar 0 1 1 65535 65535', 1, true))
-      if reconcile then assert(files['squad-reconcile-items-out.txt']:find('60 weapon_60 wpn_pm 65535 1 weapon 4 5', 1, true)) end
+      if reconcile then
+        assert(files['squad-reconcile-items-out.txt']:find('60 weapon_60 wpn_pm 65535 1 weapon 4 5 0.25 0.21', 1, true))
+        local object_by_id = level.object_by_id
+        level.object_by_id = function(id) if id ~= 60 then return object_by_id(id) end end
+        callback()
+        assert(files['squad-reconcile-items-out.txt']:find('60 weapon_60 wpn_pm 65535 1 weapon - 5 0.25 -', 1, true))
+        level.object_by_id = object_by_id
+      end
       files[prefix .. 'return.txt'] = request
       drive(); drive()
       assert(travels == 2 and kills == 1 and files[prefix .. 'returned.txt'] == request)
@@ -659,6 +718,23 @@ test('withholds the clone save when its survivor rounds differ from the actual o
   assert.equal(reconciliation.checkpoint, undefined);
   assert.equal(existsSync(join(root, 'garbage-worker', 'appdata', 'zonem', 'worker-saved.txt')), false);
   assert.deepEqual(starts, ['seed', 'worker', 'cordon-worker', 'garbage-worker']);
+  assert.equal(active.size, 0);
+});
+
+test('withholds the clone save when only the inherited corpse weapon condition diverges', async (t) => {
+  const { start, source, root, active } = fixture(t, false, true, { reconcile: true, corpseConditionDrift: true });
+  await assert.rejects(runSquadCommonRoot({ live: true, source, root, 'reconcile-clone': true, 'transfer-corpse-weapon': true },
+    { start, timeoutMs: 3000 }), /Unsafe post-death owner\/clone inventory evidence at after/);
+  const report = JSON.parse(readFileSync(join(root, 'report.json'), 'utf8'));
+  const { reconciliation, casualty } = report;
+  assert.equal(casualty.ownerOnlineItems.items[0].liveCondition, 0.211764619);
+  assert.equal(reconciliation.applied.items[0].liveCondition, 0.250980288);
+  assert.equal(reconciliation.postDeath.after.inventory.match, true);
+  assert.deepEqual(reconciliation.postDeath.after.differences, [{ id: 60, kind: 'condition-drift',
+    owner: { serverCondition: 0.211764619, liveCondition: null }, clone: { serverCondition: 0.250980288, liveCondition: null } }]);
+  assert.equal(reconciliation.checkpoint, undefined);
+  assert.equal(reconciliation.magazine, undefined);
+  assert.equal(reconciliation.transfer, undefined);
   assert.equal(active.size, 0);
 });
 

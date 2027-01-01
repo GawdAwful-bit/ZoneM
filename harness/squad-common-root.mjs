@@ -13,6 +13,15 @@ const usage = 'Usage: node harness/squad-common-root.mjs --live [--casualty-spli
 const inventoryOut = 'squad-inventory-out.txt';
 const casualtyOut = 'squad-casualty-sample.txt';
 const reconcileItemsOut = 'squad-reconcile-items-out.txt';
+// Keep the same tolerance as the independently sampled survivor inventory.
+const conditionTolerance = 1e-6;
+const validCondition = (value) => Number.isFinite(value) && value >= 0 && value <= 1;
+const sameCondition = (a, b) => validCondition(a) && validCondition(b) && Math.abs(a - b) <= conditionTolerance;
+
+function parseTrackedCondition(value) {
+  if (value === '-') return null;
+  if (/^\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(value ?? '') && validCondition(+value)) return +value;
+}
 const maxFrame = 128 * 1024;
 const entry = (path) => lstatSync(path, { throwIfNoEntry: false });
 const running = (host) => host.child.exitCode === null && host.child.signalCode === null;
@@ -97,25 +106,43 @@ export function renderCommonCasualtyProbe(stock = readFileSync(new URL('./squad-
     watch:close()
     if not ids or #ids > 4096 or ids:sub(-1) ~= '\\n' then return end
     local item_rows = { rows[1] }
+    local function measured_condition(get)
+        local ok, value = pcall(get)
+        if ok and type(value) == 'number' and value >= 0 and value <= 1 then return string.format('%.9g', value) end
+        return '-'
+    end
     for value in ids:gmatch('([^\\n]+)\\n') do
         local id = tonumber(value)
         if not id or id < 1 or id >= 65535 or id % 1 ~= 0 or #item_rows > 512 then return end
         local item = sim:object(id)
         local ok, row = pcall(function()
-            if not item then return id .. ' absent' end
+            if not item then
+                if level.object_by_id(id) then return end
+                return id .. ' absent'
+            end
             if item.id ~= id or type(item.parent_id) ~= 'number' or type(item.online) ~= 'boolean' then return end
             local name, section = item:name(), item:section_name()
-            local live = item.online and level.object_by_id(id)
-            if live and (live:id() ~= id or live:section() ~= section) then return end
+            local live = level.object_by_id(id)
+            if live and not item.online then return end
+            if live then
+                local parent = live:parent()
+                local parent_id = parent and parent:id() or 65535
+                if live:id() ~= id or live:section() ~= section or parent_id ~= item.parent_id then live = nil end
+            end
             local kind, rounds, server_rounds = 'other', '-', '-'
             if IsWeapon(item) then
                 kind, server_rounds = 'weapon', item:get_ammo_elapsed()
-                rounds = live and live:get_ammo_in_magazine() or server_rounds
+                if item.online then
+                    if live then rounds = live:get_ammo_in_magazine() end
+                else rounds = server_rounds end
             elseif IsAmmo(item) then
                 kind = 'box'
                 if live then rounds = live:ammo_get_count() end
             end
-            return table.concat({ id, name, section, item.parent_id, item.online and 1 or 0, kind, rounds, server_rounds }, ' ')
+            local server_condition = measured_condition(function() return item.condition end)
+            local live_condition = live and measured_condition(function() return live:condition() end) or '-'
+            return table.concat({ id, name, section, item.parent_id, item.online and 1 or 0, kind, rounds, server_rounds,
+                server_condition, live_condition }, ' ')
         end)
         item_rows[#item_rows + 1] = ok and row or id .. ' unknown'
     end
@@ -144,27 +171,42 @@ export function parseCommonCasualtyFrame(text, { original, epoch, actorLevel }) 
   if (members.every(Boolean)) return { actorLevel, epoch, sequence, count: +size, commander: +commander, members };
 }
 
-function readReconcileItems(text, frame, originalItems, tag, group) {
+export function readReconcileItems(text, frame, originalItems, tag, group) {
   if (!text?.endsWith('\nEND\n')) return;
   const [header, ...rows] = text.slice(0, -5).split('\n');
   if (header !== `common-casualty-v1 ${tag} ${frame.epoch} ${frame.actorLevel} ${frame.sequence} ${group} ${frame.count} ${frame.commander}` ||
       rows.length !== originalItems.length) return;
   const items = rows.map((row, index) => {
-    const [id, name, section, rawParent, online, kind, rawRounds, rawServer, extra] = row.split(' ');
+    const [id, name, section, rawParent, online, kind, rawRounds, rawServer, rawCondition, rawLiveCondition, extra] = row.split(' ');
     const item = originalItems[index];
     if (id !== String(item.id)) return;
     if (['absent', 'unknown'].includes(name) && section === undefined) return { id: item.id, state: name };
     const count = (value) => /^\d{1,5}$/.test(value) && +value <= 65535;
+    const serverCondition = parseTrackedCondition(rawCondition), liveCondition = parseTrackedCondition(rawLiveCondition);
     if (!section || !count(rawParent) || !/^[01]$/.test(online) || !['weapon', 'box', 'other'].includes(kind) ||
         !(rawRounds === '-' || count(rawRounds)) || !(rawServer === '-' || count(rawServer)) || extra !== undefined ||
-        (kind === 'weapon' ? rawRounds === '-' || rawServer === '-' || (online === '0' && rawRounds !== rawServer) : rawServer !== '-') ||
-        ((kind === 'other' || (kind === 'box' && online === '0')) && rawRounds !== '-')) return;
+        (kind === 'weapon' ? rawServer === '-' || (online === '0' && rawRounds !== rawServer) : rawServer !== '-') ||
+        ((kind === 'other' || (kind === 'box' && online === '0')) && rawRounds !== '-') ||
+        serverCondition === undefined || liveCondition === undefined || (online === '0' && liveCondition !== null)) return;
     const parentId = +rawParent;
     return { id: item.id, state: item.name !== name || item.section !== section || item.kind !== kind ? 'identity-drift' :
       item.parentId === parentId ? 'same-owner' : parentId === 65535 ? 'ground' : 'different-owner', name, section, parentId, online: online === '1',
-    kind, rounds: rawRounds === '-' ? null : +rawRounds, serverRounds: rawServer === '-' ? null : +rawServer };
+    kind, rounds: rawRounds === '-' ? null : +rawRounds, serverRounds: rawServer === '-' ? null : +rawServer,
+    serverCondition, liveCondition };
   });
   return items.every(Boolean) ? items : undefined;
+}
+
+function measuredWeaponCondition(item) {
+  return validCondition(item.serverCondition) && (item.online ? validCondition(item.liveCondition) : item.liveCondition === null);
+}
+
+function conditionReading({ id, serverCondition, liveCondition }) {
+  return { id, serverCondition, liveCondition };
+}
+
+function weaponConditionViewsDiffer(item) {
+  return item.kind === 'weapon' && item.online && measuredWeaponCondition(item) && !sameCondition(item.serverCondition, item.liveCondition);
 }
 
 /** Compare the branches' post-death evidence without relabeling, merging or crediting items. */
@@ -210,6 +252,17 @@ export function comparePostDeathItems(original, owner, clone) {
         effects[side].push({ id: item.id, kind: 'disappeared', previousParent: item.parentId });
         continue;
       }
+      if (row.kind === 'weapon') {
+        if (!measuredWeaponCondition(row)) differences.push({ side, kind: 'unmeasured-condition', ...conditionReading(row) });
+        if (weaponConditionViewsDiffer(row)) differences.push({ side, kind: 'inconsistent-condition-views', ...conditionReading(row) });
+        if (validCondition(row.serverCondition) && validCondition(item.serverCondition) && !sameCondition(item.serverCondition, row.serverCondition))
+          effects[side].push({ id: item.id, kind: 'changed-condition', before: item.serverCondition, after: row.serverCondition });
+        if (holding && (!sameCondition(holding.serverCondition, row.serverCondition) ||
+            !sameCondition(holding.condition, row.online ? row.liveCondition : row.serverCondition)))
+          differences.push({ side, id: item.id, kind: 'inconsistent-condition',
+            tracked: { serverCondition: row.serverCondition, liveCondition: row.liveCondition },
+            inventory: { serverCondition: holding.serverCondition, condition: holding.condition } });
+      }
       if (row.parentId !== 65535 && !originalMembers.has(row.parentId))
         differences.push({ side, id: item.id, kind: 'outside-roster-parent', parentId: row.parentId });
       if (row.parentId !== item.parentId && survivors.has(row.parentId)) effects[side].push({ id: item.id,
@@ -236,6 +289,11 @@ export function comparePostDeathItems(original, owner, clone) {
     if (a.parentId !== b.parentId) differences.push({ id, kind: 'parent-drift', owner: a.parentId, clone: b.parentId });
     if (a.rounds !== b.rounds || a.serverRounds !== b.serverRounds) differences.push({ id, kind: 'changed-quantity',
       owner: { rounds: a.rounds, serverRounds: a.serverRounds }, clone: { rounds: b.rounds, serverRounds: b.serverRounds } });
+    if (a.kind === 'weapon' && b.kind === 'weapon' && measuredWeaponCondition(a) && measuredWeaponCondition(b) &&
+        (!sameCondition(a.serverCondition, b.serverCondition) || a.online !== b.online ||
+          (a.online && !sameCondition(a.liveCondition, b.liveCondition)))) differences.push({ id, kind: 'condition-drift',
+      owner: { serverCondition: a.serverCondition, liveCondition: a.liveCondition },
+      clone: { serverCondition: b.serverCondition, liveCondition: b.liveCondition } });
   }
   const inventory = compareInventory(owner.inventory, clone.inventory);
   return { match: differences.length === 0 && inventory.match && inventory.sourceChanges.length === 0,
@@ -284,7 +342,7 @@ export function corpseWeaponTransfer(original, owner, clone) {
       item.online === false && Number.isInteger(item.rounds) && item.rounds >= 0 && item.rounds <= 65535 &&
       item.rounds === item.serverRounds) || a.rounds !== b.rounds || a.state !== 'different-owner' || b.state !== 'same-owner') return;
   return { id, name: weapon.name, section: weapon.section, recipient: destination, recipientName: survivor.name,
-    recipientSection: survivor.section, rounds: a.rounds };
+    recipientSection: survivor.section, rounds: a.rounds, serverCondition: a.serverCondition };
 }
 
 export function parseCommonInventoryFrame(text, { tag, epoch, actorLevel }) {
@@ -403,10 +461,16 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
     const { original } = report;
     const { id, map, leaderId } = original.squad;
     const leader = original.members.find((member) => member.id === leaderId);
+    const stockItems = original.members.flatMap((member) => member.items).sort((a, b) => a.id - b.id);
     requireEvidence(leader && /^[\w.\-]+$/.test(leader.name) && /^\w+$/.test(leader.section) && /^\w+$/.test(map),
       'Original squad cannot bind the casualty control');
     const watch = `${tag} ${id} ${original.members.map((member) => member.id).join(' ')}\n`;
     for (const node of [ownerNode, cloneNode]) writeFileSync(join(node.host.dir, 'squad-casualty-watch.txt'), watch, { flag: 'wx' });
+    if (reconcileClone) {
+      requireEvidence(stockItems.length > 0 && stockItems.length <= 512, 'Invalid tracked item count');
+      const tracked = stockItems.map(({ id }) => `${id}\n`).join('');
+      for (const node of [ownerNode, cloneNode]) writeFileSync(join(node.host.dir, 'squad-reconcile-items.txt'), tracked, { flag: 'wx' });
+    }
     const path = join(root, 'casualty-authority.sqlite');
     const memberTags = new Map(original.members.map((member) => [member.id, createHash('sha256')
       .update(JSON.stringify([tag, id, member.id, member.name, member.section])).digest('hex').slice(0, 32)]));
@@ -435,6 +499,30 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
       }, () => label);
     }
 
+    function observeTracked(node, actorLevel, predicate, phase, diagnostics, after = 0, accept = () => true) {
+      return until(() => {
+        const frame = sample(node, actorLevel);
+        const rawItems = read(join(node.host.dir, reconcileItemsOut), maxFrame);
+        if (frame) diagnostics.latest = frame;
+        else diagnostics.latestRaw = read(join(node.host.dir, casualtyOut), 4096);
+        if (!frame || frame.sequence <= after || !predicate(frame)) return;
+        const items = readReconcileItems(rawItems, frame, stockItems, tag, id);
+        if (!items) return;
+        if (actorLevel === map) {
+          // During activation or a native reparent the two views can arrive
+          // in different frames. A missing live sample never becomes a CSE value.
+          const incomplete = items.filter((item, index) => stockItems[index].kind === 'weapon' &&
+            item.state !== 'absent' && !measuredWeaponCondition(item));
+          if (incomplete.length) {
+            diagnostics.incompleteWeaponConditions = incomplete;
+            return;
+          }
+          delete diagnostics.incompleteWeaponConditions;
+        }
+        if (accept(items)) return { frame, items, conditionViewDifferences: items.filter(weaponConditionViewsDiffer).map(conditionReading) };
+      }, () => `bound ${phase} and tracked ALife items`);
+    }
+
     function control(node) {
       const request = `${node.epoch} ${tag} ${id} ${leaderId} ${map} ${leader.name} ${leader.section}\n`;
       const file = (name) => join(node.host.dir, `squad-common-casualty-${name}.txt`);
@@ -455,16 +543,8 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
     async function reconcile(untouched, owner, clone) {
       const reconciliation = report.reconciliation = { outcome: 'failed', owner, clone, commands: {}, inventory: {},
         ownerCommands: {}, postDeath: {}, handoff: { status: 'withheld' } };
-      const stockItems = untouched.members.flatMap((member) => member.items).sort((a, b) => a.id - b.id);
-      const observeItems = (node, actorLevel, predicate, phase, after = 0, accept = () => true) => until(() => {
-        const frame = sample(node, actorLevel);
-        const rawItems = read(join(node.host.dir, reconcileItemsOut), maxFrame);
-        if (frame) reconciliation.latest = frame;
-        else reconciliation.latestRaw = read(join(node.host.dir, casualtyOut), 4096);
-        if (!frame || frame.sequence <= after || !predicate(frame)) return;
-        const items = readReconcileItems(rawItems, frame, stockItems, tag, id);
-        if (items && accept(items)) return { frame, items };
-      }, () => `bound ${phase} and tracked ALife items`);
+      const observeItems = (node, actorLevel, predicate, phase, after, accept) =>
+        observeTracked(node, actorLevel, predicate, phase, reconciliation, after, accept);
 
       const verifyAuthority = () => {
         requireEvidence(authority.worker(garbage, cloneNode.directory).world === clone.world &&
@@ -521,17 +601,15 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
       checkMail(ownerNode, 'afterDeath', reconciliation.ownerCommands);
       checkRoute(ownerRoute, reconciliation.ownerCommands);
       verifyAuthority();
-      requireEvidence(route.request.length <= 384 && stockItems.length > 0 && stockItems.length <= 512,
-        'Clone control or item evidence exceeds the private protocol bounds');
-      const tracked = stockItems.map(({ id }) => `${id}\n`).join('');
-      for (const node of [ownerNode, cloneNode]) writeFileSync(join(node.host.dir, 'squad-reconcile-items.txt'), tracked, { flag: 'wx' });
+      requireEvidence(route.request.length <= 384, 'Clone control exceeds the private protocol bounds');
       reconciliation.ownerAfterDeath = await postDeath(ownerNode, cordon, 'ownerAfterDeath');
       reconciliation.postDeath.ownerBaseline = comparePostDeathItems(untouched, reconciliation.ownerAfterDeath);
       requireEvidence(reconciliation.postDeath.ownerBaseline.match, 'Unsafe post-death owner inventory evidence before clone replay');
       reconciliation.before = await observeItems(cloneNode, garbage, (frame) => intact(frame, false), 'before replay');
       requireEvidence(reconciliation.before.items.every((item, index) => item.state === 'same-owner' && !item.online &&
-        item.rounds === stockItems[index].rounds && item.serverRounds === stockItems[index].serverRounds),
-        'Tracked clone item ownership or rounds diverged before replay');
+        item.rounds === stockItems[index].rounds && item.serverRounds === stockItems[index].serverRounds &&
+        (item.kind !== 'weapon' || sameCondition(item.serverCondition, stockItems[index].serverCondition))),
+        'Tracked clone item ownership, rounds or condition diverged before replay');
       const proof = `${cloneNode.epoch} ${tag} ${id} ${leaderId} ${owner.world} ${clone.world} 2 ${deadTag}\n` +
         original.members.map((member) => `${member.id} ${member.name} ${member.section}\n`).join('');
       requireEvidence(proof.length <= 1024 && original.members.every(({ name, section }) => /^[\w.\-]+$/.test(name) && /^\w+$/.test(section)),
@@ -575,7 +653,8 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
         reconciliation.transfer.online = await observeItems(cloneNode, map, (frame) => exact('travel-sent') && split(frame),
           'online corpse and survivor for native weapon transfer');
         const sameWeapon = (item) => item.id === transfer.id && item.name === transfer.name && item.section === transfer.section &&
-          item.kind === 'weapon' && item.rounds === transfer.rounds && item.serverRounds === transfer.rounds;
+          item.kind === 'weapon' && item.rounds === transfer.rounds && item.serverRounds === transfer.rounds &&
+          sameCondition(item.serverCondition, transfer.serverCondition) && (!item.online || sameCondition(item.liveCondition, transfer.serverCondition));
         requireEvidence(reconciliation.transfer.online.items.some((item) => sameWeapon(item) && item.parentId === leaderId && item.online),
           'The original weapon moved or changed before the transfer command');
         reconciliation.transfer.ownerBeforeApply = await postDeath(ownerNode, cordon, 'ownerBeforeTransfer', reconciliation.ownerAtComparison.frame.sequence);
@@ -684,6 +763,8 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
       const dead = result.casualty.members.filter((member) => !member.alive).map((member) => memberTags.get(member.id));
       const recorded = authority.observeRoster(tag, owner, dead);
       requireEvidence(recorded?.revision === 2 && recorded.dead.size === 1 && recorded.dead.has(deadTag), 'Death did not advance authority once');
+      if (reconcileClone) result.ownerOnlineItems = await observeTracked(ownerNode, map, (frame) => split(frame),
+        'owner after stock death', result, result.onlineOwner.sequence);
 
       const oldClone = sample(cloneNode, garbage);
       result.afterClone = await fresh(cloneNode, garbage, (frame) => intact(frame, false),
