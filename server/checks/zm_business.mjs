@@ -12,6 +12,7 @@ ${['zm_estate','zm_sites','zm_market','zm_catalog','zm_workers','zm_business','m
 local cfg=[==[${read('../zonem_properties.cfg')}]==]
 local tick,wall,join=1000,10000000,false
 local site="rostok_bar"
+local mapName,expectedWorker,sx="l05_bar","zm_east_yard_clerk",168.7
 local function vector() return {set=function(_,x,y,z) return {x=x,y=y,z=z,
     distance_to_sqr=function(self,p) return (x-p.x)^2+(y-p.y)^2+(z-p.z)^2 end} end} end
 local function point(c) return vector():set(unpack(c)) end
@@ -45,7 +46,7 @@ local function process(map)
     end}
     env.RegisterScriptCallback=function(k,f) cb[k]=f end
     env.alife=function() return {
-        level_name=function(_,i) return i==5 and "l05_bar" or "l01_escape" end,
+        level_name=function(_,i) return i==5 and mapName or "l01_escape" end,
         object=function(_,n) return stock[n] or workers[n] end,
         iterate_objects=function(_,f) for _,se in pairs(workers) do f(se) end end,
         set_switch_online=function(_,id,on) assert(map and writes) body[id]=on and workers[id].npc or nil end,
@@ -56,7 +57,7 @@ local function process(map)
     env.coop_mode.share_down=function(k,g,s) env.get,env.receive=g,s end
     env.coop_mode.share_up=function(k,g,s) env.report,env.hear=g,s end
     env.coop_mode.writes=function(id) return map and writes end
-    env.coop_util={level_of_gvid=function() return "l05_bar" end,players=function()
+    env.coop_util={level_of_gvid=function() return mapName end,players=function()
         local list={} for _,p in pairs(roster) do table.insert(list,p) end return list end}
     env.coop_npc_players={standing=function() return true end}
     env.coop_bounty={position_of=function(id) return body[id].pos,1,1,5 end}
@@ -65,10 +66,10 @@ local function process(map)
         return {id=800,alive=function() return true end}
     end
     body[800]={is_trade_enabled=function() return trade end,enable_trade=function() trade=true end,disable_trade=function() trade=false end}
-    env.level={name=function() return "l05_bar" end,object_by_id=function(n) return body[n] end,
-        vertex_id=function(pos) assert(pos.x==168.7) return 77 end}
+    env.level={name=function() return mapName end,object_by_id=function(n) return body[n] end,
+        vertex_id=function(pos) assert(pos.x==sx) return 77 end}
     env.alife_create=function(section,pos,vertex,gv)
-        assert(map and section=="zm_east_yard_clerk" and vertex==77 and gv==500)
+        assert(map and section==expectedWorker and vertex==77 and gv==500)
         assert(not workers[900],"duplicate hire")
         spawned=spawned+1
         local npc={trade=true,talk=true,section=function() return section end,
@@ -87,7 +88,7 @@ local function process(map)
         teleport=function(p,pos) body[p+100].pos=pos return true end}
     env.alife_release=function(se)
         if map then
-            assert(writes and se==workers[900] and se:section_name()=="zm_east_yard_clerk")
+            assert(writes and se==workers[900] and se:section_name()==expectedWorker)
             workers[900],body[900],released=nil,nil,released+1
         elseif not fail then stock[se.id]=nil end
     end
@@ -270,6 +271,27 @@ assert(released==2 and not workers[900] and view(2).state=="available")
 assert(act(2,"buy",{name="New shop"}) and not view(2).hired and not view(2).open)
 shift() assert(spawned==2)
 w.cb.load_state({zm_business_v1={v=8}}) assert(not w.serve(5,request))
+for id,h in pairs(w.zm_sites.sites) do
+    if h.worker then
+        site,mapName,expectedWorker,sx=id,h.map,h.worker,h.entry[1]
+        roster,ids,wallet,body,workers,session={},{},{},{},{},{}
+        connect(1,"founder") connect(2,"customer")
+        body[101].pos=point(h.outside) body[102].pos=point(h.outside)
+        w=process(false) m=process(true)
+        w.zm_estate.policy().npc_commission_percent=15
+        assert(act(1,"buy",{name="Field Store"}),id)
+        add(120,1)
+        assert(act(1,"stock",{item=120,unit=1000}) and act(1,"hire"),id)
+        drop(1) shift()
+        assert(view(2).open and act(2,"purchase"),id.." coverage")
+        connect(7,"founder") body[107].pos=point(h.outside)
+        assert(view(7).till==850 and view(7).fees==150 and act(7,"withdraw"),id.." commission")
+        assert(act(7,"enter")) shift()
+        assert(not body[900] and view(7).staffed,id.." handoff")
+        assert(act(7,"dismiss")) shift()
+        assert(not workers[900],id.." dismissal")
+    end
+end
 `);
  console.log("PASS business transactions, hired shifts, map reports, owner and offline commission, dismissal, restart and tax expiry");
 } finally { lua.global.close(); }

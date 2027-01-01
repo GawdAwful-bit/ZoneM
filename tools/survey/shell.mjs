@@ -49,5 +49,22 @@ export function shell(dir,low,high) {
     }
     return rows.reverse();
   }
-  return {slice,wall};
+  function blocked(start,end) {
+    const direction=end.map((x,j)=>x-start[j]);
+    const dot=(p,q)=>p[0]*q[0]+p[1]*q[1]+p[2]*q[2];
+    const cross=(p,q)=>[p[1]*q[2]-p[2]*q[1],p[2]*q[0]-p[0]*q[2],p[0]*q[1]-p[1]*q[0]];
+    const edge=(a,b)=>[v[b]-v[a],v[b+1]-v[a+1],v[b+2]-v[a+2]];
+    for(const [a,b,c] of triangles){
+      const e=edge(a,b),f=edge(a,c),normal=cross(direction,f),det=dot(e,normal);
+      if(Math.abs(det)<1e-8) continue;
+      const diff=start.map((x,j)=>x-v[a+j]),u=dot(diff,normal)/det;
+      if(u<0 || u>1) continue;
+      const side=cross(diff,e),w=dot(direction,side)/det;
+      if(w<0 || u+w>1) continue;
+      const t=dot(f,side)/det;
+      if(t>0 && t<1) return true;
+    }
+    return false;
+  }
+  return {slice,wall,blocked};
 }

@@ -113,6 +113,25 @@ export function terrain(dir) {
     rooms.push({area,low,high,interior,entry,outside,openings,cuts,cells,cell:round(cell),
       fill:round(fill), enclosure:round(walls/(walls+exits.length))});
   }
-  return {nodes:n,patches,rooms,nearest,point:pos,
+  function route(start,end,maxLength=25) {
+    const source=nearest(start,.65),dest=nearest(end,.65);
+    if(source<0 || dest<0) return false;
+    const queue=[source], steps=new Map([[source,0]]);
+    for(let j=0;j<queue.length;j++){
+      const k=queue[j];
+      if(k===dest) return true;
+      if(steps.get(k)*cell>=maxLength) continue;
+      for(let d=0;d<4;d++){
+        const q=edges[4*k+d];
+        if(!steps.has(q) && twoWay(k,q)){
+          steps.set(q,steps.get(k)+1);
+          queue.push(q);
+        }
+      }
+    }
+    return false;
+  }
+  return {nodes:n,patches,rooms,nearest,point:pos,route,
+    ceiling(p){ const i=nearest(p,.65);return i<0?null:top[i]; },
     ground(p,limit){ const i=nearest(p,limit); return i<0?null:pos(i); }};
 }

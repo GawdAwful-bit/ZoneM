@@ -1,17 +1,27 @@
 # ZoneM terrain survey
 
-This offline tool reads local Anomaly files. It produces a searchable review page, a profile and site index, and a separate set of unreviewed terrain detections. It never creates a deed or changes a game installation.
+This offline tool reads local Anomaly files. It produces a searchable review page, a profile and site index, and a separate set of raw terrain detections. It never creates a deed or changes a game installation.
 
 Run with Node 24 and an extracted Anomaly 1.5.3 data set. Pass the parent folder of the individual level folders, the spawn file, the unpacked configs folder and a fresh output directory.
 
 ```powershell
 node tools/survey/scan.mjs PATH_TO_LEVELS PATH_TO_ALL.SPAWN PATH_TO_CONFIGS .local/survey
 node tools/survey/repairs.mjs PATH_TO_LEVELS/l01_escape
+node tools/survey/catalog.mjs
+node tools/survey/verify-sites.mjs PATH_TO_LEVELS PATH_TO_ALL.SPAWN .local/survey/spaces.json
 $env:ZONEM_SURVEY_CONFIG_ROOT = "PATH_TO_CONFIGS"
 node --test tools/survey/*.test.mjs
 ```
 
 Open `index.html` locally. `survey.json` contains the evidence shown in the viewer. `spaces.json` contains the raw geometry detections. Keep these files private and out of game packs and Git.
+
+## Repeat the review
+
+[Regional decisions](review) use zero-based indices in the original 315-space scan. The viewer and offline checks verify the ordered maps and coordinates before using those indices. A scan with different coverage needs its own review. Stall points sometimes sit beside the reviewed structure to preserve a public room.
+
+Run `node tools/survey/catalog.mjs --write` after editing the records. This rebuilds the generated parts of the two Lua tables, clerk jobs and location guide. The check without `--write` detects drift. Never reuse a deed ID. Re-export after updating package and set versions.
+
+The site check compares entrances, lockers and service posts with local floors, headroom, navigation, nearby stock objects and waypoint samples. For the 14 additional homes it projects the model bounds against static wall slices on a 5 cm grid between 15 cm and 2.35 m above entry height. It fails if an uncovered horizontal span exceeds 10 cm. The search extends from 15 cm inside the private boundary to 1.1 m outside it. Adjacent private rooms can share an opening. These limits can miss corner gaps and unrelated objects can mask a breach. Check appearance, physical collision and dynamic NPC movement in game.
 
 ## Which places qualify?
 

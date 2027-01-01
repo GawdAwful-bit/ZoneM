@@ -10,8 +10,16 @@ local function near(p,c,r)
     return p and (p.x-c[1])^2 + (p.y-c[2])^2 + (p.z-c[3])^2 <= r*r
 end
 local function inside(p,h)
-    return p and p.x >= h.low[1] and p.x <= h.high[1]
-        and p.y >= h.low[2] and p.y <= h.high[2] and p.z >= h.low[3] and p.z <= h.high[3]
+    if not zm_estate.inside(p,h) then return false end
+    if not h.zones then return true end
+    -- An apartment can turn a corner or sit at an angle to a shared hall.
+    for _,r in ipairs(h.zones) do
+        local a=math.rad(r[3])
+        local x,z=p.x-r[1],p.z-r[2]
+        local c,s=math.cos(a),math.sin(a)
+        if math.abs(x*c+z*s)<=r[4] and math.abs(z*c-x*s)<=r[5] then return true end
+    end
+    return false
 end
 local function valid_price(n) return type(n)=="number" and n>=0 and n<=100000000 and n%1==0 end
 local function valid_owner(d) return type(d)=="string" and #d>0 and #d<=128 end
@@ -315,6 +323,8 @@ function on_game_start()
     houses=zm_properties.homes
     for id,h in pairs(houses) do
         assert(valid_price(h.price) and id:match("^[a-z][a-z0-9_]+$"),"Invalid housing definition")
+        assert(inside(point(h.entry),h) and inside(point(h.locker),h) and not inside(point(h.outside),h),
+            "Invalid private boundary for "..id)
         zm_repairs.validate(h)
     end
     RegisterScriptCallback("save_state",save)

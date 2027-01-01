@@ -1,0 +1,737 @@
+{
+  "notes": {
+    "100": "The low-fill cottage contains the village bloodsucker sleeper waypoint. Keep the den public.",
+    "101": "Village cottage carries a bloodsucker sleeper, a surge shelter and a teleport endpoint.",
+    "102": "The watchtower cottage overlaps dog spawn, bloodsucker sleeper and surge shelter.",
+    "103": "The porch leads into Bloodsucker House 1 and the surge shelter. Keep the stock den.",
+    "104": "The five-cell opening leads to Bloodsucker House 4, two dog spawns and a stash.",
+    "105": "The lean-to shares Bloodsucker House 1's home route and has a nine-cell opening.",
+    "106": "The village hall intersects a bloodsucker sleeper and the village teleport route.",
+    "107": "The camp cottage contains a named stash, a burner and Bloodsucker House 2 activity.",
+    "108": "The cottage is Bloodsucker House 3 and overlaps the adjacent camp and commander routes.",
+    "109": "This is a real cottage, but its west room contains a burner and stash and its east room is a surge shelter.",
+    "110": "Farmstead interior contains a campfire, a stock inventory and the farmstead walker route.",
+    "111": "The elevated substation platform contains a Freedom guard waypoint.",
+    "112": "Freedom trader spawn, cabinets and several surge waypoints occupy this long bunker.",
+    "113": "The tower platform includes the defence switch and a tower guard job.",
+    "114": "The broad entrance canopy covers the Military Base guard station and approach.",
+    "115": "High, open-sided platform above the Military Base entrance. Main jobs are below it, and the platform is a poor player-facing shop.",
+    "116": "Tiny open-sided Military Base platform with a narrow raised access off the common grounds.",
+    "117": "The camp room is shared by Freedom camp and guard jobs plus a stock stash.",
+    "118": "Bunker hall has a named barman spot, quest stashes, surge waypoints and a burner at its far end.",
+    "119": "Raised Military Base platform with only a one-cell approach and a crate by the edge.",
+    "120": "Keep the awning and camp jobs public. The separate shed-side pitch beyond the awning offers a ground-level stall with clear approach.",
+    "121": "The factory strip has a fifteen-cell opening beside a zombie route, ladder and surge shelter.",
+    "122": "Sakharov's bunker has two stock doors, sleeping and surge functions, trade jobs and an Ecologist player spawn.",
+    "123": "The narrow crane cover crosses a strong electrical anomaly and sits beside a stock stash.",
+    "124": "Substation guard position beside the stock stash. The footprint is too narrow to be a home.",
+    "125": "Select the elevated lodge main wing. The stock inventory box remains outside the wing, and both original ladder approaches stay public.",
+    "126": "The long yard interior holds a bandit campfire, camp job and patrol bends.",
+    "127": "Select the vacant west cottage. The measured inner doorway and separate vestibule allow access while stock jobs remain clear.",
+    "128": "Select the cottage's main wing. Keep the climb routes and rooftop stash public. Close the second side-room opening.",
+    "129": "The large Dead Yard footprint has warehouse proportions, internal posts and two separated access routes.",
+    "130": "Deep yard building contains a stock inventory and an offset, partially exposed entrance.",
+    "131": "The ladder and seven-cell break lead through a damaged yard structure rather than a self-contained residence.",
+    "132": "Long, narrow monoblock basement edge lies beside burners, a ladder and bandit movement.",
+    "133": "Open front bay adjoins the existing Sports Center trader and the Mercenary surge area. Avoid adding a shop here.",
+    "134": "Upper Sports Center room belongs to the jail scene and scripted rescue routes.",
+    "135": "Select the east cottage's intact ground-floor core. Keep the exterior vestibule public and repair its inner threshold and windows.",
+    "136": "Select the main wing of the north cottage. The outer side room and ladders remain public. The guard path is beyond the house.",
+    "137": "Terrain hollow overlaps a strong gravitational anomaly.",
+    "138": "The sloped footprint sits in a cut in the ground and has no reliable residential wall shell.",
+    "139": "Checkpoint building overlaps sniper spawn routes and window-fire staging.",
+    "140": "Bridge-adjacent recess opens along a six-cell frontage and is part of a ruined crossing, not a dwelling.",
+    "141": "The destroyed-house camp serves the bandit job network and minigun scene.",
+    "142": "Uneven substation recess has two wide openings and no independent domestic enclosure.",
+    "143": "Upper checkpoint gallery overlaps the fountain's scripted window-fire zones.",
+    "144": "Lower fountain recess is inside the checkpoint staging area.",
+    "145": "The shed floor is an existing camp job with props packed around its entrance.",
+    "146": "The damaged cottage covers the ambush actor trigger.",
+    "147": "The courtyard gallery is used by the sixth roof sniper and fountain window fire.",
+    "148": "The checkpoint store is a stock surge shelter with multiple nearby patrol and waiting routes.",
+    "149": "This narrow storeroom carries the anomaly barrier entry restrictor.",
+    "150": "Roofed link across the anomaly barrier carries the Clear Sky retreat route.",
+    "151": "West side of the destroyed house lies inside the same ambush trigger volume.",
+    "152": "The two-opening room has a strong radiation field at the alley approach.",
+    "153": "Small upper room overlaps the ambush trigger and a Clear Sky look point.",
+    "154": "High construction platform is an assigned walker job and has four exposed edges.",
+    "155": "Forest entrance room carries the level transition, surge shelter and campfire.",
+    "156": "Large abandoned-building footprint is a stock smart terrain with camp, defence and minigun activity.",
+    "157": "Construction shell holds the guard, camp, surge and radioactive zones.",
+    "158": "Small building annex is already assigned for camp, task and surge work.",
+    "159": "The dead-end room is structurally promising, but the measured radiation sphere reaches its back half. Leave it unlisted.",
+    "160": "Run-down house strip has a thirteen-cell side opening and lacks an enclosed unit.",
+    "161": "Scorcher entrance room includes dynamic trader-box doors and surge waypoints.",
+    "162": "Large Scorcher footprint contains stock door objects and the patrol surge job network.",
+    "163": "The shallow Scorcher edge opens into the approach along six cells and is not a residential unit.",
+    "164": "Underground Scorcher room is a Monolith surge shelter with a stock door and several paths.",
+    "165": "Tunnel ledge overlaps the wagon restrictor and nearby wagon guard.",
+    "166": "Narrow Radar passage has an eleven-cell edge and nearly a metre of slope.",
+    "167": "Entrance recess is used by the Radar and Valley surge shelter routes.",
+    "168": "Roadside shelter overlaps loner sleep points and the zombied surge route.",
+    "169": "Secret facility shell includes two stock inventories, the cache guard trigger and a raid waypoint.",
+    "170": "Mine room has stock cabinets, a poltergeist spawn route and an acid field.",
+    "171": "Exposed underside of the Limansk bridge is next to a strong acid anomaly.",
+    "172": "Mine passage is used by an anomaly spot, mutant spawn routes and an artefact path.",
+    "173": "Bridge-side barrack includes the active bridge defence routes and stock cabinets.",
+    "174": "The uneven roofed strip runs beside an electrical anomaly and has no room shell.",
+    "175": "Boulder recess overlaps the bridge scene restrictor and a boar pursuit route.",
+    "176": "Sloping woodland roof detection is an exposed terrain strip, not an enclosed building.",
+    "177": "Select the level pocket under the rock edge for a small camp-side stall. The entrance road, gate and stock camp jobs remain outside its footprint.",
+    "178": "The small room contains a stock wooden box and numerous dynamic cabinet doors.",
+    "179": "The tank recess is assigned to mutant home and snork spawn routes.",
+    "180": "Forest rock overhang has a seven-cell opening and no usable house perimeter.",
+    "181": "Hospital wing is occupied by the scripted enemy paths across the floor.",
+    "182": "Hospital recess overlaps a barricade escape route, stock stash, sleep point and minigun staging.",
+    "183": "Upper hospital platform is scripted for the helicopter fire and RPG sequence.",
+    "184": "Narrow hospital corridor is part of the surge route. Its openings serve circulation."
+  },
+  "homes": {
+    "dead_city_vantage_lodge": {
+      "index": 125,
+      "map": "l09_deadcity",
+      "name": "Dead City Vantage Lodge",
+      "door": [
+        -178.74,
+        7.67,
+        -224.67
+      ],
+      "entry": [
+        -177.1,
+        7.67,
+        -224.7
+      ],
+      "outside": [
+        -179.9,
+        7.67,
+        -224.7
+      ],
+      "locker": [
+        -175.7,
+        7.67,
+        -227.5
+      ],
+      "low": [
+        -178.52,
+        7.48,
+        -229.58
+      ],
+      "high": [
+        -169.11,
+        10.17,
+        -220.91
+      ],
+      "price": 25000,
+      "repairs": [
+        [
+          "door",
+          -178.73,
+          7.61,
+          -224.02,
+          90,
+          0
+        ],
+        [
+          "door",
+          -178.73,
+          7.61,
+          -221.29,
+          90,
+          0
+        ],
+        [
+          "patch",
+          -178.73,
+          7.52,
+          -222.6,
+          90,
+          0
+        ],
+        [
+          "shutter",
+          -178.73,
+          8.85,
+          -223.18,
+          90,
+          0
+        ],
+        [
+          "shutter",
+          -176.06,
+          8.51,
+          -230.19,
+          0,
+          0
+        ],
+        [
+          "shutter",
+          -171.43,
+          8.51,
+          -230.19,
+          0,
+          0
+        ],
+        [
+          "shutter",
+          -176.06,
+          8.51,
+          -220.29,
+          0,
+          0
+        ],
+        [
+          "shutter",
+          -171.43,
+          8.51,
+          -220.29,
+          0,
+          0
+        ]
+      ]
+    },
+    "dead_city_west_cottage": {
+      "index": 127,
+      "map": "l09_deadcity",
+      "name": "Dead City West Cottage",
+      "door": [
+        -153.8,
+        1.44,
+        -110.6
+      ],
+      "entry": [
+        -155.4,
+        1.43,
+        -110.6
+      ],
+      "outside": [
+        -152.6,
+        1.43,
+        -110.6
+      ],
+      "locker": [
+        -157.5,
+        1.43,
+        -114.8
+      ],
+      "low": [
+        -161.48,
+        1.26,
+        -117.23
+      ],
+      "high": [
+        -153.97,
+        4,
+        -103.99
+      ],
+      "price": 25000,
+      "repairs": [
+        [
+          "door",
+          -153.72,
+          1.39,
+          -109.97,
+          90,
+          0
+        ],
+        [
+          "shutter",
+          -161.94,
+          2.39,
+          -116.15,
+          90,
+          0
+        ],
+        [
+          "shutter",
+          -161.94,
+          2.39,
+          -114.15,
+          90,
+          0
+        ],
+        [
+          "shutter",
+          -161.94,
+          2.39,
+          -111.6,
+          90,
+          0
+        ],
+        [
+          "shutter",
+          -161.94,
+          2.39,
+          -109.6,
+          90,
+          0
+        ],
+        [
+          "shutter",
+          -161.94,
+          2.39,
+          -105.27,
+          90,
+          0
+        ],
+        [
+          "shutter",
+          -153.53,
+          2.39,
+          -116.38,
+          90,
+          0
+        ],
+        [
+          "shutter",
+          -153.53,
+          2.39,
+          -114.15,
+          90,
+          0
+        ],
+        [
+          "shutter",
+          -153.53,
+          2.39,
+          -107.05,
+          90,
+          0
+        ],
+        [
+          "shutter",
+          -153.53,
+          2.39,
+          -105.05,
+          90,
+          0
+        ],
+        [
+          "shutter",
+          -153.53,
+          1.45,
+          -112.64,
+          90,
+          0
+        ],
+        [
+          "patch",
+          -153.53,
+          1.3,
+          -107.73,
+          90,
+          0
+        ],
+        [
+          "shutter",
+          -153.53,
+          2.63,
+          -108.55,
+          90,
+          0
+        ]
+      ]
+    },
+    "dead_city_west_lodge": {
+      "index": 128,
+      "map": "l09_deadcity",
+      "name": "Dead City West Lodge",
+      "door": [
+        -158.41,
+        1.47,
+        -90.27
+      ],
+      "entry": [
+        -156.8,
+        1.45,
+        -90.3
+      ],
+      "outside": [
+        -159.6,
+        1.45,
+        -90.3
+      ],
+      "locker": [
+        -155.4,
+        1.45,
+        -93.1
+      ],
+      "low": [
+        -158.19,
+        1.28,
+        -95.18
+      ],
+      "high": [
+        -148.85,
+        3.95,
+        -86.51
+      ],
+      "price": 25000,
+      "repairs": [
+        [
+          "door",
+          -158.39,
+          1.42,
+          -89.61,
+          90,
+          0
+        ],
+        [
+          "door",
+          -158.39,
+          1.41,
+          -86.88,
+          90,
+          0
+        ],
+        [
+          "patch",
+          -158.39,
+          1.3,
+          -88.15,
+          90,
+          0
+        ],
+        [
+          "shutter",
+          -158.39,
+          2.63,
+          -88.77,
+          90,
+          0
+        ],
+        [
+          "shutter",
+          -155.72,
+          2.34,
+          -95.82,
+          0,
+          0
+        ],
+        [
+          "shutter",
+          -151.1,
+          2.34,
+          -95.82,
+          0,
+          0
+        ],
+        [
+          "shutter",
+          -155.74,
+          2.34,
+          -85.74,
+          0,
+          0
+        ],
+        [
+          "shutter",
+          -151.11,
+          2.34,
+          -85.74,
+          0,
+          0
+        ]
+      ]
+    },
+    "dead_city_east_cottage": {
+      "index": 135,
+      "map": "l09_deadcity",
+      "name": "Dead City East Cottage",
+      "door": [
+        113.39,
+        1.45,
+        23.97
+      ],
+      "entry": [
+        113.4,
+        1.43,
+        22.4
+      ],
+      "outside": [
+        113.4,
+        1.43,
+        25.2
+      ],
+      "locker": [
+        116.9,
+        1.43,
+        20.3
+      ],
+      "low": [
+        106.77,
+        1.27,
+        16.4
+      ],
+      "high": [
+        120.02,
+        4,
+        23.74
+      ],
+      "price": 25000,
+      "repairs": [
+        [
+          "door",
+          114.04,
+          1.39,
+          24.04,
+          0,
+          0
+        ],
+        [
+          "shutter",
+          108.07,
+          2.39,
+          15.89,
+          0,
+          0
+        ],
+        [
+          "shutter",
+          112.4,
+          2.39,
+          15.89,
+          0,
+          0
+        ],
+        [
+          "shutter",
+          114.4,
+          2.39,
+          15.89,
+          0,
+          0
+        ],
+        [
+          "shutter",
+          116.95,
+          2.39,
+          15.89,
+          0,
+          0
+        ],
+        [
+          "shutter",
+          118.95,
+          2.39,
+          15.89,
+          0,
+          0
+        ],
+        [
+          "shutter",
+          107.85,
+          2.39,
+          24.2,
+          0,
+          0
+        ],
+        [
+          "shutter",
+          109.85,
+          2.39,
+          24.2,
+          0,
+          0
+        ],
+        [
+          "shutter",
+          116.95,
+          2.39,
+          24.2,
+          0,
+          0
+        ],
+        [
+          "shutter",
+          119.15,
+          2.39,
+          24.2,
+          0,
+          0
+        ],
+        [
+          "patch",
+          112.18,
+          1.3,
+          24.16,
+          0,
+          0
+        ],
+        [
+          "shutter",
+          111.35,
+          2.63,
+          24.16,
+          0,
+          0
+        ]
+      ]
+    },
+    "dead_city_north_lodge": {
+      "index": 136,
+      "map": "l09_deadcity",
+      "name": "Dead City North Lodge",
+      "door": [
+        111.73,
+        1.45,
+        63.79
+      ],
+      "entry": [
+        113.4,
+        1.43,
+        63.7
+      ],
+      "outside": [
+        109.9,
+        1.43,
+        63.7
+      ],
+      "locker": [
+        115.5,
+        1.43,
+        60.9
+      ],
+      "low": [
+        111.96,
+        1.26,
+        58.83
+      ],
+      "high": [
+        121.28,
+        3.94,
+        67.51
+      ],
+      "price": 25000,
+      "repairs": [
+        [
+          "door",
+          111.72,
+          1.39,
+          64.44,
+          90,
+          0
+        ],
+        [
+          "door",
+          111.72,
+          1.38,
+          67.16,
+          90,
+          0
+        ],
+        [
+          "patch",
+          111.72,
+          1.28,
+          66,
+          90,
+          0
+        ],
+        [
+          "shutter",
+          111.72,
+          2.61,
+          65.27,
+          90,
+          0
+        ],
+        [
+          "shutter",
+          114.38,
+          2.3,
+          58.23,
+          0,
+          0
+        ],
+        [
+          "shutter",
+          119.02,
+          2.3,
+          58.23,
+          0,
+          0
+        ],
+        [
+          "shutter",
+          114.38,
+          2.3,
+          68.02,
+          0,
+          0
+        ],
+        [
+          "shutter",
+          119.02,
+          2.3,
+          68.02,
+          0,
+          0
+        ]
+      ]
+    }
+  },
+  "businesses": {
+    "yantar_shed_pitch": {
+      "index": 120,
+      "map": "l08_yantar",
+      "name": "Yantar Shed Pitch",
+      "counter": [
+        35.65,
+        -10.82,
+        -300.3
+      ],
+      "entry": [
+        36.4,
+        -11.91,
+        -300.3
+      ],
+      "outside": [
+        35,
+        -11.92,
+        -300.3
+      ],
+      "low": [
+        35.94,
+        -12.17,
+        -300.91
+      ],
+      "high": [
+        36.72,
+        -11.31,
+        -299.72
+      ],
+      "price": 25000
+    },
+    "red_forest_camp_pitch": {
+      "index": 177,
+      "map": "l10_red_forest",
+      "name": "Red Forest Camp Pitch",
+      "counter": [
+        14.03,
+        0.44,
+        -53.2
+      ],
+      "entry": [
+        14.7,
+        -0.69,
+        -53.2
+      ],
+      "outside": [
+        13.3,
+        -0.69,
+        -53.2
+      ],
+      "low": [
+        14.32,
+        -0.94,
+        -54
+      ],
+      "high": [
+        15.13,
+        -0.11,
+        -52.64
+      ],
+      "price": 25000
+    }
+  }
+}

@@ -1,4 +1,5 @@
-// Offline only. Raw geometry, the interaction index and review notes stay local.
+// Offline only. Raw geometry and the interaction index stay local.
+import {review,sameSurvey} from './catalog.mjs';
 import {join,resolve} from 'node:path';
 import {existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {spawn} from './spawn.mjs';
@@ -63,14 +64,8 @@ for(const map of world.maps) {
     const existing=current.find(r=>r.openings.some(([p])=>distance(p,[-205.8,-19.84,-158.9])<.25));
     if(!existing) throw Error('Rookie Village entrance missing');
     homes.push({map,id:'rookie_west',name:'Rookie Village • West entrance',state:'Existing home',
-      entry:existing.entry,conflicts:existing.conflicts,reason:'Residential house with a distinct west entrance. The collision survey shows missing sections around windows and a large breach on the north side.',
+      entry:[-204.4,-19.88,-158.9],conflicts:existing.conflicts,reason:'Residential house with a distinct west entrance. The collision survey shows missing sections around windows and a large breach on the north side.',
       repairs:['Fixed west door with two-way owner access','Timber shutters over window openings','Cladding on the damaged corners and north wall','Slices below show the original building before repairs.'],faces});
-    for(const [x,z,label] of [[-220,-163,'West neighbour'],[-176,-163,'East neighbour'],[-170,-133,'North row'],[-192,-134,'Camp house'],[-238,-156,'West end']]){
-      const r=current.find(r=>Math.hypot(r.interior[0]-x,r.interior[2]-z)<3);
-      if(r && r.conflicts.length) homes.push({map,id:'review_'+Math.abs(x),name:'Rookie Village • '+label,
-        state:'Keep public',entry:r.entry,conflicts:r.conflicts,repairs:[],faces:[],
-        reason:'Residential setting, but existing activity overlaps the building or its entrance. No deed proposed.'});
-    }
   }
 }
 for(const p of profiles) p.position??=null;
@@ -82,11 +77,32 @@ const stats={maps:world.maps.length,surfaces:mapped.size,objects:world.objects.l
   waypoints:world.paths.reduce((sum,p)=>sum+p.points.length,0),rooms:rooms.length,alerts:rooms.filter(r=>r.conflicts.length).length,
   inspections:rooms.filter(r=>r.inspect).length,services:profiles.filter(p=>p.role!=='other').length,
   commerce:businesses.length-2,dialogLinks:profiles.reduce((n,p)=>n+p.dialogs.length,0),taskLinks:profiles.reduce((n,p)=>n+p.tasks.length,0)};
-const data={stats,maps:world.maps,homes,businesses,people:profiles,counts};
+const prospects=businesses.splice(2);
+const catalog=review(), match=sameSurvey(rooms);
+if(homes.length) Object.assign(homes[0],{index:27,price:25000,outside:[-207.9,-20.27,-158.9],locker:[-203,-19.88,-157.5]});
+Object.assign(businesses[0],{price:50000,outside:[132.55,-4.824,23.35]});
+Object.assign(businesses[1],{price:25000,outside:[170.1,0,82.6]});
+if(match) {
+  for(const [id,r] of Object.entries(catalog.homes)){
+    const pieces=Object.entries(Object.groupBy(r.repairs,p=>p[0])).map(([part,rows])=>part+' × '+rows.length);
+    homes.push({...r,id,state:'Module home',repairs:pieces,reason:catalog.notes[r.index]});
+  }
+  for(const [id,r] of Object.entries(catalog.businesses)){
+    businesses.push({...r,id,state:'Independent stall',reason:catalog.notes[r.index]+' Optional hired clerk.'});
+  }
+}
+const decisions=rooms.map((r,i)=>{
+  const sites=match?[...homes,...businesses].filter(s=>s.index===i):[];
+  return {id:'space_'+i,map:r.map,name:'#'+i+' · '+(sites.map(s=>s.name).join(' + ') || r.place || r.map),
+    entry:r.interior,conflicts:r.conflicts,state:!match?'Unmatched survey':sites.length?'Selected site':'Kept public',
+    reason:match?catalog.notes[i]:'This terrain set differs from the recorded review. Check this location separately.'};
+});
+Object.assign(stats,{reviewed:match?decisions.length:0,homes:homes.length,businesses:businesses.length});
+const data={stats,maps:world.maps,homes,businesses,decisions,prospects,people:profiles,counts};
 mkdirSync(dest,{recursive:true});
 writeFileSync(join(dest,'survey.json'),JSON.stringify(data));
 writeFileSync(join(dest,'spaces.json'),JSON.stringify(rooms));
 writeFileSync(join(dest,'index.html'),render(data));
 console.log(resolve(dest),stats);
-console.log('Residential review',homes.map(h=>[h.id,h.conflicts.length]));
-console.log('Business leads',businesses.map(b=>b.name));
+console.log('Residential review',stats.reviewed);
+console.log('Business sites',businesses.map(b=>b.name));

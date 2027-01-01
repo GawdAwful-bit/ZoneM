@@ -97,8 +97,10 @@ function browser() {
   const number = new Intl.NumberFormat('en', { maximumFractionDigits: 2 });
   const quantity = value => Number.isFinite(value) ? number.format(value) : '—';
   const layout = {
-    homes: { title: 'Reviewed homes', records: array(data.homes), label: 'home' },
+    homes: { title: 'Homes', records: array(data.homes), label: 'home' },
     businesses: { title: 'Business sites', records: array(data.businesses), label: 'business' },
+    decisions: { title: 'Site reviews', records: array(data.decisions), label: 'review' },
+    prospects: { title: 'Trade jobs', records: array(data.prospects), label: 'job' },
     services: { title: 'NPC services', records: array(data.people).filter(person => array(person.services).length), label: 'profile' },
     people: { title: 'All NPC profiles', records: array(data.people), label: 'profile' },
     counts: { title: 'Map coverage', records: array(data.counts), label: 'map' },
@@ -120,7 +122,7 @@ function browser() {
   }
 
   const labels = {
-    maps: 'Maps indexed', surfaces: 'Maps with terrain', objects: 'Spawn objects',
+    homes: 'Homes', businesses: 'Businesses', reviewed: 'Spaces reviewed',
     profiles: 'NPC profiles', paths: 'Waypoint paths',
   };
   for (const [key, label] of Object.entries(labels)) {
@@ -291,15 +293,21 @@ function browser() {
     }
     const evidence = section(inspector, 'Site evidence');
     if (record.reason) evidence.append(node('p', record.reason));
-    facts(section(inspector, 'Location'), [['Entry (X, Y, Z)', coordinates(record.entry)]]);
+    const points=[];
+    if(record.price) points.push(['Price',quantity(record.price)+' RU']);
+    if(record.outside) points.push([current==='homes'?'Outside':'Customer side',coordinates(record.outside)]);
+    points.push([current==='decisions'?'Interior sample':current==='businesses'?'Staff post':'Entry',coordinates(record.entry)]);
+    if(record.locker) points.push(['Locker',coordinates(record.locker)]);
+    facts(section(inspector, 'Location (X, Y, Z)'),points);
+    if(current==='decisions' && record.conflicts.length) section(inspector,'Nearby uses').append(list(record.conflicts));
     if (current === 'homes') {
-      for (const [key, label] of [['conflicts', 'Conflicts'], ['repairs', 'Repairs to review']]) {
+      for (const [key, label] of [['conflicts', 'Conflicts'], ['repairs', 'Repairs on purchase']]) {
         const values = array(record[key]);
         if (values.length) section(inspector, label).append(list(values));
       }
-      faceInspector(array(record.faces));
+      if(record.faces?.length) faceInspector(record.faces);
     }
-    if (current === 'businesses' && record.npc) {
+    if (record.npc) {
       const clerk = section(inspector, 'NPC profile');
       const profile = profiles.get(record.npc);
       if (profile) {
@@ -427,7 +435,7 @@ export function render(data) {
   <header class="hero">
     <div class="wrap">
       <h1>ZoneM Terrain Survey</h1>
-      <p class="desc">Offline evidence for reviewed homes, business sites, and NPC interactions.</p>
+      <p class="desc">Find a property or inspect the decisions behind each site. Ownership and NPC schedules depend on the live world.</p>
       <dl class="stats" id="stats" aria-label="Survey totals"></dl>
     </div>
   </header>

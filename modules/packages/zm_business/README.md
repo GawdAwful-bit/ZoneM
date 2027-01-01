@@ -2,6 +2,8 @@
 
 Choose **business** or **community** when preparing the b102 dedicated layout. Back up the world and start with a disposable copy. The launcher resolves the shared **zm_estate** dependency. See [server settings](../zm_estate/README.md) for NPC commissions and property taxes.
 
+See the [location guide](../../SITES.md) for all 12 businesses. The ten additional stalls use the same controls, owner stocking and hire terms as East Yard. Each has its own staff post and customer approach.
+
 | Rostok site | Cost | How to start | Coverage |
 | --- | ---: | --- | --- |
 | 100 Rads | 50,000 RU | Ask Barkeep about the business and close dialogue, or press **F7** at the bar. | Barkeep covers the counter while the owner is away, including offline. |
@@ -29,6 +31,6 @@ The dedicated world stores ownership by RayLink identity, stock, prices, unclaim
 
 ## Extending and verifying
 
-Edit [sites](gamedata/scripts/zm_sites.script) and [goods](gamedata/scripts/zm_catalog.script) in the source package, version it and re-export. Keep IDs and existing goods stable for saved worlds. Resident clerk recall requires a dedicated single-member squad. Each hireable site needs a unique [worker section](gamedata/configs/mod_system_zm_business.ltx) and a [station](gamedata/configs/scripts/zm_east_yard_clerk.ltx) within its staff area. Check counter heights, player clearance and NPC jobs against the map.
+Edit the [regional reviews](../../../tools/survey/review) for the additional stalls and run `node tools/survey/catalog.mjs --write` to rebuild their sites and worker jobs. For the original Rostok locations edit [sites](gamedata/scripts/zm_sites.script) and [goods](gamedata/scripts/zm_catalog.script) in the source package, version it and re-export. Keep IDs and existing goods stable for saved worlds. Resident clerk recall requires a dedicated single-member squad. Each hireable site needs a unique [worker section](gamedata/configs/mod_system_zm_business.ltx) and a [station](gamedata/configs/scripts/zm_east_yard_clerk.ltx) within its staff area. Check counter heights, player clearance and NPC jobs against the map.
 
 Run `node server/checks/zm_business.mjs`, `node server/checks/zm_counter.mjs` and `node server/checks/zm_clerk.mjs` from the repository. The optional [map check](../../../server/checks/business-ground.mjs) uses local extracted data. The checks simulate engine callbacks. Verify the dialogue, counter, clerk transitions, physical transfers and restart in an actual disposable game before enabling this on an established world.

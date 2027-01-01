@@ -22,6 +22,8 @@ Select a listing marked **Server mods** or paste the host's HTTPS link into **Se
 
 Choose **community** for [player businesses](modules/packages/zm_business/README.md), [housing](modules/packages/zm_housing/README.md), [PDA Messages chat](modules/packages/zm_pda_chat/README.md) and [first-time character creation](modules/packages/zm_character/README.md). [NPC commission and property taxes](modules/packages/zm_estate/README.md) default to zero. Start with a disposable world. These modules have passed automated checks and still need an in-game playtest. Freeplay stays unchanged by default.
 
+The [property guide](modules/SITES.md) lists 15 homes and 12 businesses on 14 maps. Repairs come with the home. Press **Use** at a door or **F7** at a counter.
+
 Hosts can use the [published community manifest](https://raw.githubusercontent.com/GawdAwful-bit/ZoneM/main/modules/hosted/community/manifest.json) for the matching b102 community layout. For custom sets use **New set…** and **Export server mods…**. Upload the exported files to static HTTPS hosting and pass the manifest URL with `-Mods` to Advertise.ps1, or share the link privately. The [module guide](modules/README.md) covers audio, graphics, scripts, AI assets, hosting and updates.
 
 ## Development

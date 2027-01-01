@@ -56,19 +56,22 @@ local function nearby(h)
 end
 
 -- Wait until a player standing in a gap has stepped clear of its repair.
+local spans={door={-1.3,0},beam={0,3.012},patch={-1.617,-.019},shutter={-.82,.82}}
 local function clear(r,actors)
-    local half=r[1]=="cladding" and 2.6 or r[1]=="beam" and 1.51 or .85
-    local alongZ=r[5]==90
+    local theta=math.rad(r[5])
+    local c,s=math.cos(theta),math.sin(theta)
+    local span=spans[r[1]]
     for _,a in ipairs(actors) do
         local p=a:position()
         local x,z=p.x-r[2],p.z-r[4]
-        if r[1]=="beam" then
-            if alongZ then z=z-1.506 else x=x-1.506 end
+        local u,v=x*c+z*s,z*c-x*s
+        if math.abs(p.y-r[3])<3 then
+            if span then
+                if math.abs(v)<.55 and u>span[1]-.4 and u<span[2]+.4 then return false end
+            elseif math.abs(v)<3 and math.abs(u)<(r[6]==0 and 1.3 or .55) then
+                return false
+            end
         end
-        if r[1]=="door" then z=z+.65 end
-        if r[1]=="patch" then z=z+.818 end
-        if math.abs(alongZ and x or z)<.5 and math.abs(alongZ and z or x)<half+.4 and
-           math.abs(p.y-r[3])<3 then return false end
     end
     return true
 end

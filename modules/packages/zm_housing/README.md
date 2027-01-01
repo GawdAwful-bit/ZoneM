@@ -2,7 +2,9 @@
 
 Use the **housing** or **community** set on a dedicated b102 server and its clients. Back up the world first. The module adds persistent storage and repair objects. Keep it installed for worlds containing those sections, or restore the pre-module backup before removing it.
 
-## Buy the first house
+## Buy a home
+
+The [location guide](../../SITES.md) lists every approach. Some homes occupy a single room or floor. The rest of the building stays public.
 
 In Cordon's Rookie Village, use the house south of the main road near the central campfire. Face the west doorway from outside at approximately **X −208, Z −159**. Use the displayed interaction key to review the **25,000 RU** price. Press it again within six seconds to buy. Turn away or walk away to cancel.
 
@@ -16,7 +18,7 @@ The owner's first entry places one dedicated Anomaly inventory box inside. The r
 
 For optional taxes see [server settings](../zm_estate/README.md). A zero home tax keeps houses indefinitely. Legacy deeds receive a full period on first enabling tax. After an unpaid deadline and grace period, the old locker is sealed and the new owner gets an empty one. Sealed contents remain in the world with no automatic recovery. Back up the world before enabling taxes.
 
-Edit [zm_properties.script](gamedata/scripts/zm_properties.script) in the source package. Each property needs a permanent unique ID, level name, display name, price in whole RU, doorway, outside position, inside entry, locker position and interior bounds. Coordinates use X, Y, Z. Choose clear points on the same level. Keep bounds disjoint and exclude public paths, occupied camps, quest areas and existing stashes. Avoid changing IDs or moving lockers in a live world. Version the package and set together, re-export and distribute the new manifest.
+The original Cordon record lives in [zm_properties.script](gamedata/scripts/zm_properties.script). Edit the other sites in the [regional reviews](../../../tools/survey/review) and run `node tools/survey/catalog.mjs --write`. For rotated or connected rooms, `zones` limits the bounds to a union of rectangles. Each row gives center X, center Z, heading in degrees and the two half lengths. Each property needs a permanent unique ID, level name, display name, price in whole RU, doorway, outside position, inside entry, locker position and interior bounds. Coordinates use X, Y, Z. Choose clear points on the same level. Keep bounds disjoint and exclude public paths, occupied camps, quest areas and existing stashes. Avoid changing IDs or moving lockers in a live world. Version the package and set together, re-export and distribute the new manifest.
 
 ## Persistence and checks
 

@@ -1,0 +1,341 @@
+-- ZoneM housing. Only RayLink's world authority holds the ownership book.
+local api = rawget(_G, "coop")
+local EVENT, SAVE, BOX = "zm.housing", "zm_housing_v1", "zm_home_box"
+local houses, deeds, grants, lockers, expelled = {}, {}, {}, {}, {}
+local blocked, ready, loaded, tick, next_box = false, false, false, 0, 0
+local retired,turns,next_tax={},{},0
+local function world() return coop_mode.decides_world() end
+local function point(p) return vector():set(p[1],p[2],p[3]) end
+local function near(p,c,r)
+    return p and (p.x-c[1])^2 + (p.y-c[2])^2 + (p.z-c[3])^2 <= r*r
+end
+local function inside(p,h)
+    if not zm_estate.inside(p,h) then return false end
+    if not h.zones then return true end
+    -- An apartment can turn a corner or sit at an angle to a shared hall.
+    for _,r in ipairs(h.zones) do
+        local a=math.rad(r[3])
+        local x,z=p.x-r[1],p.z-r[2]
+        local c,s=math.cos(a),math.sin(a)
+        if math.abs(x*c+z*s)<=r[4] and math.abs(z*c-x*s)<=r[5] then return true end
+    end
+    return false
+end
+local function valid_price(n) return type(n)=="number" and n>=0 and n<=100000000 and n%1==0 end
+local function valid_owner(d) return type(d)=="string" and #d>0 and #d<=128 end
+local function snapshot()
+    return zm_estate.copy({version=1,deeds=deeds,retired=retired,turns=turns})
+end
+local function save(md)
+    if not world() then return end
+    -- RayLink reuses this table for the joining player's snapshot.
+    if api.saving_for_join() then md[SAVE]=nil
+    elseif not blocked then md[SAVE]=snapshot()
+    else md[SAVE]=blocked end
+end
+local function load(md)
+    zm_repairs.reset()
+    retired,turns,next_tax={},{},0
+    grants, lockers, expelled, loaded, tick, next_box = {}, {}, {}, false, 0, 0
+    if coop_mode.follows_world() then return end
+    deeds, blocked = {}, false
+    local s = md[SAVE]
+    if s==nil then return end
+    if type(s)~="table" or s.version~=1 or type(s.deeds)~="table" then blocked=s or true return end
+    for id,d in pairs(s.deeds) do
+        if type(id)~="string" or type(d)~="table" or not valid_owner(d.owner) or
+            type(d.token)~="string" or not valid_price(d.cost) or type(d.balance)~="number" or
+            type(d.pending)~="boolean" then blocked=s return end
+    end
+    if (s.retired and type(s.retired)~="table") or (s.turns and type(s.turns)~="table") then blocked=s return end
+    deeds,retired,turns=zm_estate.copy(s.deeds),zm_estate.copy(s.retired or {}),zm_estate.copy(s.turns or {})
+end
+-- Retain forfeited storage in the world, inaccessible to later owners.
+local function expire(id,h)
+    local sim=alife()
+    local boxes={}
+    sim:iterate_objects(function(se)
+        if se:section_name()==BOX and coop_util.level_of_gvid(se.m_game_vertex_id,true)==h.map and near(se.position,h.locker,1.25) then
+            boxes[#boxes+1]=se.id
+        end
+    end)
+    for _,n in ipairs(boxes) do
+        retired[tostring(n)]=true
+        sim:set_switch_online(n,false)
+        sim:set_switch_offline(n,true)
+    end
+    turns[id]=(turns[id] or 0)+1
+    deeds[id]=nil
+end
+local function tax(now)
+    if not world() or blocked or now<next_tax then return end
+    next_tax=now+1000
+    local players=zm_estate.players()
+    for id,d in pairs(deeds) do
+        if houses[id] and zm_estate.assess(d,"home",players[d.owner],os.time()) then expire(id,houses[id]) end
+    end
+end
+local function who(peer,h)
+    local pl=coop_npc_players.player(peer)
+    if not pl or not pl.character or not pl.standing or not pl.level or alife():level_name(pl.level)~=h.map then return end
+    local pos,_,_,map=coop_bounty.position_of(pl.character)
+    if map~=pl.level or not near(pos,h.door,2.65) then return end
+    local key=api.sync.player_digest(peer)
+    if valid_owner(key) then return key end
+end
+
+-- No yield between reservation, native debit and commit. A save can only contain
+-- the whole decision. Reconcile an interrupted callback from its original balance.
+local function settle(peer,id,d)
+    local balance=api.money_of(peer)
+    if balance==d.balance-d.cost then d.pending=false
+    elseif balance==d.balance then deeds[id]=nil end
+end
+local function serve(peer,a)
+    if not world() or blocked or not ready or not system_ini():section_exist(BOX) then
+        return false,"Housing unavailable"
+    end
+    if type(a)~="table" or type(a.id)~="string" or not houses[a.id] then return false,"Unknown property" end
+    local h=houses[a.id]
+    local owner=who(peer,h)
+    if not owner then return false,"Stand by the entrance" end
+    tax(time_global())
+    local revision=h.price+100000001*(turns[a.id] or 0)
+    local d=deeds[a.id]
+    if d and d.review then return false,"Tax payment needs review" end
+    if d and d.pending and d.owner==owner then settle(peer,a.id,d) d=deeds[a.id] end
+    if d and d.pending then return false,"Payment pending review" end
+    if a.op=="view" then
+        return true,zm_estate.terms({state=not d and "available" or d.owner==owner and "mine" or "occupied",
+            price=h.price,revision=revision},"home",d)
+    end
+    if a.op=="enter" or a.op=="exit" then
+        if not d or d.owner~=owner then return false,"Private property" end
+        local leaving=a.op=="exit"
+        if not coop_mods_core.teleport(peer,point(leaving and h.outside or h.entry)) then return false,"Door unavailable" end
+        return true,leaving and "Left home" or "Welcome home"
+    end
+    if a.op~="buy" or type(a.token)~="string" or #a.token>48 or not a.token:match("^%d+%-%d+$") then
+        return false,"Invalid request"
+    end
+    if d then
+        if d.owner==owner and d.token==a.token then return true,"Purchase confirmed" end
+        return false,"Already owned"
+    end
+    if a.revision~=revision then return false,"Price changed" end
+    local balance=api.money_of(peer)
+    if type(balance)~="number" or balance<h.price then return false,"Insufficient funds" end
+    d={owner=owner,cost=h.price,token=a.token,balance=balance,pending=true}
+    zm_estate.renew(d,"home",os.time())
+    deeds[a.id]=d
+    if h.price==0 then d.pending=false
+    else
+        local ok,paid=pcall(api.money_grant,peer,-h.price)
+        if ok and paid then d.pending=false else settle(peer,a.id,d) end
+    end
+    if d.pending then return false,deeds[a.id] and "Payment pending review" or "Payment declined" end
+    return true,"Purchase confirmed"
+end
+
+-- Downstream tables go only to the map authorities. Never send a player digest.
+local function access()
+    local result={}
+    for id,d in pairs(deeds) do
+        if houses[id] and not d.pending and not blocked then result[id]={peer=-1,avatar=-1} end
+    end
+    for _,p in ipairs(coop_util.players()) do
+        if p.avatar_id then
+            local key=api.sync.player_digest(p.id)
+            for id,row in pairs(result) do
+                if key==deeds[id].owner then row.peer,row.avatar=p.id,p.avatar_id end
+            end
+        end
+    end
+    return {homes=result,ok=not blocked,retired=zm_estate.copy(retired)}
+end
+local function receive(s)
+    if world() or type(s)~="table" or type(s.homes)~="table" then return end
+    retired=s.retired or {}
+    for id,n in pairs(lockers) do if retired[tostring(n)] then lockers[id]=nil end end
+    grants,loaded=s.homes,s.ok==true
+end
+local function granted(id,peer,avatar)
+    local row=grants[id]
+    return loaded and row and row.peer==peer and row.avatar==avatar
+end
+local function box_id(obj)
+    if not obj or obj:section_name()~=BOX then return nil end
+    if retired[tostring(obj.id)] then return false end
+    for id,h in pairs(houses) do
+        if h.map==level.name() and near(obj.position,h.locker,1.25) then return id end
+    end
+    return false
+end
+-- Native move admission sees both ends, including player pickups. A chest
+-- can trade directly only with the owner standing in that room.
+local function rule(dst,src)
+    local sim=alife()
+    local into,out=box_id(sim:object(dst)),nil
+    if src and src~=65535 then out=box_id(sim:object(src)) end
+    if into==nil and out==nil then return nil end
+    if into==false or out==false or (into and out) then return false,"Invalid locker" end
+    local id,avatar=into or out,into and src or dst
+    local peer=api.peer_of_avatar(avatar)
+    local obj=peer and level.object_by_id(avatar)
+    if not obj or not granted(id,peer,avatar) or not inside(obj:position(),houses[id]) then
+        return false,"Private locker"
+    end
+    return true
+end
+local function admission(dst,item,count,weight,src)
+    local ok,verdict,why=pcall(rule,dst,src)
+    if not ok then return false,"Locker check unavailable" end
+    return verdict,why
+end
+local function ensure_box(id,h,actor)
+    local sim=alife()
+    sim:iterate_objects(function(se)
+        if se:section_name()==BOX and coop_util.level_of_gvid(se.m_game_vertex_id,true)==h.map and box_id(se)==id then
+            lockers[id]=se.id
+        end
+    end)
+    if lockers[id] then return end
+    local pos=point(h.locker)
+    local vertex=level.vertex_id(pos)
+    if not vertex or vertex==4294967295 then return end
+    local box=alife_create(BOX,pos,vertex,actor:game_vertex_id())
+    if box then lockers[id]=box.id end
+end
+local function patrol(now)
+    if not coop_mode.leads_here() or not ready then return end
+    if world() then local s=access() grants,loaded=s.homes,s.ok end
+    if not loaded then return end
+    zm_repairs.update(houses,grants,now)
+    for id,row in pairs(grants) do
+        local h=houses[id]
+        if h and level.name()==h.map then
+            for _,p in ipairs(coop_util.players()) do
+                local actor=p.avatar_id and level.object_by_id(p.avatar_id)
+                if actor and p.level and alife():level_name(p.level)==h.map and inside(actor:position(),h) then
+                    if granted(id,p.id,p.avatar_id) then
+                        if not lockers[id] and now>=next_box then
+                            next_box=now+3000
+                            ensure_box(id,h,actor)
+                        end
+                    elseif now>=(expelled[p.id] or 0) then
+                        expelled[p.id]=now+1500
+                        coop_mods_core.teleport(p.id,point(h.outside))
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- Client view. Approach the doorway, face it and use the player's bound Use key.
+local hud,focus,offer,confirm,notice,expiry,waiting,pressed,serial,refresh
+local function clear()
+    focus,offer,confirm,notice,waiting,pressed,refresh=nil,nil,nil,nil,nil,nil,nil
+    if hud then get_hud():RemoveDialogToRender(hud.window) hud=nil end
+end
+local function aimed()
+    if not db.actor or not db.actor:alive() or (Check_UI and Check_UI()) or not api.is_live() then return end
+    local p,dir=db.actor:position(),device().cam_dir
+    for id,h in pairs(houses) do
+        if level.name()==h.map and near(p,h.door,2.25) then
+            local x,z=h.door[1]-p.x,h.door[3]-p.z
+            if x*dir.x+z*dir.z>0.65*math.sqrt(x*x+z*z) then return id end
+        end
+    end
+end
+local function paint(text)
+    if not hud then
+        local win=CUIScriptWnd()
+        win:SetWndRect(Frect():set(0,0,1024,768))
+        win:Enable(false)
+        local xml=CScriptXmlInit()
+        xml:ParseFile("zm_housing.xml")
+        local panel=xml:InitStatic("panel",win)
+        hud={window=win,title=xml:InitTextWnd("panel:title",panel),action=xml:InitTextWnd("panel:action",panel)}
+        get_hud():AddDialogToRender(win)
+    end
+    hud.title:SetText(houses[focus].name)
+    hud.action:SetText(text)
+end
+local function ask(op)
+    local now=time_global()
+    serial=(serial or 0)+1
+    local a={id=focus,op=op,token=tostring(now).."-"..serial,revision=offer and offer.revision}
+    waiting=a
+    expiry=now+6000
+    local function answer(ok,r)
+        if waiting~=a then return end
+        waiting=nil
+        local t=time_global()
+        if ok and op=="view" and type(r)=="table" then
+            offer,notice,refresh=r,nil,t+4000
+        else
+            offer,notice,refresh=nil,tostring(r or "Server unavailable"),t+2200
+        end
+    end
+    local ok,why=api.sync.request(EVENT,a,answer)
+    if not ok then answer(false,why) end
+end
+local function update_ui(now)
+    local id=aimed()
+    if focus~=id then clear() focus=id end
+    if not focus then return end
+    if waiting and now>expiry then waiting,notice,refresh=nil,"No response",now+1800 end
+    if confirm and now>confirm then confirm=nil end
+    if not waiting and not confirm and now>=(refresh or 0) then ask("view") end
+    local key="["..(dik_to_keyname(bind_to_dik(key_bindings.kUSE),true) or "Use").."] "
+    local fee=offer and offer.tax>0 and ("   |   Tax "..offer.tax.." RU / "..offer.days.."d") or ""
+    if waiting then paint("Checking property...")
+    elseif notice then paint(notice)
+    elseif not offer then paint("Checking property...")
+    elseif offer.state=="mine" then
+        local action=inside(db.actor:position(),houses[id]) and "Leave home" or "Enter your home"
+        paint(key..action..fee..(offer.tax>0 and offer.remaining<=0 and " overdue" or ""))
+    elseif offer.state=="occupied" then paint("Occupied")
+    elseif confirm then paint(key.."Confirm purchase for "..offer.price.." RU"..fee)
+    else paint(key.."View property   /   "..offer.price.." RU"..fee) end
+end
+local function press(key)
+    if pressed or not focus or not offer or waiting or dik_to_bind(key)~=key_bindings.kUSE or aimed()~=focus then return end
+    pressed=key
+    if offer.state=="mine" then ask(inside(db.actor:position(),houses[focus]) and "exit" or "enter")
+    elseif offer.state=="available" then
+        local now=time_global()
+        if confirm and now<=confirm then confirm=nil ask("buy")
+        else confirm=now+6000 update_ui(now) end
+    end
+end
+local function update()
+    local now=time_global()
+    if now<tick then return end
+    tick=now+125
+    tax(now)
+    patrol(now)
+    if coop_mode.actor_is_player() then update_ui(now) end
+end
+function on_game_start()
+    if not api or not api.sync then return end
+    houses=zm_properties.homes
+    for id,h in pairs(houses) do
+        assert(valid_price(h.price) and id:match("^[a-z][a-z0-9_]+$"),"Invalid housing definition")
+        assert(inside(point(h.entry),h) and inside(point(h.locker),h) and not inside(point(h.outside),h),
+            "Invalid private boundary for "..id)
+        zm_repairs.validate(h)
+    end
+    RegisterScriptCallback("save_state",save)
+    RegisterScriptCallback("load_state",load)
+    coop_mode.when_srv(function()
+        ready=coop_mods_move_limits.add_rule(EVENT,admission) and
+            coop_mode.share_down("zm_homes_v1",access,receive,450)
+        if api.sync.handler(EVENT,serve) then api.sync.limit(EVENT,6,2) end
+        RegisterScriptCallback("actor_on_update",update)
+        RegisterScriptCallback("actor_on_net_destroy",clear)
+        RegisterScriptCallback("on_key_press",press)
+        RegisterScriptCallback("on_key_release",function(key) if key==pressed then pressed=nil end end)
+    end)
+end

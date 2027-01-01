@@ -14,6 +14,7 @@ try {
     local now,wall=1000,1000000
     local function vector() return {set=function(_,...) return point(...) end} end
     local id="rookie_west"
+    local mapName="l01_escape"
     local actors,peer,keys,objects,balance={},{},{}, {},{}
     local function add(p,n,key)
         local a={pos=point(-207.9,-20.27,-158.9),level=1,standing=true,character=n}
@@ -31,7 +32,7 @@ try {
     local sim={
         set_switch_online=function(_,n,on) assert(not on) sealed[n]=true end,
         set_switch_offline=function(_,n,on) assert(on and sealed[n]) end,
-        level_name=function(_,n) return n==1 and "l01_escape" or "l02_garbage" end,
+        level_name=function(_,n) return n==1 and mapName or "l02_garbage" end,
         object=function(_,id) return objects[id] end,
         iterate_objects=function(_,f) for _,v in pairs(objects) do f(v) end end
     }
@@ -46,7 +47,7 @@ try {
         env.system_ini=function() return {section_exist=function(_,section) return section=="zm_home_box" and not env.no_box end} end
         env.time_global=function() return now end
         env.RegisterScriptCallback=function(name,f) assert(not env.callbacks[name]) env.callbacks[name]=f end
-        env.level={name=function() return "l01_escape" end,object_by_id=function(n) return actors[n] end,vertex_id=function() return 1 end}
+        env.level={name=function() return mapName end,object_by_id=function(n) return actors[n] end,vertex_id=function() return 1 end}
         env.coop_mode={
             writes=function() return m end,
             when_srv=function(f) f() end, decides_world=function() return w end, follows_world=function() return not w end,
@@ -57,7 +58,7 @@ try {
             local list={}
             for i,a in pairs(peer) do table.insert(list,{id=i,avatar_id=a.character,level=a.level}) end
             return list
-        end,level_of_gvid=function() return "l01_escape" end}
+        end,level_of_gvid=function() return mapName end}
         env.coop_npc_players={player=function(p) return peer[p] end}
         env.coop_bounty={position_of=function(n) return actors[n].pos,1,1,actors[n].level end}
         env.coop_mods_move_limits={add_rule=function(k,f) env.rule=f return true end}
@@ -215,6 +216,43 @@ try {
     world.zm_estate.policy().home_tax=0
     now=now+1200 world.tick() wall=wall+86400*1000 now=now+1200 world.tick()
     assert(balance.C==40000-price and world.get().homes[id])
+    -- Exercise the actual module for every reviewed home. Each scenario gets
+    -- a clean map and two separate identities, with the entry facing the door.
+    for key,h in pairs(world.zm_properties.homes) do
+        mapName=h.map
+        objects,actors,peer,keys,balance,trips={},{},{},{},{},{}
+        panels,boxes,removed=0,0,0
+        add(1,11,"Owner") add(2,12,"Guest")
+        balance.Owner=h.price
+        peer[1].pos=point(unpack(h.outside))
+        peer[2].pos=point(unpack(h.outside))
+        world=process("world") map=process("map") ui=process("client")
+        local function aim()
+            local x,z=h.door[1]-peer[1].pos.x,h.door[3]-peer[1].pos.z
+            local len=math.sqrt(x*x+z*z)
+            ui.dir=point(x/len,0,z/len)
+            now=now+4500 ui.tick() ui.tick()
+        end
+        aim() assert(ui.text and ui.text:find("View property"),key.." exterior")
+        press() press()
+        assert(world.get().homes[key] and balance.Owner==0,key.." purchase")
+        map.receive(world.get())
+        assert(not world.serve(2,{op="enter",id=key}))
+        aim() press() assert(peer[1].pos.x==h.entry[1],key.." entry")
+        peer[2].pos=point(unpack(h.entry))
+        map.tick()
+        assert(boxes==1 and peer[2].pos.x==h.outside[1] and peer[2].pos.z==h.outside[3],key.." permissions")
+        assert(map.rule(90,31,0,0,11) and not map.rule(90,31,0,0,12))
+        aim() assert(ui.text and ui.text:find("Leave home"),key.." interior") press()
+        peer[1].pos=point(h.outside[1]+10,h.outside[2],h.outside[3]+10)
+        peer[2].pos=peer[1].pos
+        now=now+1500 map.tick()
+        assert(panels==#h.repairs,key.." missing panel")
+        map=process("map") map.receive(world.get()) map.tick()
+        assert(panels==#h.repairs,key.." duplicated panel")
+        map.receive({homes={},ok=true})
+        now=now+1500 map.tick() assert(removed==panels,key.." panel leak")
+    end
   `);
   console.log('PASS housing UI, host checks, interrupted payments, exclusive purchase, reconnect, map entry and native locker rules');
 } finally { lua.global.close(); }
