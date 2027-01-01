@@ -6,19 +6,6 @@ const identifier = (value, max = 64) => typeof value === 'string' &&
   value.length >= 1 && value.length <= max && !/[^A-Za-z0-9_-]/.test(value);
 const integerIn = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max;
 
-// Anomaly 1.5.3 weapon_ammo.ltx defines ten rounds per box for these
-// shotgun sections accepted by the native AMMO_S loot delivery path.
-const shotgunBoxCapacity = 10;
-const shotgunLootSections = new Set([
-  'ammo_12x70_buck',
-  'ammo_12x70_buck_bad',
-  'ammo_12x70_buck_verybad',
-  'ammo_12x70_buck_self',
-  'ammo_12x76_zhekan',
-  'ammo_12x76_zhekan_bad',
-  'ammo_12x76_zhekan_verybad',
-]);
-
 function checkId(value) {
   if (typeof value !== 'string' || value.length !== 36 || !uuid.test(value))
     throw new RangeError('Invalid inventory character or item ID');
@@ -177,7 +164,8 @@ export function openInventory(db, { isStockSection, isTrustedStash = () => false
         }
         checkCharacter(characterId);
         if (isStockSection(section) !== true) fail('UNTRUSTED_STOCK');
-        if (shotgunLootSections.has(section) && !integerIn(ammo, 1, shotgunBoxCapacity))
+        const boxCapacity = stockAmmoBoxCapacities[section];
+        if (boxCapacity !== undefined && !integerIn(ammo, 1, boxCapacity))
           fail('INVALID_STOCK_ROUNDS');
         return { item: itemFrom(insertItem.get(id, characterId, characterId, section, count, ammo, condition)), replayed: false };
       });
@@ -208,3 +196,110 @@ export function openInventory(db, { isStockSection, isTrustedStash = () => false
     },
   };
 }
+
+// Generated from the Anomaly 1.5.3 system.ltx include tree by
+// harness/inventory-ammo-stock.mjs. Keep this in the packaged inventory module.
+export const stockAmmoBoxCapacities = Object.freeze({
+  __proto__: null,
+  "ammo_11.43x23_fmj": 14,
+  "ammo_11.43x23_fmj_bad": 14,
+  "ammo_11.43x23_fmj_verybad": 14,
+  "ammo_11.43x23_hydro": 14,
+  "ammo_11.43x23_hydro_bad": 14,
+  "ammo_11.43x23_hydro_verybad": 14,
+  "ammo_12.7x55_ap": 10,
+  "ammo_12.7x55_ap_bad": 10,
+  "ammo_12.7x55_ap_verybad": 10,
+  "ammo_12x70_buck": 10,
+  "ammo_12x70_buck_bad": 10,
+  "ammo_12x70_buck_self": 10,
+  "ammo_12x70_buck_verybad": 10,
+  "ammo_12x76_zhekan": 10,
+  "ammo_12x76_zhekan_bad": 10,
+  "ammo_12x76_zhekan_heli": 10,
+  "ammo_12x76_zhekan_verybad": 10,
+  "ammo_4.6x30_fmj": 15,
+  "ammo_4.6x30_fmj_bad": 15,
+  "ammo_4.6x30_fmj_verybad": 15,
+  "ammo_5.45x39_ap": 15,
+  "ammo_5.45x39_ap_bad": 15,
+  "ammo_5.45x39_ap_verybad": 15,
+  "ammo_5.45x39_ep": 15,
+  "ammo_5.45x39_ep_bad": 15,
+  "ammo_5.45x39_ep_verybad": 15,
+  "ammo_5.45x39_fmj": 15,
+  "ammo_5.45x39_fmj_bad": 15,
+  "ammo_5.45x39_fmj_verybad": 15,
+  "ammo_5.56x45_ap": 15,
+  "ammo_5.56x45_ap_bad": 15,
+  "ammo_5.56x45_ap_verybad": 15,
+  "ammo_5.56x45_fmj": 15,
+  "ammo_5.56x45_fmj_bad": 15,
+  "ammo_5.56x45_fmj_verybad": 15,
+  "ammo_5.56x45_ss190": 15,
+  "ammo_5.56x45_ss190_bad": 15,
+  "ammo_5.56x45_ss190_verybad": 15,
+  "ammo_5.7x28_ss190": 15,
+  "ammo_5.7x28_ss190_bad": 15,
+  "ammo_5.7x28_ss190_verybad": 15,
+  "ammo_5.7x28_ss195": 15,
+  "ammo_5.7x28_ss195_bad": 15,
+  "ammo_5.7x28_ss195_verybad": 15,
+  "ammo_7.62x25_p": 16,
+  "ammo_7.62x25_p_bad": 16,
+  "ammo_7.62x25_p_verybad": 16,
+  "ammo_7.62x25_ps": 16,
+  "ammo_7.62x25_ps_bad": 16,
+  "ammo_7.62x25_ps_verybad": 16,
+  "ammo_7.62x39_ap": 15,
+  "ammo_7.62x39_ap_bad": 15,
+  "ammo_7.62x39_ap_verybad": 15,
+  "ammo_7.62x54_7h1": 10,
+  "ammo_7.62x54_7h1_bad": 10,
+  "ammo_7.62x54_7h1_verybad": 10,
+  "ammo_7.92x33_ap": 15,
+  "ammo_7.92x33_ap_bad": 15,
+  "ammo_7.92x33_ap_verybad": 15,
+  "ammo_9x18_ap": 16,
+  "ammo_9x18_ap_bad": 16,
+  "ammo_9x18_ap_verybad": 16,
+  "ammo_9x18_fmj": 16,
+  "ammo_9x18_fmj_bad": 16,
+  "ammo_9x18_fmj_verybad": 16,
+  "ammo_9x18_pmm": 16,
+  "ammo_9x18_pmm_bad": 16,
+  "ammo_9x18_pmm_verybad": 16,
+  "ammo_9x19_ap": 15,
+  "ammo_9x19_ap_bad": 15,
+  "ammo_9x19_ap_verybad": 15,
+  "ammo_9x19_fmj": 15,
+  "ammo_9x19_fmj_bad": 15,
+  "ammo_9x19_fmj_verybad": 15,
+  "ammo_9x19_pbp": 15,
+  "ammo_9x19_pbp_bad": 15,
+  "ammo_9x19_pbp_verybad": 15,
+  "ammo_9x39_ap": 15,
+  "ammo_9x39_ap_bad": 15,
+  "ammo_9x39_ap_verybad": 15,
+  "ammo_9x39_pab9": 15,
+  "ammo_9x39_pab9_bad": 15,
+  "ammo_9x39_pab9_verybad": 15,
+  "ammo_batteries": 1,
+  "ammo_batteries_ccell": 1,
+  "ammo_batteries_dead": 1,
+  "ammo_gauss": 8,
+  "ammo_gauss_bad": 8,
+  "ammo_gauss_cardan": 6,
+  "ammo_gauss_verybad": 8,
+  "ammo_knife": 1,
+  "ammo_knife_2": 1,
+  "ammo_knife_3": 1,
+  "ammo_knife_4": 1,
+  "ammo_knife_5": 1,
+  "ammo_magnum_300": 10,
+  "ammo_magnum_300_bad": 10,
+  "ammo_magnum_300_verybad": 10,
+  "ammo_pkm_100": 50,
+  "ammo_pkm_100_bad": 50,
+  "ammo_pkm_100_verybad": 50,
+});
