@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { startBridge } from '../client/bridge.mjs';
@@ -33,6 +34,7 @@ async function impair(port, profile, fail) {
   const live = new Set();
   const wire = [];
   let serial = 0, holdUntil = 0, heldLines = 0, dropNext = false, omitted;
+  let sceneRequests = 0, deliveredRequests = 0, deliveredScenes = 0, maxQueued = 0;
   const server = net.createServer((client) => {
     const id = ++serial;
     const upstream = net.createConnection({ host, port });
@@ -65,6 +67,10 @@ async function impair(port, profile, fail) {
           if (performance.now() >= Math.max(item.due, holdUntil)) {
             queue.shift();
             destination.write(item.line);
+            if (item.scene) {
+              if (down) deliveredScenes++;
+              else deliveredRequests++;
+            }
           }
           pump();
         }, Math.max(0, Math.ceil(Math.max(item.due, holdUntil) - performance.now())));
@@ -80,6 +86,7 @@ async function impair(port, profile, fail) {
             const frame = JSON.parse(line);
             const at = performance.now();
             if (!down && frame.type === 'join') wire.push({ id, type: 'join', compact: frame.npcDelta });
+            if (!down && frame.type === 'scene') sceneRequests++;
             if (down && frame.type === 'scene') {
               const delta = frame.npcDelta;
               wire.push({ id, type: 'scene', rev: frame.npcRev, full: !!frame.rows,
@@ -95,7 +102,8 @@ async function impair(port, profile, fail) {
             }
             if (at < holdUntil) heldLines++;
             if (queue.length >= 256) throw Error('Unbounded proxy queue');
-            queue.push({ line, due: at + (profile === 'clean' ? 0 : delays[count++ % delays.length]) });
+            queue.push({ line, scene: frame.type === 'scene', due: at + (profile === 'clean' ? 0 : delays[count++ % delays.length]) });
+            maxQueued = Math.max(maxQueued, queue.length);
             pump();
           }
         } catch (error) { fail(error); close(); }
@@ -111,6 +119,13 @@ async function impair(port, profile, fail) {
   });
   return { port: server.address().port, wire, pause() { holdUntil = performance.now() + pauseMs; },
     held: () => heldLines, omit() { dropNext = true; }, omitted: () => omitted,
+    diagnostics() {
+      const scenes = wire.filter(row => row.type === 'scene');
+      return { connections: serial, joins: wire.length - scenes.length, sceneRequests, deliveredRequests, deliveredScenes, maxQueued,
+        replies: scenes.length, fullFrames: scenes.filter(row => row.full).length,
+        poseFrames: scenes.filter(row => row.poses > 0).length, referenceFrames: scenes.filter(row => row.refs > 0).length,
+        lastRevision: scenes.at(-1)?.rev ?? null };
+    },
     async close() {
       for (const close of live) close();
       await new Promise((resolve) => server.close(resolve));
@@ -124,16 +139,25 @@ function mailbox(root, id, port, token, fail, onEvent) {
   const spawn = cordonSpawn(0);
   let x = spawn.x, goal, y = spawn.y, z = spawn.z, yaw = spawn.yaw, command = 0, actor = 0, native = 0;
   let nextScene = 0, sceneKey, welcome = 0, retries = 0, state, lastScene;
+  let actorReads = 0, nativeReads = 0, sceneReplies = 0, maxWriteMs = 0;
+  let placedX, movementSteps = 0;
+  function writeSample(name, text) {
+    const start = performance.now();
+    write(dir, name, text);
+    maxWriteMs = Math.max(maxWriteMs, performance.now() - start);
+  }
   const packet = (now) => {
     const [, seq, verb, , px, py, pz, pyaw] = read(dir, 'world.txt').split(/\s+/);
     if (verb === 'place' && +seq > command) {
       [x, y, z, yaw] = [px, py, pz, pyaw].map(Number);
       command = +seq;
-    } else if (goal !== undefined) {
+      placedX = x;
+    } else if (goal !== undefined && x !== goal) {
       x = normalize(x + Math.max(-0.12, Math.min(0.12, goal - x)));
+      movementSteps++;
     }
     if (!issued.has(x)) issued.set(x, now);
-    write(dir, 'actor.txt', `ZM2 ${++actor} ${spawn.level} ${x} ${y} ${z} ${command} 0 ${yaw}\n`);
+    writeSample('actor.txt', `ZM2 ${++actor} ${spawn.level} ${x} ${y} ${z} ${command} 0 ${yaw}\n`);
   };
   packet(performance.now());
   const bridge = startBridge(dir, { host, port, id, token, build: PLAYTEST, run: `timing-${id}` }, {
@@ -142,7 +166,9 @@ function mailbox(root, id, port, token, fail, onEvent) {
       if (frame.type === 'welcome') { welcome++; lastScene = undefined; }
       if (frame.type === 'retry') { retries++; lastScene = undefined; }
       if (frame.type === 'state') state = frame;
-      if (frame.type === 'scene') lastScene = frame;
+      if (frame.type === 'actor') actorReads++;
+      if (frame.type === 'native') nativeReads++;
+      if (frame.type === 'scene') { sceneReplies++; lastScene = frame; }
       if (frame.type === 'correction') fail(Error(`${id} was corrected during valid movement`));
       onEvent?.(frame);
     },
@@ -156,13 +182,19 @@ function mailbox(root, id, port, token, fail, onEvent) {
       if (!/^[a-f0-9-]{36}$/.test(key)) return;
       if (key !== sceneKey) { sceneKey = key; nextScene = now; }
       if (now < nextScene) return;
-      write(dir, 'native.txt', `${key} ${++native} 1 wpn_pm 8 24 1 0 24 0\nEND\n`);
+      writeSample('native.txt', `${key} ${++native} 1 wpn_pm 8 24 1 0 24 0\nEND\n`);
       nextScene = now + sceneMs;
     } catch (error) { fail(error); }
   }, 5);
   return { dir, issued, moveTo(target) { goal = normalize(target); }, get x() { return x; },
     get welcomes() { return welcome; }, get retries() { return retries; }, get rows() { return lastScene?.rows; },
-    get players() { return state?.players ?? []; }, close() { clearInterval(timer); bridge.stop(); } };
+    get players() { return state?.players ?? []; }, close() { clearInterval(timer); bridge.stop(); },
+    diagnostics() {
+      return { actorWrites: actor, actorReads, nativeWrites: native, nativeReads, welcomes: welcome, retries,
+        hasSceneHeader: Boolean(sceneKey), sceneReplies, sceneRows: lastScene?.rows?.length ?? null,
+        stateTick: state?.tick ?? null, placedX: placedX ?? null, x, goalX: goal ?? null, movementSteps,
+        maxWriteMs: Math.round(maxWriteMs) };
+    } };
 }
 
 function readRows(dir) {
@@ -179,11 +211,15 @@ export async function runNetworkTiming({ profile = 'impaired' } = {}) {
   const sampleTimes = new Map(), npcAges = [], movementAges = [], sceneGaps = [];
   const seenNpc = new Set(), seenMove = new Set();
   let server, proxy, alpha, bravo, timer, failure, lastSceneAt, seq = 0, final = false;
+  let lastPopulationAt, maxPopulationGapMs = 0, maxTickLateMs = 0;
+  const loop = monitorEventLoopDelay({ resolution: 20 });
   const fail = (error) => { failure ??= error; };
-  const marker = normalize(origin.x + 1.8), secondMarker = normalize(marker + 0.84);
   const report = { profile, actorMs, sceneMs, populationMs, bounds,
     ...(profile === 'impaired' && { link: { uplinkMs: uplink, downlinkMs: downlink, pauseMs } }) };
   function sample() {
+    const now = performance.now();
+    if (lastPopulationAt !== undefined) maxPopulationGapMs = Math.max(maxPopulationGapMs, now - lastPopulationAt);
+    lastPopulationAt = now;
     seq++;
     const x = normalize(origin.x + (final ? 3.8 : (seq % 50) * 0.15));
     if (!sampleTimes.has(x)) sampleTimes.set(x, performance.now());
@@ -194,10 +230,23 @@ export async function runNetworkTiming({ profile = 'impaired' } = {}) {
   }
   async function until(label, predicate, limit = 3000) {
     const start = performance.now();
+    let lastPoll = start, maxPollGapMs = 0;
     for (;;) {
       if (failure) throw failure;
       if (predicate()) return Math.round(performance.now() - start);
-      if (performance.now() - start >= limit) throw Error(`Timed out at ${label}`);
+      const now = performance.now();
+      maxPollGapMs = Math.max(maxPollGapMs, now - lastPoll);
+      lastPoll = now;
+      if (now - start >= limit) {
+        const stats = server?.stats();
+        const diagnostics = { profile, elapsedMs: Math.round(now - start), limitMs: limit,
+          eventLoopMaxMs: Math.round(loop.max / 1e6), maxPollGapMs: Math.round(maxPollGapMs),
+          population: { samples: seq, maxGapMs: Math.round(maxPopulationGapMs) },
+          server: stats && { ticks: stats.tick, online: stats.online, rejected: stats.rejected, skipped: stats.skipped,
+            maxTickMs: Math.round(stats.maxTickMs), maxTickLateMs: Math.round(maxTickLateMs) },
+          relay: proxy?.diagnostics(), alpha: alpha?.diagnostics(), bravo: bravo?.diagnostics() };
+        throw Error(`Timed out at ${label}. ${JSON.stringify(diagnostics)}`);
+      }
       await sleep(10);
     }
   }
@@ -207,9 +256,11 @@ export async function runNetworkTiming({ profile = 'impaired' } = {}) {
     return who === id && distance(+value, x) < 0.001;
   });
   try {
+    loop.enable();
     sample();
     timer = setInterval(() => { try { sample(); } catch (error) { fail(error); } }, populationMs);
     server = await startServer({ host, port: 0, accounts, playtest: true, persistCharacters: false,
+      onTickPhases: ({ lateMs }) => { maxTickLateMs = Math.max(maxTickLateMs, lateMs); },
       simulation: { view: population.view, collect: () => [], leave() {} } });
     proxy = await impair(server.port, profile, fail);
     alpha = mailbox(root, 'alpha', proxy.port, accounts.alpha, fail, (frame) => {
@@ -234,8 +285,13 @@ export async function runNetworkTiming({ profile = 'impaired' } = {}) {
     });
     await until('initial compact movement and scene', () => alpha.rows?.length === 2 && bravo.rows?.length === 2 &&
       proxy.wire.some((row) => row.poses > 0) && proxy.wire.some((row) => row.refs > 0));
+    // The direct peer can be admitted before the relayed peer. Measure the
+    // same walk from Alpha's actual placed position in either admission order.
+    const startX = alpha.x;
+    const marker = normalize(startX + 1.8), secondMarker = normalize(marker + 0.84);
+    report.course = { startX, marker, secondMarker };
     alpha.moveTo(marker);
-    await until('first movement samples', () => alpha.x >= origin.x + 0.4);
+    await until('first movement samples', () => alpha.x >= startX + 0.4);
     if (profile === 'impaired') proxy.pause();
     report.initialMovementConvergenceMs = await until('first marker in observer state and mailbox', () =>
       atPeer(bravo, 'alpha', marker) && appearsInWorld(bravo, 'alpha', marker));
@@ -290,6 +346,7 @@ export async function runNetworkTiming({ profile = 'impaired' } = {}) {
     `Timing budget exceeded: ${JSON.stringify(report)}`);
     return report;
   } finally {
+    loop.disable();
     clearInterval(timer);
     try { alpha?.close(); bravo?.close(); }
     finally {
