@@ -1934,13 +1934,25 @@ local function population_row(t)
 end
 
 local scene_interval = 165
+-- Fire can arrive just after a normal inventory sample. Flush at the next
+-- actor update, then batch automatic fire for at most ten samples per second.
+-- Store timing on the session queue so travel and reconnect discard it.
+local function scene_due(now)
+    if not scene_last or now<scene_last or now-scene_last>=scene_interval then return true end
+    local fired=scene_actions.last_fire_sample
+    return scene_actions.new_shot and (not fired or now<fired or now-fired>=100)
+end
 local function native_step(lvl,now)
     if not supported_level(lvl) or not refreshed or read_file('link.txt',32)~='online' then
         if scene_key then native_clear() end
         return
     end
-    if scene_last and now>=scene_last and now-scene_last<scene_interval then return end
+    if not scene_due(now) then return end
     scene_last=now
+    if scene_actions.new_shot then
+        scene_actions.last_fire_sample=now
+        scene_actions.new_shot=nil
+    end
     local data=read_file('scene.txt',65536)
     if not data or data:sub(-4)~='END\n' then stash_view.reset();return end
     local key,ack,isdown,heals,cooldown=data:match('^([%x%-]+) (%d+) (%d) (%d+) (%d+)\n')
@@ -2234,7 +2246,7 @@ local function update()
     if rendering then crowd_sample(now) end
     if last_tick and now >= last_tick and now - last_tick < 100 then
         -- Read scene replies independently of the 100 ms actor report.
-        if rendering and scene_last and now-scene_last>=scene_interval and db and db.actor then
+        if rendering and scene_last and scene_due(now) and db and db.actor then
             native_update(level.name(),now)
         end
         return
@@ -2400,6 +2412,7 @@ function on_game_start()
                 if not seq then return end
                 local p,d=device().cam_pos,device().cam_dir
                 scene_actions[#scene_actions].coords=string.format(' %.4f %.4f %.4f %.6f %.6f %.6f',p.x,p.y,p.z,d.x,d.y,d.z)
+                scene_actions.new_shot=true
             end)
             restrict_saves()
             pcall(guard_breathing)

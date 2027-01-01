@@ -64,3 +64,9 @@ node --test test/lethal-pair.test.mjs
 ```
 
 The offline fixtures exercise the launch guard, authoritative evidence checks and the paired controller flow with simulated bridge, worker and renderer events. The fixture writes real SQLite loadouts, receipt and inventory state. This evidence covers the orchestration and rejection gates. It does not establish native DX11 timing or animations.
+
+## Publication timing and approach after a death
+
+CoP and pinned Monolith create the hit event at bullet contact in Level_bullet_manager_firetrace.cpp. xrRazom handles peer contact messages separately from movement through xrr_rpc_npc_hit.cpp. ZoneM keeps its server ray and ammunition checks. The client's native weapon callback now schedules the scene on the next actor update instead of waiting for the regular 165 ms inventory poll. Further shots within 100 ms share the next fire sample. Repeated unacknowledged rows alone cannot request early polls. The queue resets on session changes. The actor mailbox and bridge still run on independent clocks.
+
+In one two-client DX11 attempt, the command issue gap was below 0.01 ms but the server received the shots 129.1 ms apart. The new client passed the same 100 ms gate at 50.93 ms and the worker recorded one death. This is a single comparison, not a latency bound. It stopped at the approach stage. The corpse reference was about 0.64 m above the local AI floor. A second floor search at the approaching actor's foot height now finds separate nodes for both recorded positions on stock Cordon. Both searches use the same radius, floor tolerance, movement clearance, 2.35 m reach and unobstructed line to the body. [Publication checks](../test/shot-publication.test.mjs) · [Approach checks](../test/lethal-live.test.mjs)

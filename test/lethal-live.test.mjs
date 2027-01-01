@@ -56,6 +56,20 @@ test('corpse approach requires a reachable node with clear inspection geometry',
   assert.equal(planCorpseApproach(pose, body, { ...geometry, allows: () => false }), undefined);
 });
 
+test('an elevated body admits a walkable floor approach without extending reach', () => {
+  const actor = {x:0, y:0, z:0};
+  const body = {x:3.3, y:0.66, z:0};
+  const floor = {...geometry, nearestNode(point, limits) {
+    return Math.abs(point.y) <= limits.maxVertical ? {...point,y:0} : undefined;
+  }};
+  const next = planCorpseApproach(actor,body,floor);
+  assert.equal(next.y,0);
+  assert.ok(Math.hypot(next.x-body.x,next.y-body.y,next.z-body.z)<=2.35);
+  assert.equal(planCorpseApproach(actor,{...body,y:2.5},floor),undefined);
+  assert.equal(planCorpseApproach(actor,body,{...floor,allowsMovement:()=>false}),undefined);
+  assert.equal(planCorpseApproach(actor,body,{...floor,allows:()=>false}),undefined);
+});
+
 test('the Lua observer records stock callbacks, terminal HP and native item ownership', async (t) => {
   const lua = await Lua.create();
   t.after(() => lua.global.close());

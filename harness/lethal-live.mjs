@@ -114,8 +114,12 @@ export function planCorpseApproach(pose, body, geometry) {
   for (const radius of [1.25, 1.75, 2]) {
     for (let i = 0; i < 16; i++) {
       const yaw = bearing + i * Math.PI / 8;
-      const node = geometry.nearestNode({ x: body.x - radius * Math.sin(yaw), y: body.y,
-        z: body.z + radius * Math.cos(yaw) }, { radius: 0.5, maxVertical: 0.55 });
+      // A settled corpse can be above the AI floor. Also sample at the
+      // approaching actor's foot height, keeping the same reach and wall tests.
+      const point = { x: body.x - radius * Math.sin(yaw), y: body.y, z: body.z + radius * Math.cos(yaw) };
+      const limits = { radius: 0.5, maxVertical: 0.55 };
+      const node = geometry.nearestNode(point, limits) ??
+        geometry.nearestNode({ ...point, y: pose.y }, limits);
       if (!node || distance(node, body) > inspectMargin || !geometry.allows(node, body)) continue;
       const step = distance(pose, node);
       if (step >= shortest || !canWalk(pose, node)) continue;
