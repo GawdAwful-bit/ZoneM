@@ -1,0 +1,232 @@
+-- Private follower of a distinct stock worker. No local event scheduling.
+local lease, raw_flag, source_epoch, map, epoch
+local serial, actor, retired, registered, last_poll = 0, nil, false, false, nil
+local gated = 0
+local empty_date = "0 0 0 0 0 0 0"
+local managers = {}
+
+local function path(name)
+    return getFS():update_path("$app_data_root$", "zonem/" .. name)
+end
+
+local function read(name, limit)
+    local f = io.open(path(name),"rb")
+    if not f then return end
+    local text = f:read(limit + 1) or ""
+    f:close()
+    if #text <= limit then return text end
+end
+
+local function uint(s, max)
+    if not s or not s:match("^%d+$") or (#s > 1 and s:sub(1,1) == "0") or #s > 10 then return end
+    local n = tonumber(s)
+    if n and n <= max then return n end
+end
+
+local function parts(line)
+    local out = {}
+    for value in line:gmatch("%S+") do out[#out+1] = value end
+    if table.concat(out," ") == line then return out end
+end
+
+local function components(fields, at)
+    local max = {65535,12,31,23,59,59,999}
+    local date = {}
+    for i=1,7 do
+        date[i] = uint(fields[at+i-1],max[i])
+        if not date[i] then return end
+    end
+    local y,m,d = date[1],date[2],date[3]
+    local leap = y%4 == 0 and (y%100 ~= 0 or y%400 == 0)
+    local days = ({31,leap and 29 or 28,31,30,31,30,31,31,30,31,30,31})[m]
+    if y > 0 and days and d > 0 and d <= days then return date end
+end
+
+local function ctime(fields)
+    local native = game.get_game_time()
+    native:set(unpack(fields))
+    return native
+end
+
+local function date(value)
+    return table.concat({value:get(0,0,0,0,0,0,0)}," ")
+end
+
+local function decode_hazard(line, label)
+    local f = parts(line)
+    if not f or #f ~= 17 or f[1] ~= label or (f[2] ~= "0" and f[2] ~= "1") then return end
+    local active = f[2] == "1"
+    local start = active and components(f,3)
+    local delta = uint(f[10],4294967295)
+    local last = components(f,11)
+    if not delta or not last then return end
+    if active then
+        if not start then return end
+    elseif table.concat(f," ",3,9) ~= empty_date then
+        return
+    end
+    return {active=active, start=start, last=last, delta=delta}
+end
+
+local function decode(raw)
+    if not raw or raw:sub(-5) ~= "\nEND\n" then return end
+    local header, body = raw:match("^([^\n]+)\n(.*)END\n$")
+    local f = header and parts(header)
+    if not f or #f ~= 8 or f[1] ~= "EMISSIONFOLLOW1" or f[2] ~= epoch or f[3] ~= lease
+        or f[4] ~= map or f[5] ~= source_epoch then return end
+    local n = uint(f[6],4294967295)
+    if not n or n <= serial then return end
+    local issued = uint(f[7],4294967295)
+    local wall_now = os.time()
+    if not issued or wall_now < issued or wall_now-issued >= 4 then return end
+    if f[8] == "unavailable" and body == "" then return n end
+    if f[8] ~= "ready" then return end
+    local line, a, b = body:match("^([^\n]+)\n([^\n]+)\n([^\n]+)\n$")
+    local clock = line and parts(line)
+    if not clock or #clock ~= 8 or clock[1] ~= "CLOCK" then return end
+    local t = components(clock,2)
+    local surge, psi = decode_hazard(a,"EMISSION"), decode_hazard(b,"PSI")
+    if t and surge and psi then return n,{clock=t, surge,psi} end
+end
+
+local function eligible()
+    return level_weathers and level_weathers.valid_levels and level_weathers.valid_levels[map] == true
+        and map ~= "l13_generators" and map ~= "l11_hospital"
+end
+
+local function seed(c, mgr)
+    local row = c.schedule
+    if not row or not mgr._state_loaded then return end
+    local expected = table.concat(row.last," ")
+    if not mgr[c.last_key] or date(mgr[c.last_key]) ~= expected then mgr[c.last_key] = ctime(row.last) end
+    if mgr._delta ~= row.delta then mgr._delta = row.delta end
+end
+
+local function wrap(class, owner, instance, last_key, redraw)
+    local start, update = class.start,class.update
+    local c = {owner=owner, instance=instance, last_key=last_key, start=start, starts=0}
+    class.start = function() gated = gated + 1 end
+    class[redraw] = function() end
+    class.update = function(mgr, ...)
+        -- An active manager restored outside this boot's authority never runs
+        -- a damaging update. Stock updates for an admitted event run here once.
+        if mgr.started and (retired or mgr ~= c.started_manager) then return end
+        seed(c,mgr)
+        local ok, result = pcall(update,mgr,...)
+        seed(c,mgr)
+        if not ok then error(result) end
+        return result
+    end
+    managers[#managers+1] = c
+end
+
+local function singleton(c)
+    local mgr = c.owner[c.instance]
+    if mgr and mgr._state_loaded == true and mgr.first_update == true
+        and (not mgr.started or (not retired and mgr == c.started_manager)) then return mgr end
+end
+
+local function start_if_current(c,mgr,row,clock,local_time)
+    if mgr.started or not row.active then return end
+    local started_at = ctime(row.start)
+    -- A late or skewed simulation may observe the schedule but must wait
+    -- for a new event. Never jump into native damage stages or replay one.
+    local host_age, age = clock:diffSec(started_at), local_time:diffSec(started_at)
+    if math.abs(local_time:diffSec(clock)) > 20 or host_age < 0 or host_age > 20
+        or age < 0 or age > 20 or (c.attempted and started_at:diffSec(c.attempted) <= 0) then return end
+    c.attempted = ctime(row.start)
+    local ok = pcall(c.start,mgr,true)
+    if ok and mgr.started then
+        c.started_manager = mgr
+        mgr.inited_time = started_at
+        c.starts = c.starts+1
+    end
+    seed(c,mgr)
+end
+
+local function body(label,c,mgr)
+    return table.concat({label,mgr.started and "1" or "0",
+        mgr.started and date(mgr.inited_time) or empty_date,
+        string.format("%.0f",mgr._delta),date(mgr[c.last_key])}," ")
+end
+
+local function ack(status, text)
+    local f = io.open(path("emission-follow-ack.txt"),"wb")
+    if not f then return end
+    f:write(table.concat({"EMISSIONFOLLOWACK1",epoch,lease,map,source_epoch,serial,status,
+        managers[1] and managers[1].starts or 0,managers[2] and managers[2].starts or 0,gated}," "),
+        "\n",text or "","END\n")
+    f:close()
+end
+
+local function step()
+    if not lease then return end
+    local now = time_global()
+    if last_poll and now >= last_poll and now-last_poll < 250 then return end
+    last_poll = now
+    if read("emission-follow.flag",160) ~= raw_flag or read("worker-epoch.txt",32) ~= epoch.."\n"
+        or read("worker-level.txt",80) ~= map.."\n" or level.name() ~= map then
+        return
+    end
+    local n, plan = decode(read("emission-follow.txt",512))
+    if not n then return end
+    if not plan then
+        serial = n
+        ack("unavailable")
+        return
+    end
+    if not db or not db.actor or not db.actor.afterFirstUpdate or not alife() then return end
+    if actor and actor ~= db.actor then retired = true end
+    if retired or not eligible() or #managers ~= 2 then
+        serial = n
+        ack("blocked")
+        return
+    end
+    local a,b = singleton(managers[1]),singleton(managers[2])
+    if not a or not b then return end
+    actor, serial = db.actor,n
+    managers[1].schedule,managers[2].schedule = plan[1],plan[2]
+    seed(managers[1],a)
+    seed(managers[2],b)
+    local t, clock = game.get_game_time(), ctime(plan.clock)
+    if not a.started and not b.started and plan[1].active ~= plan[2].active then
+        if plan[1].active then start_if_current(managers[1],a,plan[1],clock,t)
+        else start_if_current(managers[2],b,plan[2],clock,t) end
+    end
+    ack("applied","CLOCK "..date(game.get_game_time()).."\n"..body("EMISSION",managers[1],a)..
+        "\n"..body("PSI",managers[2],b).."\n")
+end
+
+function on_game_start()
+    if registered then return end
+    registered = true
+    raw_flag = read("emission-follow.flag",160)
+    if not raw_flag then return end
+    local e,l,m,source,source_level = raw_flag:match("^EMISSIONFOLLOW1 (%d+) ([a-f0-9]+) ([a-z0-9_]+) (%d+) ([a-z0-9_]+)\n$")
+    if e and #e == 29 and #l == 32 and #source == 29 and m ~= source_level then
+        epoch,lease,map,source_epoch = e,l,m,source
+    end
+    local a = surge_manager and surge_manager.CSurgeManager
+    local b = psi_storm_manager and psi_storm_manager.CPsiStormManager
+    if a and b and type(a.start) == "function" and type(a.update) == "function"
+        and type(b.start) == "function" and type(b.update) == "function" then
+        wrap(a,surge_manager,"SurgeManager","last_surge_time","new_surge_time")
+        wrap(b,psi_storm_manager,"PsiStormManager","last_psi_storm_time","new_psi_storm_time")
+    else
+        -- Unknown manager layout on an armed boot stays closed to native starts.
+        local function veto(flags) flags.allow = false end
+        RegisterScriptCallback("on_before_surge",veto)
+        RegisterScriptCallback("on_before_psi_storm",veto)
+    end
+    RegisterScriptCallback("actor_on_update",function()
+        local ok = pcall(step)
+        if not ok then retired = true end
+    end)
+    RegisterScriptCallback("on_game_load",function()
+        last_poll = nil
+        if actor then retired = true end
+    end)
+    RegisterScriptCallback("actor_on_net_destroy",function()
+        if actor then retired = true end
+    end)
+end
