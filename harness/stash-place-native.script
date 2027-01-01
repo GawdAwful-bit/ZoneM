@@ -33,6 +33,9 @@ local function step()
     if not USE_MARSHAL then return end
     local actor = db and db.actor
     if not actor or not actor:alive() or not alife() then return end
+    -- The startup actor belongs to a temporary map before the stock reload.
+    -- Leave the challenge untouched until there is a real actor to observe.
+    if level.name() == "fake_start" then return end
     local flag = read("test.flag", 34)
     local attempt = flag and flag:match("^([0-9a-f]+)\n$")
     if not attempt or #attempt ~= 32 or (request and request ~= attempt) then return end

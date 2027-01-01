@@ -88,6 +88,10 @@ test('the Lua driver calls the real managed dialog entry for only the tagged, pa
     end
     assert(not command(challenge,'1'))
     files[prefix..'test.flag']=request..'\n'
+    local realLevel = level.name
+    level.name = function() return 'fake_start' end
+    assert(not command(challenge,'1') and opens==0)
+    level.name = realLevel
     assert(command(challenge,'1'):match(' 1 0 0 0\nEND\n$'))
     assert(opens==0)
     entity.parent_id=0
