@@ -69,6 +69,15 @@ test('commits only settled native legs and stops at the first failed stock gate'
   assert.match(failed.report().error, /Stock default discovery did not pass/);
   assert.deepEqual(failed.report().results.map(({ status }) => status), ['failed', 'not-run']);
 
+  const large = structuredClone(plan);
+  large.legs[0].trigger = { x:10,y:13,z:0 };
+  for (const [suffix, passes] of [['',false],[' 10 13 0',true],[' 10 12 0',false]]) {
+    const check = trackGatedPortalBatch(large,tag);
+    feed(check,lines(large.legs[0]).map(row => row.startsWith('prereq ') ? row + suffix : row));
+    assert.equal(check.report().completed, Number(passes));
+    assert.equal(!!check.report().error, !passes);
+  }
+
   const wrongPacket = trackGatedPortalBatch(plan, tag);
   feed(wrongPacket, lines(plan.legs[0]).map((line) => line.replace('1385 45', '1386 45')));
   assert.match(wrongPacket.report().error, /Unexpected native packet/);
@@ -105,7 +114,8 @@ test('stages a new observer and keeps native vector returns and stock callbacks 
         if key=='enable' then return 'true' end
         if key=='path' then return id..'_drop' end
       end} end
-      local restriction = {name=function() return id end,id=function() return 300 end,spawn_ini=function()
+      local restriction = {position=function() return {x=10,y=0,z=0} end,inside=function(_,p) return p.x==14 end,
+        name=function() return id end,id=function() return 300 end,spawn_ini=function()
         return {r_string_ex=function() return 'scripts\\sr_teleport_logic.ltx' end}
       end}
       mlr_utils = {load_var=function() return 'stalker' end}

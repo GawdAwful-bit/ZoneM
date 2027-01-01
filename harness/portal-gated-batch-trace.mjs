@@ -21,9 +21,17 @@ export function trackGatedPortalBatch(plan, tag) {
     if (type === 'prereq' || type === 'gate') {
       if (level !== leg.from || id !== leg.id || !/^\d+$/.test(time)) throw Error(`Unexpected gate evidence for ${leg.id}`);
       if (type === 'prereq') {
-        const [x, y, z] = fields.map(Number);
-        if (phase !== 'prompt' || fields.length !== 3 || !fields.every((value) => coordinates.test(value) && Math.abs(Number(value)) <= 100000) ||
+        const [x, y, z, tx, ty, tz] = fields.map(Number);
+        if (phase !== 'prompt' || ![3,6].includes(fields.length) || !fields.every((value) => coordinates.test(value) && Math.abs(Number(value)) <= 100000) ||
             dist({ x, y, z }, leg.handoff) > 0.05) throw Error(`Stock patrol handoff differs for ${leg.id}`);
+        // New observers record the exact restrictor only after checking
+        // inside() at prompt time. Older traces retain the proximity gate.
+        if (fields.length === 6) {
+          const trigger = { x:tx, y:ty, z:tz };
+          if (Number(time) !== result.prompt.time || dist(trigger,leg.trigger) > 0.05)
+            throw Error(`Live trigger differs for ${leg.id}`);
+          result.prompt.insideTrigger = trigger;
+        }
         result.runtimeHandoff = { x, y, z };
         phase = 'prereq';
       } else {

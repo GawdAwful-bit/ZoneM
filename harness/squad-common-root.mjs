@@ -1,15 +1,17 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { constants, copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { provisionWorker, recoverWorkerSave, startWorker } from '../dedicated/worker.mjs';
+import { openSquadAuthority } from '../src/squad-authority.mjs';
 import { stageSquadHandoff } from '../src/squad-handoff.mjs';
 import { compareInventory, inventoryCoverage, parseInventoryFrame } from './squad-inventory.mjs';
 
 const cordon = 'l01_escape', garbage = 'l02_garbage';
-const usage = 'Usage: node harness/squad-common-root.mjs --live --source CLOSED_GAME --root NEW_DIR';
+const usage = 'Usage: node harness/squad-common-root.mjs --live [--casualty-split] --source CLOSED_GAME --root NEW_DIR';
 const inventoryOut = 'squad-inventory-out.txt';
+const casualtyOut = 'squad-casualty-sample.txt';
 const maxFrame = 128 * 1024;
 const entry = (path) => lstatSync(path, { throwIfNoEntry: false });
 const running = (host) => host.child.exitCode === null && host.child.signalCode === null;
@@ -29,8 +31,16 @@ function read(path, limit = 1024) {
   }
 }
 
+function adaptProbe(stock, replacements) {
+  for (const [old, next] of replacements) {
+    requireEvidence(stock.split(old).length === 2, 'The native probe contract changed');
+    stock = stock.replace(old, () => next);
+  }
+  return stock;
+}
+
 export function renderCommonInventoryProbe(stock = readFileSync(new URL('./squad-inventory.script', import.meta.url), 'utf8')) {
-  const replacements = [
+  return adaptProbe(stock, [
     ["if read('worker-level.txt', 32) ~= level_name .. '\\n' then return end",
       "local assigned = read('worker-level.txt', 32)\n    if assigned ~= level_name .. '\\n' and assigned ~= 'l02_garbage\\n' then return end"],
     ['    local members, seen = {}, {}',
@@ -48,12 +58,57 @@ export function renderCommonInventoryProbe(stock = readFileSync(new URL('./squad
       "local seed = read('worker-epoch.txt', 30)\n    local epoch = seed and seed:match('^(%d+)\\n$')\n" +
       "    if not epoch or #epoch ~= 29 then return end\n" +
       "    local header = table.concat({ 'squad-inventory-v1', request.tag, sequence, status, level.name(), epoch }, ' ')"],
-  ];
-  for (const [old, next] of replacements) {
-    requireEvidence(stock.split(old).length === 2, 'The inventory probe contract changed');
-    stock = stock.replace(old, () => next);
-  }
-  return stock;
+  ]);
+}
+
+export function renderCommonCasualtyProbe(stock = readFileSync(new URL('./squad-casualty-live.script', import.meta.url), 'utf8')) {
+  return adaptProbe(stock, [
+    ['local last, request', 'local last, request, sequence\nsequence = 0'],
+    ["    local record = se_load_var(engine_id, obj:name(), 'zonem_squad_roster_live_member')\n    if not record or record.group ~= request.tag then return engine_id .. ' unbound' end",
+      "    if obj.id ~= engine_id or not IsStalker(obj) then return engine_id .. ' unbound' end"],
+    ["{ engine_id, record.tag, map,", "{ engine_id, obj:name(), obj:section_name(), map,"],
+    ["    if not request then", "    if not db.actor or not db.actor:alive() or device().precache_frame > 0 then return end\n    if not request then"],
+    ["local tag, a, b, c = line:match('^([a-f0-9]+) (%d+) (%d+) (%d+)\\n$')",
+      "local tag, group, a, b, c = line:match('^([a-f0-9]+) (%d+) (%d+) (%d+) (%d+)\\n$')"],
+    ['request = { tag = tag, tonumber(a), tonumber(b), tonumber(c) }',
+      'request = { tag = tag, group = tonumber(group), tonumber(a), tonumber(b), tonumber(c) }'],
+    ['    local rows = {}', `    local sim = alife()
+    local group = sim and sim:object(request.group)
+    if not USE_MARSHAL or not group or group.id ~= request.group or group:clsid() ~= clsid.online_offline_group_s then return end
+    local saved = se_load_var(group.id, group:name(), 'zonem_squad_inventory_probe')
+    if type(saved) ~= 'table' or saved.tag ~= request.tag or saved.name ~= group:name() or saved.section ~= group:section_name() then return end
+    local file = io.open(path('worker-epoch.txt'), 'rb')
+    if not file then return end
+    local seed = file:read(31)
+    file:close()
+    local epoch = seed and seed:match('^(%d+)\\n$')
+    if not epoch or #epoch ~= 29 then return end
+    sequence = sequence + 1
+    local rows = { table.concat({ 'common-casualty-v1', request.tag, epoch, level.name(), sequence,
+        group.id, group:npc_count(), group:commander_id() }, ' ') }`],
+    ['pcall(describe, alife(), id)', 'pcall(describe, sim, id)'],
+  ]);
+}
+
+export function parseCommonCasualtyFrame(text, { original, epoch, actorLevel }) {
+  if (typeof text !== 'string' || text.length > 4096 || !text.endsWith('\nEND\n')) return;
+  const [header, ...lines] = text.slice(0, -5).split('\n');
+  const parts = header.split(' ');
+  const [version, tag, seed, map, seq, id, size, commander] = parts;
+  const nativeId = (value) => /^[1-9][0-9]{0,4}$/.test(value) && Number(value) < 65535;
+  const sequence = Number(seq);
+  if (parts.length !== 8 || version !== 'common-casualty-v1' || tag !== original.tag || !/^[0-9]{29}$/.test(epoch) ||
+      seed !== epoch || map !== actorLevel || !/^[1-9][0-9]*$/.test(seq) || !Number.isSafeInteger(sequence) ||
+      id !== String(original.squad.id) || !/^[23]$/.test(size) || !nativeId(commander) || lines.length !== original.members.length) return;
+  const members = lines.map((line, i) => {
+    const [id, name, section, map, alive, online, live, group, lead, extra] = line.split(' ');
+    const expected = original.members[i];
+    if (id !== String(expected.id) || name !== expected.name || section !== expected.section || map !== original.squad.map ||
+        ![alive, online, live].every((flag) => flag === '0' || flag === '1') ||
+        ![String(original.squad.id), '65535'].includes(group) || !(nativeId(lead) || lead === '65535') || extra !== undefined) return;
+    return { id: +id, name, section, map, alive: alive === '1', online: online === '1', live: live === '1', group: +group, commander: +lead };
+  });
+  if (members.every(Boolean)) return { actorLevel, epoch, sequence, count: +size, commander: +commander, members };
 }
 
 export function parseCommonInventoryFrame(text, { tag, epoch, actorLevel }) {
@@ -104,12 +159,13 @@ function allocate(sourcePath, rootPath) {
   return { source, root };
 }
 
-export async function runSquadCommonRoot({ live, source: sourcePath, root: rootPath }, {
+export async function runSquadCommonRoot({ live, source: sourcePath, root: rootPath, 'casualty-split': casualtySplit = false }, {
   start = startWorker, timeoutMs = 100_000, signal = new AbortController().signal,
 } = {}) {
   if (live !== true || !sourcePath || !rootPath) throw Error(usage);
+  requireEvidence(typeof casualtySplit === 'boolean', 'Invalid casualty split mode');
   requireEvidence(Number.isSafeInteger(timeoutMs) && timeoutMs > 0, 'Invalid common-root trial timeout');
-  signal = AbortSignal.any([signal, AbortSignal.timeout(600_000)]);
+  signal = AbortSignal.any([signal, AbortSignal.timeout(casualtySplit ? 900_000 : 600_000)]);
   signal.throwIfAborted();
   const { source, root } = allocate(sourcePath, rootPath);
   const seed = join(root, 'seed'), cordonRoot = join(root, 'cordon-worker');
@@ -124,8 +180,10 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
     const scripts = join(directory, 'gamedata', 'scripts');
     mkdirSync(scripts, { recursive: true });
     writeFileSync(join(scripts, 'zonem_squad_inventory_probe.script'), probe, { flag: 'wx' });
-    if (directory === transition) copyFileSync(new URL('./squad-common-root.script', import.meta.url),
+    if (directory === transition || (casualtySplit && directory === cordonRoot)) copyFileSync(new URL('./squad-common-root.script', import.meta.url),
       join(scripts, 'zonem_squad_common_root.script'), constants.COPYFILE_EXCL);
+    if (casualtySplit && [cordonRoot, garbageRoot].includes(directory))
+      writeFileSync(join(scripts, 'zonem_squad_casualty_live.script'), renderCommonCasualtyProbe(), { flag: 'wx' });
   }
 
   async function boot(directory, level, selected) {
@@ -156,6 +214,101 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
     return frame;
   }
 
+  async function runCasualtySplit(ownerNode, cloneNode) {
+    const { original } = report;
+    const { id, map, leaderId } = original.squad;
+    const leader = original.members.find((member) => member.id === leaderId);
+    requireEvidence(leader && /^[\w.\-]+$/.test(leader.name) && /^\w+$/.test(leader.section) && /^\w+$/.test(map),
+      'Original squad cannot bind the casualty control');
+    const watch = `${tag} ${id} ${original.members.map((member) => member.id).join(' ')}\n`;
+    for (const node of [ownerNode, cloneNode]) writeFileSync(join(node.host.dir, 'squad-casualty-watch.txt'), watch, { flag: 'wx' });
+    const path = join(root, 'casualty-authority.sqlite');
+    const memberTags = new Map(original.members.map((member) => [member.id, createHash('sha256')
+      .update(JSON.stringify([tag, id, member.id, member.name, member.section])).digest('hex').slice(0, 32)]));
+    const deadTag = memberTags.get(leaderId);
+    const roster = { id: tag, commander: deadTag, members: [...memberTags.values()] };
+    const result = report.casualty = { outcome: 'failed', map, nativeVictim: leaderId, memberTags: Object.fromEntries(memberTags) };
+
+    const intact = (frame, online) => frame.count === 3 && frame.commander === leaderId && frame.members.every((member) =>
+      member.alive && member.online === online && member.live === online && member.group === id && member.commander === leaderId);
+    const split = (frame) => frame.count === 2 && frame.commander !== leaderId && frame.members.some((member) =>
+      member.id === frame.commander && member.alive) && frame.members.every((member) => member.id === leaderId ?
+      !member.alive && member.online === member.live && member.group === 65535 :
+      member.alive && member.online && member.live && member.group === id && member.commander === frame.commander);
+
+    function sample(node, actorLevel) {
+      requireEvidence([ownerNode, cloneNode].every(({ host }) => running(host) && !entry(join(host.dir, 'worker-error.txt'))),
+        'A private worker stopped during the casualty split');
+      return parseCommonCasualtyFrame(read(join(node.host.dir, casualtyOut), 4096), { original, epoch: node.epoch, actorLevel });
+    }
+
+    function fresh(node, actorLevel, check, label, after = 0) {
+      return until(() => {
+        const frame = sample(node, actorLevel);
+        if (frame) result.latest = frame;
+        return frame?.sequence > after && check(frame) && frame;
+      }, () => label);
+    }
+
+    const request = `${ownerNode.epoch} ${tag} ${id} ${leaderId} ${map} ${leader.name} ${leader.section}\n`;
+    function command(name) { writeFileSync(join(ownerNode.host.dir, `squad-common-casualty-${name}.txt`), request, { flag: 'wx' }); }
+    function receipt(name) {
+      return read(join(ownerNode.host.dir, `squad-common-casualty-${name}-sent.txt`), 384) === request;
+    }
+
+    let authority = openSquadAuthority(path);
+    try {
+      const owner = authority.worker(cordon, ownerNode.directory), clone = authority.worker(garbage, cloneNode.directory);
+      requireEvidence(owner.world !== clone.world, 'Both branches resolved to one durable squad world');
+      result.worlds = { owner, clone };
+      result.beforeOwner = await fresh(ownerNode, cordon, (frame) => intact(frame, false), 'offline Cordon casualty baseline');
+      result.beforeClone = await fresh(cloneNode, garbage, (frame) => intact(frame, false), 'offline Garbage casualty control');
+      authority.register(roster, owner);
+      requireEvidence(authority.revision(tag, owner) === 1 && authority.revision(tag, clone) === undefined,
+        'Expected one authority owner for the intact squad');
+
+      command('travel');
+      ownerNode.casualtyRequest = request;
+      result.onlineOwner = await fresh(ownerNode, map, (frame) => receipt('travel') && intact(frame, true), 'tagged squad to come online on its stock map');
+      command('kill');
+      result.casualty = await fresh(ownerNode, map, (frame) => receipt('kill') && split(frame),
+        'stock leader death, detached body and two surviving members', result.onlineOwner.sequence);
+      const dead = result.casualty.members.filter((member) => !member.alive).map((member) => memberTags.get(member.id));
+      const recorded = authority.observeRoster(tag, owner, dead);
+      requireEvidence(recorded?.revision === 2 && recorded.dead.size === 1 && recorded.dead.has(deadTag), 'Death did not advance authority once');
+
+      const oldClone = sample(cloneNode, garbage);
+      result.afterClone = await fresh(cloneNode, garbage, (frame) => intact(frame, false),
+        'post-death living Garbage clone', oldClone?.sequence ?? result.beforeClone.sequence);
+      const baseline = current(cloneNode, garbage, 'restored');
+      if (baseline) match('casualty control baseline', baseline);
+      match('casualty control after death', await next(cloneNode, garbage, 'restored'));
+
+      authority.close();
+      authority = undefined;
+      authority = openSquadAuthority(path);
+      requireEvidence(authority.worker(cordon, ownerNode.directory).world === owner.world &&
+        authority.worker(garbage, cloneNode.directory).world === clone.world, 'Squad world identity changed after reopen');
+      const cloneDeaths = result.afterClone.members.filter((member) => !member.alive).map((member) => memberTags.get(member.id));
+      requireEvidence(authority.observeRoster(tag, clone, cloneDeaths) === undefined && authority.revision(tag, clone) === undefined,
+        'Living clone acquired authority to overwrite the casualty');
+      const confirmed = authority.observeRoster(tag, owner, cloneDeaths);
+      requireEvidence(confirmed?.revision === 2 && confirmed.dead.size === 1 && confirmed.dead.has(deadTag) &&
+        confirmed.owner.world === owner.world && confirmed.transfer === null, 'The persisted death was lost after a stale full-roster observation');
+      result.authority = { revision: confirmed.revision, dead: [...confirmed.dead], cloneRejected: true, durable: true };
+
+      command('return');
+      await until(() => {
+        requireEvidence(running(ownerNode.host), 'The casualty worker exited before returning to Cordon');
+        return receipt('return') && read(join(ownerNode.host.dir, 'squad-common-casualty-returned.txt'), 384) === request;
+      }, () => 'casualty branch actor to return to its assigned Cordon');
+      result.returned = { actorLevel: cordon, epoch: ownerNode.epoch };
+      ownerNode.casualtyRequest = undefined;
+      delete result.latest;
+      result.outcome = 'passed';
+    } finally { authority?.close(); }
+  }
+
   async function until(check, label, deadlineMs = timeoutMs, cancellation = signal) {
     const end = performance.now() + deadlineMs;
     do {
@@ -180,15 +333,22 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
 
   async function stop(node) {
     if (!hosts.has(node)) return;
+    const privateQuit = node.request ?? node.casualtyRequest;
     try {
-      if (node.request && running(node.host)) {
-        writeFileSync(join(node.host.dir, 'squad-common-quit.txt'), node.request, { flag: 'wx' });
-        await until(() => !running(node.host), () => 'transition worker shutdown', 15000, new AbortController().signal);
+      if (privateQuit && running(node.host)) {
+        const quit = node.casualtyRequest ? 'squad-common-casualty-quit.txt' : 'squad-common-quit.txt';
+        try {
+          writeFileSync(join(node.host.dir, quit), privateQuit, { flag: 'wx' });
+          await until(() => !running(node.host), () => 'private worker shutdown', 15000, new AbortController().signal);
+        } catch (error) {
+          if (node.casualtyRequest && running(node.host)) node.host.child.kill();
+          throw error;
+        }
       }
     } finally {
       try { await node.host.stop(); }
       catch (error) {
-        if (!node.request || node.host.child.exitCode !== 0 || node.host.child.signalCode !== null ||
+        if (!privateQuit || node.host.child.exitCode !== 0 || node.host.child.signalCode !== null ||
             !/exited before a save could be requested/.test(error.message)) throw error;
       } finally { hosts.delete(node); }
     }
@@ -265,6 +425,7 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
       match(`cross-map pair ${pair}`, right.frame, left.frame);
       report.pairs.push({ cordon: left.frame, garbage: right.frame, receiptSkewMs: Math.abs(left.receivedMs - right.receivedMs) });
     }
+    if (casualtySplit) await runCasualtySplit(sourceWorker, targetWorker);
     const stopped = await Promise.allSettled([stop(sourceWorker), stop(targetWorker)]);
     const failures = stopped.filter((event) => event.status === 'rejected').map((event) => event.reason);
     if (failures.length) throw new AggregateError(failures, 'Could not stop both observing workers');
@@ -282,7 +443,9 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
 }
 
 if (import.meta.main) {
-  const { values } = parseArgs({ options: { live: { type: 'boolean' }, source: { type: 'string' }, root: { type: 'string' } } });
+  const { values } = parseArgs({ options: {
+    live: { type: 'boolean' }, 'casualty-split': { type: 'boolean' }, source: { type: 'string' }, root: { type: 'string' },
+  } });
   if (!values.live || !values.source || !values.root) throw Error(usage);
   if (process.platform !== 'win32') throw Error('The native common-root squad trial requires Windows');
   const cancel = new AbortController();

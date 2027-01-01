@@ -27,6 +27,27 @@ test('stages only the audited stock Darkscape round trip', { skip: !existsSync(a
   }
 });
 
+test('batch mode requires a continuous bounded itinerary and sequential step numbers', () => {
+  const manifest = fixture();
+  manifest.requested = [];
+  const plan = manifest.plan;
+  plan.version = 1;
+  plan.start = 'l01_escape';
+  plan.legs = Array.from({length:32},(_,i) => ({...plan.legs[i % 2],step:i+1,target:i<2}));
+  assert.equal(renderGatedPortalDriver(manifest).match(/trigger = /g).length,32);
+  manifest.requested = [...ids].reverse();
+  assert.throws(() => renderGatedPortalDriver(manifest), /requested directions/);
+  manifest.requested = [...ids];
+  const original = plan.legs[11];
+  for (const change of [{step:10},{from:'l02_garbage'},{to:'l02_garbage'}]) {
+    plan.legs[11] = {...original,...change};
+    assert.throws(() => renderGatedPortalDriver(manifest),/continuous/);
+  }
+  plan.legs[11] = original;
+  plan.legs.pop();
+  assert.throws(() => renderGatedPortalDriver(manifest),/continuous/);
+});
+
 test('rejects a different itinerary and unsafe interpolation', () => {
   const manifest = fixture();
   manifest.plan.legs.reverse();
@@ -85,8 +106,13 @@ for (const mode of ['accepted', 'closed', 'discovered-only', 'missing-dialog', '
           assert(path == 'drop_'..step)
           return {point=function(_, index) assert(index==0); return point(mode=='wrong-handoff' and 3 or 2, 0, 0) end}
         end
-        level = {name=function() return maps[step] end, top_input_receiver=function() return shown end,
-          vertex_id=function(p) nav[#nav+1]=p; return #nav end, vertex_position=function(id) return nav[id] end,
+        game = {top_input_receiver=function() return shown end}
+        level = {name=function() return maps[step] end,
+          vertex_id=function(p)
+            -- A real Marsh gate has no graph cell at its origin.
+            if mode=='accepted' and step==2 and p.x==0 and p.z==0 then return -1 end
+            nav[#nav+1]=p; return #nav
+          end, vertex_position=function(id) return nav[id] end,
           press_action=function(key)
             if key==17 then assert(not shown); presses=presses+1; moving=true; return end
             assert(key==28 and shown and not moving and contacted and mode=='accepted')

@@ -5,9 +5,10 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { Lua } from 'wasmoon-lua5.1';
-import { compareCommonInventory, parseCommonInventoryFrame, renderCommonInventoryProbe, runSquadCommonRoot } from '../harness/squad-common-root.mjs';
+import { compareCommonInventory, parseCommonCasualtyFrame, parseCommonInventoryFrame, renderCommonCasualtyProbe,
+  renderCommonInventoryProbe, runSquadCommonRoot } from '../harness/squad-common-root.mjs';
 
-const cordon = 'l01_escape', garbage = 'l02_garbage';
+const cordon = 'l01_escape', garbage = 'l02_garbage', bar = 'l05_bar';
 const tag = 'e'.repeat(32), epoch = '1'.repeat(29);
 const frameText = ({ actorLevel = cordon, mode = 'restored', sequence = 1, mark = tag, seed = epoch } = {}) => [
   `squad-inventory-v1 ${mark} ${sequence} ${mode} ${actorLevel} ${seed}`,
@@ -17,6 +18,17 @@ const frameText = ({ actorLevel = cordon, mode = 'restored', sequence = 1, mark 
   'm 52 stalker_52 sim_default_stalker_0 0 1', 'i 62 52 weapon_62 wpn_pm 0 weapon 1 1 1 1',
   'END', '',
 ].join('\n');
+
+const casualtyFrame = ({ actorLevel = bar, sequence = 1, mark = tag, seed = epoch, dead = true } = {}) => {
+  const online = actorLevel === bar ? 1 : 0;
+  const commander = dead ? 51 : 50;
+  const rows = [50, 51, 52].map((id) => {
+    const casualty = id === 50 && dead;
+    return [id, `stalker_${id}`, `sim_default_stalker_${id === 50 ? 1 : 0}`, bar, casualty ? 0 : 1,
+      online, online, casualty ? 65535 : 12, casualty ? 65535 : commander].join(' ');
+  });
+  return [`common-casualty-v1 ${mark} ${seed} ${actorLevel} ${sequence} 12 ${dead ? 2 : 3} ${commander}`, ...rows, 'END', ''].join('\n');
+};
 
 test('evidence is bound to the actual actor map, run tag, and worker epoch', () => {
   const parse = (text) => parseCommonInventoryFrame(text, { tag, epoch, actorLevel: cordon });
@@ -52,15 +64,27 @@ test('offline comparison rejects changed IDs, ownership, rounds, member status, 
   assert.deepEqual(measured.unknownRounds, [62]);
 });
 
+test('casualty evidence binds the actor, epoch, and all original member identities', () => {
+  const original = parseCommonInventoryFrame(frameText(), { tag, epoch, actorLevel: cordon });
+  const parse = (text) => parseCommonCasualtyFrame(text, { original, epoch, actorLevel: bar });
+  assert.deepEqual(parse(casualtyFrame()).members.map(({ id, alive, group }) => [id, alive, group]),
+    [[50, false, 65535], [51, true, 12], [52, true, 12]]);
+  for (const wrong of [casualtyFrame({ actorLevel: garbage }), casualtyFrame({ seed: '2'.repeat(29) }),
+    casualtyFrame().replace('stalker_50 ', 'renamed_50 '), casualtyFrame().replace('50 stalker_50', '51 stalker_50'),
+    casualtyFrame().replace(/^50 [^\n]+/m, '50 absent'), casualtyFrame().slice(0, -1)]) assert.equal(parse(wrong), undefined);
+});
+
 test('private Lua export gates travel, native save, and quit to the exact request', async () => {
   const lua = await Lua.create();
   try {
     lua.ctx.script = readFileSync(new URL('../harness/squad-common-root.script', import.meta.url), 'utf8');
     lua.ctx.observer = renderCommonInventoryProbe();
+    lua.ctx.casualty = renderCommonCasualtyProbe();
     lua.ctx.tag = tag;
     lua.ctx.epoch = epoch;
     await lua.doString(String.raw`
       assert(loadstring(observer))
+      assert(loadstring(casualty))
       local files, actions = {}, {}
       local active, tick, callback, save_valid = 'l01_escape', 0, nil, false
       local prefix = '$app_data_root$/zonem/'
@@ -123,7 +147,7 @@ test('private Lua export gates travel, native save, and quit to the exact reques
   } finally { lua.global.close(); }
 });
 
-function fixture(t, diverge = false) {
+function fixture(t, diverge = false, casualty = false) {
   const work = mkdtempSync(join(realpathSync(tmpdir()), 'zonem-common-root-'));
   t.after(() => rmSync(work, { recursive: true, force: true }));
   const source = join(work, 'Game'), root = join(work, 'trial');
@@ -149,7 +173,7 @@ function fixture(t, diverge = false) {
     starts.push(name);
     const seed = String(starts.length).padStart(29, '0');
     const child = { pid: starts.length, exitCode: null, signalCode: null };
-    let actorLevel = level, sequence = 0;
+    let actorLevel = level, sequence = 0, dead = false;
     mkdirSync(saves, { recursive: true });
     writeFileSync(join(dir, 'worker-epoch.txt'), seed + '\n');
     writeFileSync(lock, name, { flag: 'wx' });
@@ -180,9 +204,20 @@ function fixture(t, diverge = false) {
           writeFileSync(join(dir, 'squad-world-handoff-ready.txt'), mark + '\n');
         }
       }
+      if (casualty && name === 'cordon-worker') {
+        const split = `${seed} ${mark} 12 50 ${bar} stalker_50 sim_default_stalker_1\n`;
+        const step = (command) => read(join(dir, `squad-common-casualty-${command}.txt`)) === split;
+        const receipt = (command) => writeFileSync(join(dir, `squad-common-casualty-${command}.txt`), split);
+        if (step('quit')) { close(); return; }
+        if (actorLevel === cordon && !dead && step('travel')) { receipt('travel-sent'); actorLevel = bar; }
+        if (actorLevel === bar && !dead && step('kill')) { receipt('kill-sent'); dead = true; }
+        if (actorLevel === bar && dead && step('return')) { receipt('return-sent'); actorLevel = cordon; receipt('returned'); }
+      }
       let frame = frameText({ actorLevel, mode, sequence: ++sequence, mark, seed });
       if (diverge && name === 'garbage-worker') frame = frame.replace('0.95 0.95 7 7', '0.95 0.95 8 8');
       writeFileSync(join(dir, 'squad-inventory-out.txt'), frame);
+      if (casualty && existsSync(join(dir, 'squad-casualty-watch.txt')))
+        writeFileSync(join(dir, 'squad-casualty-sample.txt'), casualtyFrame({ actorLevel, sequence, mark, seed, dead }));
     };
     const timer = setInterval(tick, 35);
     t.after(() => clearInterval(timer));
@@ -196,6 +231,95 @@ function fixture(t, diverge = false) {
   }
   return { root, source, start, starts, overlap, active, seedStem };
 }
+
+test('stock casualty Lua requires a bound live leader and executes exactly one kill', async () => {
+  const lua = await Lua.create();
+  try {
+    lua.ctx.control = readFileSync(new URL('../harness/squad-common-root.script', import.meta.url), 'utf8');
+    lua.ctx.observer = renderCommonCasualtyProbe();
+    lua.ctx.tag = tag;
+    lua.ctx.epoch = epoch;
+    await lua.doString(String.raw`
+      local files, tick, callback, active, alive, travels, kills = {}, 0, nil, 'l01_escape', true, 0, 0
+      local request = epoch .. ' ' .. tag .. ' 12 50 l05_bar stalker_50 sim_default_stalker_1\n'
+      local prefix = 'squad-common-casualty-'
+      local actor = {alive = function() return true end}
+      db, USE_MARSHAL = {actor = actor}, true
+      level = {name = function() return active end}
+      device = function() return {precache_frame = 0} end
+      time_global = function() tick = tick + 500; return tick end
+      RegisterScriptCallback = function(name, callee) assert(name == 'actor_on_update'); callback = callee end
+      getFS = function() return {update_path = function(_, _, name) return name:sub(7) end} end
+      io = {open = function(path, mode)
+        if mode == 'rb' and not files[path] then return end
+        return {read = function(_, n) return files[path]:sub(1, n) end, close = function() return true end,
+          write = function(_, ...) files[path] = table.concat({...}); return true end}
+      end}
+      local vertex = function(id) return {level_vertex_id = function() return id == 366 and 17 or 90 end,
+        level_id = function() return id == 366 and 1 or 5 end, level_point = function() return 'cordon' end} end
+      game_graph = function() return {valid_vertex_id = function(_, id) return id == 366 or id == 765 end,
+        vertex = function(_, id) return vertex(id) end} end
+      vector = function() return {set = function() return 'angles' end} end
+      local squad = {id = 12, name = function() return 'group' end, section_name = function() return 'squad_section' end,
+        clsid = function() return 1 end, npc_count = function() return alive and 3 or 2 end,
+        commander_id = function() return alive and 50 or 51 end}
+      local members = {}
+      for id = 50, 52 do
+        members[id] = {id = id, m_story_id = 65535, m_game_vertex_id = 765, m_level_vertex_id = 90,
+          position = 'bar', group_id = 12, online = false, name = function() return 'stalker_' .. id end,
+          section_name = function() return id == 50 and 'sim_default_stalker_1' or 'sim_default_stalker_0' end,
+          alive = function() return id ~= 50 or alive end}
+      end
+      clsid = {online_offline_group_s = 1}
+      se_load_var = function() return {tag = tag, name = 'group', section = 'squad_section'} end
+      IsStalker = function(obj) return members[obj.id] == obj end
+      get_object_story_id = function() return nil end
+      alife = function() return {object = function(_, id) return id == 12 and squad or members[id] end,
+        level_name = function(_, id) return id == 1 and 'l01_escape' or 'l05_bar' end} end
+      level.object_by_id = function(id)
+        if active ~= 'l05_bar' then return end
+        return {id = function() return id end, section = members[id].section_name, alive = members[id].alive,
+          kill = function(_, killer, bypass)
+            assert(id == 50 and killer == actor and bypass == false and files[prefix .. 'kill-sent.txt'] == request)
+            kills = kills + 1; alive = false; members[50].group_id = 65535
+          end}
+      end
+      change_level_now = function(pos, lvid, edge, angles)
+        assert(angles == 'angles')
+        if edge == 765 then
+          assert(pos == 'bar' and lvid == 90 and files[prefix .. 'travel-sent.txt'] == request)
+          active = 'l05_bar'
+        else
+          assert(edge == 366 and pos == 'cordon' and lvid == 17 and files[prefix .. 'return-sent.txt'] == request)
+          active = 'l01_escape'
+        end
+        for _, member in pairs(members) do member.online = active == 'l05_bar' end
+        travels = travels + 1
+      end
+
+      assert(loadstring(control))(); on_game_start()
+      local drive = callback
+      files['worker-level.txt'] = 'l01_escape\n'
+      files['worker-epoch.txt'] = string.rep('2', 29) .. '\n'
+      files[prefix .. 'travel.txt'] = request
+      drive(); assert(travels == 0 and kills == 0)
+      files['worker-epoch.txt'] = epoch .. '\n'
+      drive(); assert(travels == 1 and kills == 0)
+      files[prefix .. 'kill.txt'] = request:gsub('stalker_50', 'stalker_51')
+      drive(); assert(kills == 0)
+      files[prefix .. 'kill.txt'] = request
+      drive(); drive(); assert(kills == 1 and not alive)
+
+      assert(loadstring(observer))(); on_game_start()
+      files['squad-casualty-watch.txt'] = tag .. ' 12 50 51 52\n'
+      callback()
+      assert(files['squad-casualty-sample.txt']:find('50 stalker_50 sim_default_stalker_1 l05_bar 0 1 1 65535 65535', 1, true))
+      files[prefix .. 'return.txt'] = request
+      drive(); drive()
+      assert(travels == 2 and kills == 1 and files[prefix .. 'returned.txt'] == request)
+    `);
+  } finally { lua.global.close(); }
+});
 
 test('forks one byte-verified checkpoint and measures advances only with two distinct active maps', async (t) => {
   const { start, starts, overlap, active, source, root, seedStem } = fixture(t);
@@ -215,6 +339,19 @@ test('forks one byte-verified checkpoint and measures advances only with two dis
   }
   assert.equal(existsSync(join(source, 'appdata')), false);
   assert.equal(existsSync(join(root, 'worker', '.zonem-host.lock')), true);
+});
+
+test('records a durable casualty from the owner and refuses the surviving clone', async (t) => {
+  const { start, source, root, active } = fixture(t, false, true);
+  const report = await runSquadCommonRoot({ live: true, source, root, 'casualty-split': true }, { start, timeoutMs: 3000 });
+  assert.equal(report.outcome, 'passed');
+  assert.equal(report.casualty.outcome, 'passed');
+  assert.equal(report.casualty.casualty.count, 2);
+  assert.equal(report.casualty.afterClone.count, 3);
+  assert.equal(report.casualty.returned.actorLevel, cordon);
+  assert.deepEqual(report.casualty.authority, { revision: 2, dead: [report.casualty.memberTags[50]], cloneRejected: true, durable: true });
+  assert.equal(existsSync(join(root, 'garbage-worker', 'appdata', 'zonem', 'squad-common-casualty-kill.txt')), false);
+  assert.equal(active.size, 0);
 });
 
 test('records branch divergence and closes both workers without accepting a pair', async (t) => {

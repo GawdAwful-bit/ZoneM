@@ -16,7 +16,16 @@ const entry = (path) => lstatSync(path, { throwIfNoEntry: false });
 
 export function renderGatedPortalDriver(manifest) {
   const { tag, plan } = manifest;
-  if (!stamp.test(tag) || plan.legs.length !== 2 || plan.legs.some((leg, index) => leg.id !== routeIds[index])) {
+  if (!stamp.test(tag)) throw Error('Invalid portal run tag');
+  if (Array.isArray(manifest.requested)) {
+    const targets = plan.legs.filter(leg => leg.target).map(leg => leg.id);
+    if (!targets.length || (manifest.requested.length && (targets.length !== manifest.requested.length ||
+        targets.some((id,i) => id !== manifest.requested[i])))) throw Error('Stock itinerary does not match requested directions');
+    if (plan.version !== 1 || plan.start !== 'l01_escape' || !plan.legs.length || plan.legs.length > 256 ||
+        plan.legs.at(-1).to !== plan.start || plan.legs.some((leg, i) =>
+          leg.step !== i+1 || leg.from !== (i ? plan.legs[i-1].to : plan.start) || leg.from === leg.to))
+      throw Error('Expected a continuous audited stock round trip from Cordon');
+  } else if (plan.legs.length !== 2 || plan.legs.some((leg, index) => leg.id !== routeIds[index])) {
     throw Error('The native driver requires the staged two-leg stock Darkscape round trip');
   }
   const known = plan.knownFactions;
@@ -90,10 +99,10 @@ async function runLeg(host, leg, tracker, readTrace, tag, timeoutMs, signal) {
   return { id: leg.id, approach, entered, elapsedMs: Math.round(performance.now() - before) };
 }
 
-async function runNative(source, work, plan, timeoutMs) {
+async function runNative(source, work, plan, timeoutMs, requested) {
   source = realpathSync(source);
-  const requested = resolve(work);
-  work = join(realpathSync(dirname(requested)), relative(dirname(requested), requested));
+  const location = resolve(work);
+  work = join(realpathSync(dirname(location)), relative(dirname(location), location));
   const child = relative(source, work);
   if (parse(source).root.toLowerCase() !== 'e:\\' || parse(work).root.toLowerCase() !== 'e:\\' ||
       !child || (!isAbsolute(child) && child !== '..' && !child.startsWith(`..${sep}`))) {
@@ -108,7 +117,7 @@ async function runNative(source, work, plan, timeoutMs) {
   let host, tracker, worker, tag;
   try {
     const stage = join(work, 'stage');
-    const manifest = stageGatedPortalBatch(stage, plan, routeIds);
+    const manifest = stageGatedPortalBatch(stage, plan, requested);
     tag = manifest.tag;
     tracker = trackGatedPortalBatch(plan, tag);
     worker = provisionWorker(source, join(work, 'worker'));
@@ -158,7 +167,7 @@ if (import.meta.main) {
   const local = fileURLToPath(new URL('../.local/', import.meta.url));
   try {
     const { values } = parseArgs({ options: {
-      live: { type: 'boolean' }, source: { type: 'string' }, work: { type: 'string' },
+      target: { type: 'string', multiple: true }, batch: { type: 'boolean' }, live: { type: 'boolean' }, source: { type: 'string' }, work: { type: 'string' },
       audit: { type: 'string', default: join(local, 'portal-batch', 'combined-coverage.json') },
       'portal-dir': { type: 'string', default: join(local, 'mapdata8') }, unpacker: { type: 'string', default: join(local, 'unpacker') },
       'timeout-ms': { type: 'string', default: '120000' },
@@ -166,8 +175,10 @@ if (import.meta.main) {
     const timeoutMs = Number(values['timeout-ms']);
     if (values.live && (process.platform !== 'win32' || !values.source || !values.work || !Number.isInteger(timeoutMs) ||
         timeoutMs < 10000 || timeoutMs > 180000)) throw Error('Live mode requires Windows, --source GAME, --work NEW_DIR and valid timeout');
-    const plan = readGatedPortalBatch({ audit: values.audit, portalDir: values['portal-dir'], unpacker: values.unpacker, requested: routeIds });
-    if (values.live) await runNative(values.source, values.work, plan, timeoutMs);
+    if (values.batch && values.target) throw Error('Choose either --batch or named --target directions');
+    const requested = values.batch ? [] : values.target ?? routeIds;
+    const plan = readGatedPortalBatch({ audit: values.audit, portalDir: values['portal-dir'], unpacker: values.unpacker, requested });
+    if (values.live) await runNative(values.source, values.work, plan, timeoutMs, requested);
     else console.log(JSON.stringify(plan, null, 2));
   } catch (error) {
     console.error(error.message);

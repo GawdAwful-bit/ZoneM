@@ -67,7 +67,8 @@ export function verifyPairedRouteNative(trace, plan, role) {
     const prompt = before.findLast((event) => event.type === 'prompt');
     const faction = plan.knownFactions.includes(prompt?.faction) ? prompt.faction : 'general';
     if (atConfirm < cursor || atPacket <= atConfirm || !prompt || prompt.id !== leg.id || prompt.mode !== 'confirm' ||
-        prompt.opened || !leg.gate.groups.includes(faction) || distance(prompt, leg.trigger) > 12 ||
+        prompt.opened || !leg.gate.groups.includes(faction) ||
+        (distance(prompt, leg.trigger) > 12 && !(prompt.insideTrigger && distance(prompt.insideTrigger, leg.trigger) <= 0.05)) ||
         [prompt, confirm, packet].some((event) => event.level !== leg.from || event.id !== leg.id) ||
         confirm.time < prompt.time || packet.time < confirm.time || packet.time - confirm.time > 15000) {
       throw Error(`${role} did not use the enabled stock confirmation on ${leg.id}`);

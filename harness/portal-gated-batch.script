@@ -57,7 +57,8 @@ local function observe_prompt(npc, args)
     local changer = enabled_changer(route.changer)
     if not changer then emit('error named-changer-not-enabled'); return end
     local waypoint = patrol(route.path):point(0)
-    emit(string.format('prereq %d %s %s %s', now, map, id, coords(waypoint)))
+    if not npc:inside(db.actor:position()) then emit('error actor-outside-trigger'); return end
+    emit(string.format('prereq %d %s %s %s %s', now, map, id, coords(waypoint), coords(npc:position())))
 end
 
 local function observe_gate(id, allowed)

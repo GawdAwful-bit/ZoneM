@@ -65,25 +65,49 @@ end
 
 local function approach(zone, route)
     local x, y, z = route.trigger[1], route.trigger[2], route.trigger[3]
-    local center
-    for _, dy in ipairs({0, -2, -4, 2, -6}) do
-        local point = graph_floor(x, y+dy, z)
-        if point and zone:inside(point) then center = point; break end
+    -- The transform origin need not have a navigation cell. Probe nearby
+    -- interior cells as well, but still require a continuous approach.
+    local function interior(cx, cz)
+        for _, dy in ipairs({0, -2, 2, -4, 4, -6, 6, -8, 8, -10, 10, -12, 12}) do
+            local point = graph_floor(cx, y+dy, cz)
+            if point and zone:inside(point) then return point end
+        end
     end
-    if not center then return end
     -- Try the side away from the handoff first. Follow neighboring native
     -- navigation cells and require room outside the live restriction volume.
-    local directions = {{-1,0}, {0,-1}, {0,1}, {1,0}}
-    local hx, hz = route.handoff[1]-x, route.handoff[3]-z
+    local directions = {}
+    -- Some stock exits sit beside a diagonal strip of navigable ground.
+    -- Check all bearings against actual graph heights and the live restrictor.
+    for n=0,15 do
+        local angle=n*math.pi/8
+        directions[#directions+1]={math.cos(angle),math.sin(angle)}
+    end
+    local handoff = pose(unpack(route.handoff))
+    local hx, hz = handoff.x-x, handoff.z-z
     table.sort(directions, function(a,b) return a[1]*hx+a[2]*hz < b[1]*hx+b[2]*hz end)
-    for _, d in ipairs(directions) do
+    local function segment(center, d)
         local last, outside = center, nil
         for offset = 0.5, 16, 0.5 do
             local p = graph_floor(center.x+d[1]*offset, last.y, center.z+d[2]*offset)
             if not p or math.abs(p.y-last.y) > 0.45 or distance(p, last) > 1.4 then break end
             if zone:inside(p) then outside = nil else outside = outside or offset end
-            if outside and offset - outside >= 2.5 then return p, center end
+            -- Avoid the actual level changer behind the prompt. Landing in
+            -- that volume can transition before the player has even walked.
+            if outside and distance(p,handoff)<math.min(distance(center,handoff),4) then break end
+            if outside and offset - outside >= 2.5 and distance(p,handoff)>=4 then return p, center end
             last = p
+        end
+    end
+    for radius=0,9,0.7 do
+        for i=1,(radius==0 and 1 or #directions) do
+            local offset=directions[i]
+            local center=interior(x+radius*offset[1], z+radius*offset[2])
+            if center then
+                for _, d in ipairs(directions) do
+                    local start, aim=segment(center,d)
+                    if start then return start, aim end
+                end
+            end
         end
     end
 end
@@ -93,7 +117,7 @@ local function launch_leg(actor, step, route)
     local changer = find(route.changer)
     if not zone or not changer then return end -- Allow stock binders to finish coming online.
     if not changer:is_level_changer_enabled() then stop('named-changer-disabled'); return end
-    if level.top_input_receiver() or zone:inside(actor:position()) then stop('source-already-in-prompt-or-trigger'); return end
+    if game.top_input_receiver() or zone:inside(actor:position()) then stop('source-already-in-prompt-or-trigger'); return end
     if alife_storage_manager.get_state().opened_routes == true then stop('open-all-routes-active'); return end
     local faction = mlr_utils.load_var('routes_faction')
     if not route.known[faction or ''] then faction = 'general' end
@@ -112,7 +136,8 @@ local function drive()
     local actor, now, map = db.actor, time_global(), level.name()
     if not actor:alive() or actor:get_current_holder() then stop('actor-unavailable'); return end
     local command = read('arm')
-    local step = command and tonumber(command:match('^' .. tag .. ' ([12])\n$'))
+    local number = command and command:match('^' .. tag .. ' ([1-9]%d?%d?)\n$')
+    local step = number and tonumber(number)
     local route = step and routes[step]
     if not route or map ~= route.from then return end
     if active and active.phase == 'submitted' and step == active.step + 1 and map == active.route.to then active = nil end
@@ -121,7 +146,7 @@ local function drive()
         return
     end
     if active.step ~= step or active.phase == 'submitted' then return end
-    if level.top_input_receiver() then stop('unexpected-source-dialog'); return end
+    if game.top_input_receiver() then stop('unexpected-source-dialog'); return end
     if now - active.since > 12000 then stop('native-approach-timed-out'); return end
     local p = actor:position()
     if active.phase == 'settle' then
@@ -146,13 +171,13 @@ local function confirmation_candidate(npc, args)
     local id = npc and npc:name()
     if id and id:find(tostring(npc:id()), 1, true) then id = get_object_story_id(npc:id()) or id end
     local route = active.route
-    return id == route.id and level.name() == route.from and not level.top_input_receiver() and db.actor and
+    return id == route.id and level.name() == route.from and not game.top_input_receiver() and db.actor and
         npc:inside(db.actor:position()) and not (args and (args[1] or args[2])) and
         alife_storage_manager.get_state().opened_routes ~= true
 end
 
 local function confirm(npc, expected)
-    local shown = expected and accepted and dialog and dialog:IsShown() and level.top_input_receiver()
+    local shown = expected and accepted and dialog and dialog:IsShown() and game.top_input_receiver()
     checking, dialog = nil, nil
     if not shown then stop('stock-confirmation-not-verified'); return end
     local route = active.route
@@ -206,7 +231,11 @@ function on_game_start()
         return result
     end
     RegisterScriptCallback('actor_on_update', function()
-        if not pcall(drive) then stop('native-driver-callback-failed') end
+        local ok,err=pcall(drive)
+        if not ok then
+            pcall(write,'diagnostic',tag..' '..tostring(err):gsub('[%c]',' '):sub(1,200)..'\n')
+            stop('native-driver-callback-failed')
+        end
     end)
     RegisterScriptCallback('actor_on_net_destroy', function() pcall(release) end)
 end

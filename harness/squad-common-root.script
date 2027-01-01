@@ -22,11 +22,62 @@ local function write(name, text)
     return written and closed
 end
 
-local function tagged(sim, id, tag)
+local function tagged(sim, id, tag, count)
     local squad = sim and sim:object(id)
-    if not squad or squad.id ~= id or squad:clsid() ~= clsid.online_offline_group_s or squad:npc_count() ~= 3 then return end
+    if not squad or squad.id ~= id or squad:clsid() ~= clsid.online_offline_group_s or squad:npc_count() ~= (count or 3) then return end
     local saved = se_load_var(id, squad:name(), 'zonem_squad_inventory_probe')
     return type(saved) == 'table' and saved.tag == tag and saved.name == squad:name() and saved.section == squad:section_name()
+end
+
+local function hop(sim, edge, map, position, vertex)
+    local graph = game_graph()
+    local destination = graph:valid_vertex_id(edge) and graph:vertex(edge)
+    local lvid = vertex or (destination and destination:level_vertex_id())
+    if type(change_level_now) == 'function' and destination and sim:level_name(destination:level_id()) == map and
+        type(lvid) == 'number' and lvid >= 0 and lvid < 4294967295 and lvid % 1 == 0 then
+        return function() change_level_now(position or destination:level_point(), lvid, edge, vector():set(0, 0, 0)) end
+    end
+end
+
+local function split()
+    local request = read('squad-common-casualty-travel.txt', 384)
+    if not request then return end
+    local epoch, tag, group, id, map, name, section = request:match(
+        '^(%d+) ([0-9a-f]+) ([1-9]%d*) ([1-9]%d*) ([%w_]+) ([%w_.%-]+) ([%w_]+)\n$')
+    group, id = tonumber(group), tonumber(id)
+    if not epoch or #epoch ~= 29 or #tag ~= 32 or group >= 65535 or id >= 65535 or group == id or
+        map == cordon or map == garbage or read('worker-epoch.txt', 30) ~= epoch .. '\n' or
+        read('worker-level.txt', 32) ~= cordon .. '\n' then return end
+    if read('squad-common-casualty-quit.txt', 384) == request then get_console():execute('quit'); return end
+    if not USE_MARSHAL or not db.actor or not db.actor:alive() or device().precache_frame > 0 then return end
+    local active = level.name()
+    if active == cordon and read('squad-common-casualty-return-sent.txt', 384) == request then
+        if read('squad-common-casualty-returned.txt', 384) ~= request then write('squad-common-casualty-returned.txt', request) end
+        return
+    end
+    local sim = alife()
+    local npc = sim and sim:object(id)
+    if not npc or npc.id ~= id or npc:name() ~= name or npc:section_name() ~= section or not IsStalker(npc) or
+        (npc.m_story_id ~= 4294967295 and npc.m_story_id ~= 65535) or get_object_story_id(id) then return end
+
+    local travel = read('squad-common-casualty-travel-sent.txt', 384) == request
+    local killed = read('squad-common-casualty-kill-sent.txt', 384) == request
+    if active == cordon and not travel and npc:alive() and npc.online == false and npc.group_id == group and
+        tagged(sim, group, tag) and sim:object(group):commander_id() == id then
+        local go = hop(sim, npc.m_game_vertex_id, map, npc.position, npc.m_level_vertex_id)
+        if go and write('squad-common-casualty-travel-sent.txt', request) then go() end
+    elseif active == map and travel then
+        if killed and not npc:alive() and npc.group_id == 65535 and tagged(sim, group, tag, 2) and
+            read('squad-common-casualty-return.txt', 384) == request and not read('squad-common-casualty-return-sent.txt', 384) then
+            local go = hop(sim, 366, cordon)
+            if go and write('squad-common-casualty-return-sent.txt', request) then go() end
+        elseif not killed and npc:alive() and npc.online == true and npc.group_id == group and tagged(sim, group, tag) and
+            sim:object(group):commander_id() == id and read('squad-common-casualty-kill.txt', 384) == request then
+            local live = level.object_by_id(id)
+            if live and live:id() == id and live:alive() and live:section() == section and
+                write('squad-common-casualty-kill-sent.txt', request) then live:kill(db.actor, false) end
+        end
+    end
 end
 
 local function update()
@@ -34,6 +85,7 @@ local function update()
     if last_update and now >= last_update and now - last_update < 250 then return end
     last_update = now
     local request = read('squad-common-travel.txt', 80)
+    if not request then split(); return end
     local epoch, tag, id
     if request then epoch, tag, id = request:match('^(%d+) ([a-f0-9]+) ([1-9]%d*)\n$') end
     id = tonumber(id)
@@ -47,14 +99,8 @@ local function update()
     if not USE_MARSHAL or not db.actor:alive() or not tagged(alife(), id, tag) then return end
     if active == cordon then
         if read('squad-common-travel-sent.txt', 80) == request then return end
-        local graph, edge = game_graph(), 763
-        local destination = graph:valid_vertex_id(edge) and graph:vertex(edge)
-        local lvid = destination and destination:level_vertex_id()
-        if type(change_level_now) ~= 'function' or not destination or alife():level_name(destination:level_id()) ~= garbage or
-            type(lvid) ~= 'number' or lvid < 0 or lvid >= 4294967295 or lvid % 1 ~= 0 then return end
-        if write('squad-common-travel-sent.txt', request) then
-            change_level_now(destination:level_point(), lvid, edge, vector():set(0, 0, 0))
-        end
+        local go = hop(alife(), 763, garbage)
+        if go and write('squad-common-travel-sent.txt', request) then go() end
     elseif active == garbage and read('squad-common-travel-sent.txt', 80) == request and
         read('squad-common-export.txt', 80) == request and read('squad-world-handoff-ready.txt', 33) ~= tag .. '\n' then
         local stem = 'zonem_' .. garbage .. '_' .. tag
