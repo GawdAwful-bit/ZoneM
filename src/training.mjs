@@ -1,6 +1,7 @@
 // Server-only import of one stock tutorial. The ALife worker has one actor.
 // Bind that actor to a single character before any native dialogue is invoked.
 import { randomUUID } from 'node:crypto';
+import { openTrainingBoars } from './training-boars.mjs';
 
 const task='task_fanat_training_1';
 const epoch=value=>typeof value==='string'&&/^[0-9]{29}$/.test(value);
@@ -36,6 +37,7 @@ export function openTraining(db) {
   const find=db.prepare('SELECT * FROM native_training WHERE action=?');
   const view=db.prepare('SELECT 1 FROM native_training WHERE character=? AND checkpoint IS NOT NULL');
   return {
+    ...openTrainingBoars(db, world),
     // Only the caller winning this durable reservation can execute the stock
     // phrase. An uncertain attempt remains reserved across process death.
     reserve({worker,characterId,workerEpoch}) {

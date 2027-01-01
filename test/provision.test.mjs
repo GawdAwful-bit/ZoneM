@@ -235,6 +235,9 @@ test(
     assert.ok(existsSync(join(output, 'setup.bat')));
     assert.ok(read(join(output,'backup.mjs')).includes("import('./src/corpses.mjs')"));
     assert.ok(existsSync(join(output,'src','corpses.mjs')));
+    const training = spawnSync(process.execPath, ['--input-type=module', '-e', "import './src/training.mjs'"],
+      { cwd: output, timeout: 10000, encoding: 'utf8' });
+    assert.equal(training.status, 0, training.stderr);
     const packagedConfig = read(join(output, 'server.cfg'));
     const setup = spawnSync('cmd.exe', ['/d', '/c', 'setup.bat'], {
       cwd: output,

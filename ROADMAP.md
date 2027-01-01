@@ -251,6 +251,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Verify [owner-specific tutorial state](docs/progression.md#character-bound-acceptance-and-reconnect) across a server restart with SQLite and two TCP logins. Native checkpoint recovery is verified below. The in-game PDA display remains a separate check.
 - [x] Pass [native checkpoint and character recovery](docs/progression-recovery.md) across two Cordon boots and two TCP logins. Only the owner retained the task and no acceptance effects replayed.
 - [x] Pass the [native stock PDA marker check](docs/task-display.md) with a restored Cordon worker, one receiving game and a second TCP login. Verify owner-only delivery and removal on expiry. Visual hover checks remain open.
+- [x] Add the server record and observer for [Fanatic’s first post-boar dialogue](docs/progression-boars.md). Verify the original character owns the acceptance and require both the dialogue callback and stock PDA change. Eighteen progression tests passed. Native step verification is pending.
 - [ ] Synchronize world interactions, dialogue and baseline progression. Test conflicts and resynchronization after a client reload.
 
 ## 5. Persistence, operations and mod contracts · active

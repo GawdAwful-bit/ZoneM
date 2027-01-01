@@ -1,0 +1,86 @@
+-- Read-only observer for an isolated Cordon worker with stock Fanatic dialogue.
+local run = "__TRAINING_BOARS_RUN__"
+local task_id, map_name = "task_fanat_training_1", "l01_escape"
+local done_info = "fanat_training_boars_death_done"
+local mailbox = "training-boars-out.txt"
+local epoch, installed, last, actor
+local sequence, receipts = 0, 0
+local invalid = false
+
+local function open(name, mode)
+    return io.open(getFS():update_path("$app_data_root$", "zonem/" .. name), mode)
+end
+
+local function write(name, value)
+    local file = assert(open(name, "wb"))
+    local written = file:write(value)
+    local closed = file:close()
+    assert(written and closed)
+end
+
+local function sample()
+    if invalid or not actor or actor ~= db.actor or not actor:alive() or
+        not level.present() or level.name() ~= map_name or device().precache_frame > 0 then return end
+    if not has_alife_info("fanat_training_start_done") or
+        not has_alife_info("esc_5_12_boars_training_squad_death") or
+        has_alife_info("visit_esc_1_11_kmb_restr") or has_alife_info("fanat_training_anomaly_reached_done") or
+        has_alife_info("fanat_training_artefact_taken_done") or has_alife_info("fanat_training_back_to_village_done") or
+        has_alife_info("esc_2_12_stalker_fanat_death") then return end
+
+    local done = has_alife_info(done_info)
+    if receipts ~= (done and 1 or 0) or actor:get_task_state(task_id) ~= task.in_progress then return end
+    local native = actor:get_task(task_id, true)
+    local entry = task_manager.get_task_manager().task_info[task_id]
+    if not native or native:get_id() ~= task_id or not actor:is_active_task(native) or
+        not entry or entry.stage ~= 0 or entry.status ~= "selected" then return end
+    local title = done and "task_fanat_training_1_4" or "task_fanat_training_1_3"
+    local target = done and "esc_1_11_kmb_restr" or "esc_2_12_stalker_fanat"
+    local id = get_story_object_id(target)
+    if type(id) ~= "number" or id < 0 or id >= 65535 or id % 1 ~= 0 or
+        get_object_story_id(id) ~= target or entry.current_target ~= id or entry.current_title ~= title or
+        native:get_map_object_id() ~= id or native:get_map_location() ~= "secondary_task_location" then return end
+    local actual = native:get_title()
+    if actual ~= title and actual ~= game.translate_string(title) then return end
+    return done and "after" or "before", title, target
+end
+
+local function update()
+    local now = time_global()
+    if last and now >= last and now - last < 100 then return end
+    last = now
+    local ok, phase, title, target = pcall(sample)
+    if not ok then invalid = true end
+    if not phase or invalid then
+        write(mailbox, "")
+        return
+    end
+    sequence = sequence + 1
+    write(mailbox, table.concat({"ZM_TRAINING_BOARS_1", run, epoch, sequence, map_name,
+        task_id, phase, title, target, receipts}, " ") .. "\nEND\n")
+end
+
+function on_game_start()
+    if installed then return end
+    installed = true
+    local prior = open("training-boars-boot.txt", "rb")
+    if prior then
+        prior:close()
+        write(mailbox, "")
+        return
+    end
+    local file = assert(open("worker-epoch.txt", "rb"))
+    local raw = file:read(31)
+    file:close()
+    epoch = raw and raw:match("^(%d+)\n$")
+    assert(epoch and #epoch == 29)
+    write("training-boars-boot.txt", run .. " " .. epoch .. "\n")
+    write(mailbox, "")
+    RegisterScriptCallback("actor_on_first_update", function()
+        if actor then invalid = true end
+        actor = db.actor
+    end)
+    RegisterScriptCallback("actor_on_info_callback", function(_, info)
+        if info == done_info then receipts = receipts + 1 end
+    end)
+    RegisterScriptCallback("actor_on_update", update)
+end
