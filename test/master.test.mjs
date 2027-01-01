@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { sign } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:https';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -205,10 +205,13 @@ test(
     timeout: 15000,
   },
   (t) => {
-    const parent = tmpdir();
+    const parent = realpathSync(tmpdir());
     const temp = mkdtempSync(join(parent, 'zonem master '));
     t.after(() => {
-      if (dirname(temp) === parent) rmSync(temp, { recursive: true, force: true });
+      assert.equal(dirname(temp), parent);
+      assert.equal(realpathSync(temp), temp);
+      // Windows may briefly retain the just-executed packaged runtime.
+      rmSync(temp, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
     });
     const license = join(temp, 'license');
     const output = join(temp, 'server with spaces');
