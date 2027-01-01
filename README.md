@@ -20,7 +20,9 @@ To advertise an already-running dedicated instance started with `-coop_dedicated
 
 Select a listing marked **Server mods** or paste the host's HTTPS link into **Server mod link**. ZoneM checks the manifest on selection and again before joining. Approve a new set once, then the launcher downloads and verifies missing files automatically. Mods can run code in Anomaly. Only approve publishers you trust.
 
-Hosts can use **New set…** and **Export server mods…** to publish a pack. Upload the exported files to static HTTPS hosting and pass the manifest URL with `-Mods` to Advertise.ps1, or share the link privately. The [module guide](modules/README.md) covers audio, graphics, scripts, AI assets, hosting and updates. See the [designs for housing, PDA chat and character creation](modules/DESIGNS.md).
+Choose **community** for [housing](modules/packages/zm_housing/README.md), [PDA Messages chat](modules/packages/zm_pda_chat/README.md) and [first-time character creation](modules/packages/zm_character/README.md) together. Start with a disposable world. These modules have passed automated checks and still need an in-game playtest. Freeplay stays unchanged by default.
+
+Hosts can use the [published community manifest](https://raw.githubusercontent.com/GawdAwful-bit/ZoneM/main/modules/hosted/community/manifest.json) for the matching b102 community layout. For custom sets use **New set…** and **Export server mods…**. Upload the exported files to static HTTPS hosting and pass the manifest URL with `-Mods` to Advertise.ps1, or share the link privately. The [module guide](modules/README.md) covers audio, graphics, scripts, AI assets, hosting and updates.
 
 ## Development
 

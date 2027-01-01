@@ -1,0 +1,162 @@
+// Drive the shipped ZoneM code with independent world, map and player Lua states.
+import { Lua } from 'wasmoon-lua5.1';
+import { readFileSync } from 'node:fs';
+const src = name => readFileSync(new URL('../../modules/packages/zm_housing/gamedata/scripts/'+name+'.script',import.meta.url),'utf8');
+const lua = await Lua.create();
+try {
+  await lua.doString(`
+    local props = [==[${src('zm_properties')}]==]
+    local script = [==[${src('zm_housing')}]==]
+    local function run(env,body) setfenv(assert(loadstring(body)),env)() end
+    local function point(x,y,z) return {x=x,y=y,z=z} end
+    local now=1000
+    local function vector() return {set=function(_,...) return point(...) end} end
+    local id="rookie_west"
+    local actors,peer,keys,objects,balance={},{},{}, {},{}
+    local function add(p,n,key)
+        local a={pos=point(-207.9,-20.27,-158.9),level=1,standing=true,character=n}
+        function a:position() return self.pos end
+        function a:alive() return self.standing end
+        function a:game_vertex_id() return 1 end
+        actors[n]=a peer[p]=a keys[p]=key balance[key]=balance[key] or 40000
+    end
+    add(1,11,"A") add(2,12,"B")
+    local function simobj(sec,pos,n)
+        objects[n]={id=n,section_name=function() return sec end,position=pos,m_game_vertex_id=1}
+        return objects[n]
+    end
+    local sim={
+        level_name=function(_,n) return n==1 and "l01_escape" or "l02_garbage" end,
+        object=function(_,id) return objects[id] end,
+        iterate_objects=function(_,f) for _,v in pairs(objects) do f(v) end end
+    }
+    local money_calls,boxes,trips,join,fail=0,0,{},false,nil
+    local world
+    local function process(role)
+        local w,m,c=role=="world",role=="map",role=="client"
+        local env=setmetatable({callbacks={},zm_properties={},key_bindings={kUSE=40},vector=vector,db={actor=peer[1]}},{__index=_G})
+        env._G=env
+        env.alife=function() return sim end
+        env.system_ini=function() return {section_exist=function(_,section) return section=="zm_home_box" and not env.no_box end} end
+        env.time_global=function() return now end
+        env.RegisterScriptCallback=function(name,f) assert(not env.callbacks[name]) env.callbacks[name]=f end
+        env.level={name=function() return "l01_escape" end,object_by_id=function(n) return actors[n] end,vertex_id=function() return 1 end}
+        env.coop_mode={
+            when_srv=function(f) f() end, decides_world=function() return w end, follows_world=function() return not w end,
+            leads_here=function() return m end, actor_is_player=function() return c end,
+            share_down=function(name,get,set) assert(name=="zm_homes_v1") env.get,env.receive=get,set return true end
+        }
+        env.coop_util={players=function()
+            local list={}
+            for i,a in pairs(peer) do table.insert(list,{id=i,avatar_id=a.character,level=a.level}) end
+            return list
+        end,level_of_gvid=function() return "l01_escape" end}
+        env.coop_npc_players={player=function(p) return peer[p] end}
+        env.coop_bounty={position_of=function(n) return actors[n].pos,1,1,actors[n].level end}
+        env.coop_mods_move_limits={add_rule=function(k,f) env.rule=f return true end}
+        env.coop_mods_core={teleport=function(p,pos) table.insert(trips,p) peer[p].pos=pos return true end}
+        env.coop={
+            is_live=function() return true end,saving_for_join=function() return join end,
+            money_of=function(p) assert(w) return balance[keys[p]] end,
+            money_grant=function(p,n)
+                assert(w and n<0) money_calls=money_calls+1
+                if fail=="before" then return false end
+                balance[keys[p]]=balance[keys[p]]+n
+                if fail=="after" then error("lost reply") end
+                return true
+            end,
+            peer_of_avatar=function(n) for p,a in pairs(peer) do if a.character==n then return p end end end,
+            sync={
+                player_digest=function(p) assert(w) return keys[p] end,
+                handler=function(k,fn) assert(k=="zm.housing") if w then env.serve=fn end return w end,
+                limit=function(k,b,r) assert(b>0 and r>0) end,
+                request=function(k,a,cb) assert(c) cb(world.serve(1,a)) return true end
+            }
+        }
+        env.alife_create=function(sec,pos)
+            assert(m and sec=="zm_home_box") boxes=boxes+1 return simobj(sec,pos,90)
+        end
+        local ui={set=function() return {} end,Enable=function() end,SetWndRect=function() end,
+            ParseFile=function() end,InitStatic=function() end,AddDialogToRender=function() end,
+            RemoveDialogToRender=function() env.text=nil end,
+            InitTextWnd=function() return {SetText=function(_,s) env.text=s end} end}
+        env.CUIScriptWnd=function() return ui end
+        env.get_hud,env.Frect,env.CScriptXmlInit=env.CUIScriptWnd,env.CUIScriptWnd,env.CUIScriptWnd
+        env.dik_to_bind=function(n) return n end
+        env.bind_to_dik=env.dik_to_bind
+        env.dik_to_keyname=function() return "F" end
+        env.dir=point(1,0,0) env.device=function() return {cam_dir=env.dir} end
+        run(env.zm_properties,props) run(env,script) env.on_game_start()
+        env.tick=function() now=now+200 env.callbacks.actor_on_update() end
+        return env
+    end
+    world=process("world")
+    local map=process("map")
+    local ui=process("client")
+    local price=world.zm_properties.homes[id].price
+    local buy={id=id,op="buy",revision=price,token="10-1",owner="B",price=1}
+    local view={id=id,op="view"}
+    assert(not world.serve(3,buy))
+    world.no_box=true assert(not world.serve(1,buy)) world.no_box=nil
+    peer[1].level=2 assert(not world.serve(1,buy)) peer[1].level=1
+    peer[1].standing=false assert(not world.serve(1,buy)) peer[1].standing=true
+    peer[1].pos.x=-220 assert(not world.serve(1,buy)) peer[1].pos.x=-207.9
+    balance.A=1 assert(not world.serve(1,buy)) balance.A=40000
+    buy.revision=42 assert(not world.serve(1,buy)) buy.revision=price
+    assert(money_calls==0)
+    fail="before" assert(not world.serve(1,buy)) fail=nil
+    assert(balance.A==40000)
+    ui.tick() assert(ui.text:find("View property"))
+    local function press() ui.callbacks.on_key_press(40) ui.callbacks.on_key_release(40) end
+    press() assert(ui.text:find("Confirm purchase"))
+    ui.dir.x=-1 ui.tick() assert(not ui.text and balance.A==40000)
+    ui.dir.x=1 ui.tick()
+    ui.callbacks.on_key_press(40) ui.callbacks.on_key_press(40)
+    assert(balance.A==40000) ui.callbacks.on_key_release(40)
+    fail="after" press() fail=nil
+    assert(balance.A==40000-price and money_calls==2)
+    assert(not world.serve(2,buy) and balance.B==40000)
+    local state={}
+    world.callbacks.save_state(state)
+    local receipt=state.zm_housing_v1.deeds[id]
+    assert(receipt.owner=="A" and receipt.cost==price and not receipt.pending)
+    buy.token=receipt.token
+    assert(world.serve(1,buy) and money_calls==2)
+    join=true world.callbacks.save_state(state) assert(not state.zm_housing_v1) join=false
+    world.callbacks.save_state(state)
+    local packet=world.get()
+    assert(not packet.homes[id].owner and packet.homes[id].avatar==11)
+    map.receive(packet)
+    assert(not world.serve(2,{op="enter",id=id}))
+    assert(world.serve(1,{op="enter",id=id}))
+    peer[2].pos=peer[1].pos
+    map.tick()
+    assert(boxes==1 and trips[2]==2 and peer[2].pos.x< -206)
+    assert(map.rule(90,31,0,0,11) and map.rule(11,31,0,0,90))
+    assert(map.rule(90,31,0,0,12)==false and map.rule(12,31,0,0,90)==false)
+    simobj("inv_backpack",objects[90].position,91)
+    assert(map.rule(12,31,0,0,91)==nil and map.rule(91,31,0,0,12)==nil)
+    map=process("map") assert(map.rule(11,31,0,0,90)==false)
+    map.receive(packet) map.tick() assert(boxes==1)
+    -- New peer and avatar, same RayLink identity. Reuse the old slot with a different identity.
+    add(1,15,"C") add(7,17,"A")
+    assert(map.rule(15,31,0,0,90)==false)
+    world=process("world") world.callbacks.load_state(state)
+    assert(select(2,world.serve(7,view)).state=="mine" and select(2,world.serve(1,view)).state=="occupied")
+    assert(world.serve(7,buy) and money_calls==2)
+    map.receive(world.get()) assert(world.serve(7,{op="enter",id=id}))
+    assert(map.rule(17,31,0,0,90))
+    -- An interrupted receipt resolves only against the corresponding ledger snapshot.
+    receipt=state.zm_housing_v1.deeds[id]
+    receipt.pending=true world.callbacks.load_state(state)
+    assert(world.serve(7,buy) and money_calls==2 and balance.A==40000-price)
+    receipt.pending=true balance.A=40000 world.callbacks.load_state(state)
+    peer[7].pos=peer[1].pos
+    assert(select(2,world.serve(7,view)).state=="available")
+    world.callbacks.load_state({zm_housing_v1={version=4}})
+    assert(not world.serve(7,buy))
+    world.callbacks.load_state({})
+    assert(select(2,world.serve(7,view)).state=="available")
+  `);
+  console.log('PASS housing UI, host checks, interrupted payments, exclusive purchase, reconnect, map entry and native locker rules');
+} finally { lua.global.close(); }

@@ -1,0 +1,174 @@
+-- Presentation for the native pre-world offer. All choices and submission remain on UICoopNewChar.
+local installed
+local warned = false
+
+local strings = {
+    faction = "Faction",
+    faction_hint = "Your starting faction is set by the world.",
+    gear = "Starting gear",
+    gear_hint = "Select gear from the loadout. Select it again in your inventory to return it.",
+    review = "Review",
+    review_hint = "Review your faction, starting area, kit and remaining points.",
+    next = "Next",
+    enter = "Enter Zone",
+}
+
+local function tr(key)
+    local id = "st_zm_character_" .. key
+    local translated = game.translate_string(id)
+    return translated and translated ~= "" and translated ~= id and translated or strings[key]
+end
+
+local function same_terms(left, right)
+    return left and left.eco == right.eco and left.points == right.points
+        and left.level == right.level and left.faction == right.faction
+        and left.story == right.story and left.bare == right.bare and left.refusal == right.refusal
+end
+
+local function set_step(view, step)
+    local wizard = view.zm_character
+    wizard.step = step
+    local editing = step == "gear" and not view.offer.bare
+    view.CC.loadout:Show(editing)
+    view.ck_reset:Show(editing)
+    local info = tr(step .. "_hint")
+    if view.offer.bare and step == "gear" then
+        info = coop_menu.tr("st_coop_char_world_info_bare")
+    end
+    view.info:SetText(tr(step) .. "\\n" .. info)
+    view.btn_start:TextControl():SetText(tr(step == "review" and "enter" or "next"))
+    local back = step == "faction" and "st_coop_char_btn_leave" or "st_mm_btn_new_game_back"
+    view.btn_back:TextControl():SetText(game.translate_string(back))
+end
+
+function install(native)
+    local class = native and native.UICoopNewChar
+    if class and class == installed then return true end
+    if type(class) ~= "table" and type(class) ~= "userdata" then return false end
+
+    local original = {}
+    for _, name in ipairs({ "Fill", "OnStart", "OnLater", "OnReset", "On_CC_Mouse1", "Close" }) do
+        original[name] = class[name]
+        if type(original[name]) ~= "function" then return false end
+    end
+    local join_offer, join_choice = native.join_offer, native.join_choice
+    if type(join_offer) ~= "function" or type(join_choice) ~= "function" then return false end
+
+    class.Fill = function(self, offer)
+        local wizard = self.zm_character
+        if offer.join and wizard and not wizard.closed and not wizard.submitted and same_terms(self.offer, offer) then
+            self.offer = offer
+            self.name:SetText(tostring(offer.nick or ""))
+            return
+        end
+
+        original.Fill(self, offer)
+        self.zm_character = nil
+        if not offer.join then
+            -- The native window can be reused for an in-world replacement.
+            if wizard then
+                self.CC.loadout:Show(true)
+                self.ck_reset:Show(true)
+                self.btn_start:TextControl():SetText(game.translate_string("st_coop_char_btn_start"))
+            end
+            return
+        end
+        self.zm_character = {}
+        if not offer.refusal then self.status:SetText("") end
+        set_step(self, offer.refusal and "gear" or "faction")
+    end
+
+    class.OnStart = function(self)
+        local wizard = self.zm_character
+        if not wizard then return original.OnStart(self) end
+        if wizard.closed or wizard.submitted or not self:IsShown() or not self.access then return end
+        if wizard.step == "faction" then
+            set_step(self, "gear")
+        elseif wizard.step == "gear" then
+            wizard.review_at = time_global() + 350
+            set_step(self, "review")
+        elseif time_global() >= wizard.review_at then
+            original.OnStart(self)
+            wizard.submitted = true
+            self.btn_back:TextControl():SetText(game.translate_string("st_coop_char_btn_leave"))
+        end
+    end
+
+    class.OnLater = function(self)
+        local wizard = self.zm_character
+        if not wizard then return original.OnLater(self) end
+        if wizard.closed or not self:IsShown() or not self.access then return end
+        if wizard.submitted or wizard.step == "faction" then return original.OnLater(self) end
+        set_step(self, wizard.step == "review" and "gear" or "faction")
+    end
+
+    class.OnReset = function(self)
+        local wizard = self.zm_character
+        if not wizard or (not wizard.closed and wizard.step == "gear" and not self.offer.bare) then
+            return original.OnReset(self)
+        end
+    end
+
+    class.On_CC_Mouse1 = function(self, ...)
+        local wizard = self.zm_character
+        if not wizard or (not wizard.closed and wizard.step == "gear" and not self.offer.bare) then
+            return original.On_CC_Mouse1(self, ...)
+        end
+    end
+
+    class.Close = function(self)
+        if self.zm_character then self.zm_character.closed = true end
+        return original.Close(self)
+    end
+
+    native.join_offer = function(eco, points, level, refusal, flags, faction)
+        local view = native.GUI
+        local wizard = view and view.zm_character
+        if wizard and wizard.submitted and view:IsShown() then
+            local old = view.offer
+            local replay = not refusal or refusal == "" or (refusal == old.refusal and not wizard.handed_off)
+            if replay and old.eco == math.max(1, math.min(3, tonumber(eco) or 1)) and old.points == tonumber(points)
+                and (old.level or "") == (level or "") and (old.faction or "") == (faction or "")
+                and old.story == (math.floor(tonumber(flags) or 0) % 2 == 1) then
+                -- Replayed terms must not clear RayLink's pending choice.
+                return true
+            end
+        end
+        return join_offer(eco, points, level, refusal, flags, faction)
+    end
+
+    native.join_choice = function()
+        local faction, buy = join_choice()
+        local view = native.GUI
+        local wizard = view and view.zm_character
+        if faction and wizard and wizard.submitted then wizard.handed_off = true end
+        return faction, buy
+    end
+
+    installed = class
+    return true
+end
+
+local function install_in_menu()
+    local ok, ready = pcall(function() return install(_G.coop_menu_char) end)
+    if not (ok and ready) and not warned then
+        warned = true
+        printf("[zm_character] Character menu hook unavailable")
+    end
+end
+
+local function install_on_character_xml(file)
+    if installed then return end
+    local name = file:match("[^/\\]+$")
+    if name == "ui_coop_menu_char.xml" or name == "ui_coop_menu_char_16.xml" then
+        -- InitControls reads this before Fill and the button callbacks are bound.
+        install_in_menu()
+    end
+end
+
+function on_xml_read()
+    local api = rawget(_G, "coop")
+    if not api then return end
+    RegisterScriptCallback("main_menu_on_init", install_in_menu)
+    RegisterScriptCallback("on_xml_read", install_on_character_xml)
+end

@@ -193,5 +193,49 @@ static class PackChecks
         Check(fake.Requests==previous,"declined update downloaded assets");
         Check((await Sync()).File!=original.File && fake.Requests==previous+1,"update did not isolate new version or reuse assets");
         Console.WriteLine("PASS WPF selection installs automatically, blocks bad manifest, launches required layout, updates one blob");
+
+        var library = Path.GetFullPath("modules");
+        var distinct = new HashSet<string>();
+        int beforeCommunity = 0;
+        foreach (var set in new[] { "character", "housing", "pda_chat", "community" })
+        {
+            var bundle = ServerPacks.Export(library, set, hostLayout, Path.Combine(root,"Publish"));
+            fake.Folder = bundle.Directory;
+            var installed = await Sync();
+            Check(bundle.Layout.Fingerprint == installed.Fingerprint && distinct.Add(installed.Fingerprint), set);
+            var expected = set == "community" ? new[] { "zm_character","zm_housing","zm_pda_chat" } : new[] { "zm_"+set };
+            Check(installed.Packages.SequenceEqual(expected.Select(x => x+"@1.0.0")), "wrong set "+set);
+            var actual = Path.Combine(root, "zm_"+installed.Fingerprint[..20]);
+            foreach (var package in new[] { "zm_character","zm_housing","zm_pda_chat" })
+            {
+                var assets = Path.Combine(library,"packages",package,"gamedata");
+                foreach (var src in Directory.EnumerateFiles(assets,"*",SearchOption.AllDirectories))
+                {
+                    var dest = Path.Combine(actual,Path.GetRelativePath(assets,src));
+                    Check(File.Exists(dest)==expected.Contains(package),"leaked or missing asset "+src);
+                    if (File.Exists(dest)) Check(File.ReadAllBytes(dest).SequenceEqual(File.ReadAllBytes(src)),src);
+                }
+            }
+            if (set=="community")
+            {
+                Check(fake.Requests==beforeCommunity,"combined set redownloaded assets");
+                // CI has a synthetic base, so compare all published add-on bytes independently of the full b102 layout.
+                var hosted=Path.Combine(library,"hosted","community");
+                PackIndex Index(string dir) => JsonSerializer.Deserialize<PackIndex>(
+                    File.ReadAllBytes(Path.Combine(dir,"manifest.json")),new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+                var live=Index(hosted);
+                var built=Index(bundle.Directory);
+                Check(live.Format==built.Format && live.Packages.SequenceEqual(built.Packages) &&
+                    live.Files.SequenceEqual(built.Files),"hosted manifest differs from community source");
+                foreach (var file in live.Files)
+                {
+                    var name=file.Hash+".bin";
+                    Check(File.ReadAllBytes(Path.Combine(hosted,name)).SequenceEqual(
+                        File.ReadAllBytes(Path.Combine(bundle.Directory,name))),"hosted bytes differ for "+file.Path);
+                }
+            }
+            beforeCommunity=fake.Requests;
+        }
+        Console.WriteLine("PASS actual optional packages individually and together, isolated assets and combined cache reuse");
     }
 }

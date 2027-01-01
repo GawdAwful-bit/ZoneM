@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="windows-1251"?>
+<string_table>
+    <string id="st_zm_pda_chat_global">
+        <text>Global</text>
+    </string>
+    <string id="st_zm_pda_chat_write">
+        <text>Write</text>
+    </string>
+</string_table>

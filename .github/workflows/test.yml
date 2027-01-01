@@ -19,6 +19,9 @@ jobs:
       - run: node server/delta.mjs
       - run: npm ci --prefix server/checks --ignore-scripts
       - run: node server/checks/freeplay.mjs
+      - run: node server/checks/zm_character.mjs
+      - run: node server/checks/zm_pda_chat.mjs
+      - run: node server/checks/zm_housing.mjs
       - run: dotnet build launcher/ui/ZoneM.csproj -c Release
       - run: dotnet run --project launcher/checks -c Release
       - run: ./launcher/checks/Advertise.Tests.ps1

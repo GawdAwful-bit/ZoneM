@@ -1,0 +1,125 @@
+local api = rawget(_G, "coop")
+local registered = false
+local rows, revision = {}, 0
+local continuing_world = false
+local native_displayed = false
+local tracked_on_line
+local max_rows = 40
+local panel_name = "zm_pda_chat_panel"
+
+local function clean(text)
+    text = text:gsub("%c", " "):gsub("\\[nr]", " ")
+    text = text:gsub("%%c%[[^%]]*%]", ""):gsub("%%c%[", "")
+    return (text:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function on_chat(nick, text, from)
+    -- b102 dispatches coop_on_chat after attempting on_line and its stock news fallback.
+    local displayed = native_displayed and coop_core_chat.on_line == tracked_on_line
+    native_displayed = false
+    if not displayed or not api.is_active() or type(from) ~= "number" then return end
+    if from == 0 and api.self_id() ~= 0 then
+        local link = api.server_link()
+        if type(link) ~= "table" or link.plays ~= true then return end
+    end
+
+    nick, text = clean(nick), clean(text)
+    if nick == "" or text == "" or text:sub(1, 1) == "/" then return end
+    local time = "--:--"
+    if level.present() then
+        time = string.format("%02d:%02d", level.get_time_hours(), level.get_time_minutes())
+    end
+    if #rows == max_rows then table.remove(rows, 1) end
+    rows[#rows + 1] = string.format("%s  %s: %s", time, nick, text)
+    revision = revision + 1
+end
+
+class "UIZoneMPdaChat" (CUIScriptWnd)
+
+function UIZoneMPdaChat:__init() super()
+    self:SetWindowName(panel_name)
+    self:SetWndRect(Frect():set(36, 532, 785, 699))
+    local xml = CScriptXmlInit()
+    xml:ParseFile("zm_pda_chat.xml")
+    self.xml = xml
+    xml:InitFrameLine("divider", self)
+    local title = xml:InitTextWnd("title", self)
+    title:SetText(coop_util.tr("st_zm_pda_chat_global", "Global"))
+    self.history = xml:InitScrollView("history", self)
+    self.write = xml:Init3tButton("write", self)
+    self.write:TextControl():SetText(coop_util.tr("st_zm_pda_chat_write", "Write"))
+    self:Register(self.write, "write")
+    self:AddCallback("write", ui_events.BUTTON_CLICKED, self.OnWrite, self)
+end
+
+function UIZoneMPdaChat:OnWrite()
+    local menu = ActorMenu.get_pda_menu()
+    if menu and menu:IsShown() and menu:GetActiveSection() == "eptLogs" then
+        -- The existing modal gets the input stack's top slot. Its close pops it back to the PDA.
+        coop_core_chat.open()
+    end
+end
+
+function UIZoneMPdaChat:Update()
+    CUIScriptWnd.Update(self)
+    self.write:Enable(api.is_active())
+    if self.rendered_revision == revision then return end
+    self.rendered_revision = revision
+    self.history:Clear()
+    for _, line in ipairs(rows) do
+        local row = self.xml:InitTextWnd("row", nil)
+        row:SetText(line)
+        row:AdjustHeightToText()
+        self.history:AddWindow(row, true)
+        row:SetAutoDelete(true)
+    end
+    if #rows > 0 then self.history:ScrollToEnd() end
+end
+
+local function attach_panel()
+    local menu = ActorMenu.get_pda_menu()
+    local logs = menu and menu:GetActiveDialog()
+    -- The engine sets its stock CUILogsWnd before calling pda.set_active_subdialog.
+    if not logs or not logs:FindChild("zm_pda_chat_news_list") or logs:FindChild(panel_name) then return end
+    local panel = UIZoneMPdaChat()
+    panel:SetAutoDelete(true)
+    logs:AttachChild(panel)
+end
+
+function on_game_start()
+    if not api or api.is_dedicated() or api.is_map_server() or registered then return end
+
+    local chat = coop_core_chat
+    local on_line = chat and chat.on_line
+    if type(on_line) ~= "function" then return end
+    tracked_on_line = function(...)
+        native_displayed = false
+        local result = on_line(...)
+        native_displayed = result == true
+        return result
+    end
+    chat.on_line = tracked_on_line
+
+    local select_tab = pda.set_active_subdialog
+    pda.set_active_subdialog = function(section)
+        local custom = select_tab(section)
+        if section == "eptLogs" and not custom then
+            local ok, err = pcall(attach_panel)
+            if not ok then printf("[zm_pda_chat] Messages panel unavailable: %s", tostring(err)) end
+        end
+        return custom
+    end
+
+    RegisterScriptCallback("coop_on_chat", on_chat)
+    RegisterScriptCallback("coop_on_world_leaving", function() continuing_world = true end)
+    RegisterScriptCallback("actor_on_first_update", function() continuing_world = false end)
+    RegisterScriptCallback("actor_on_net_destroy", function()
+        native_displayed = false
+        if not continuing_world then
+            rows = {}
+            revision = revision + 1
+        end
+        continuing_world = false
+    end)
+    registered = true
+end

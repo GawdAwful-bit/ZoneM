@@ -1,6 +1,6 @@
 # Optional server modules
 
-These are designs for the first three opt-in packages. None is enabled in Freeplay. Each server chooses its own set. All three use the same [distribution process](README.md). Ship only public definitions, art, text and scripts. Credentials, world records and player data stay out of the download.
+The first three packages are implemented and available in the [module guide](README.md). This document records the original design. The implementation uses an in-memory Global panel below PDA news, the host's fixed faction and an interior access boundary at the first house. See each package README for current behavior and live verification still needed. None is enabled by default. Credentials, world records and player data stay out of the download.
 
 ## Global chat in PDA Messages · `zm_pda_chat`
 

@@ -1,0 +1,7 @@
+[route_pairs]
+actor_on_update@zm_housing = view
+actor_on_net_destroy@zm_housing = view
+load_state@zm_housing = view
+save_state@zm_housing = host
+on_key_press@zm_housing = view
+on_key_release@zm_housing = view

@@ -1,0 +1,42 @@
+-- Leave room for Global below the stock Messages list. Mark the patched list so the
+-- Lua panel can detect compatible layouts without replacing any stock PDA resource.
+local registered = false
+local shorten_scrollbar = false
+
+local function patch_logs(path, xml)
+    if path == [[ui\scroll_bar.xml]] or path == [[ui\scroll_bar_16.xml]] then
+        if not shorten_scrollbar then return end
+        local profiles = xml:query("pda_logs")
+        local profile = profiles and profiles[1]
+        if profile and tonumber(xml:getElementAttr(profile).height_v) == 524 then
+            -- CUIFixedScrollBar reads its height independently from the list.
+            xml:setElementAttr(profile, { height_v = 352 })
+            for _, node in ipairs(profile.kids) do
+                local name = xml:getElementName(node)
+                if name == "down_arrow" then xml:setElementAttr(node, { y = 326 }) end
+                if name == "back_v" then xml:setElementAttr(node, { height = 306 }) end
+            end
+        end
+        return
+    end
+    if path ~= [[ui\pda_logs.xml]] and path ~= [[ui\pda_logs_16.xml]] then return end
+    local nodes = xml:query("logs_list")
+    local list = nodes and nodes[1]
+    if not list then return end
+
+    local bounds = xml:getElementAttr(list)
+    if tonumber(bounds.x) ~= 36 or tonumber(bounds.y) ~= 176 or
+       tonumber(bounds.width) ~= 749 or tonumber(bounds.height) ~= 523 then return end
+
+    xml:setElementAttr(list, { height = 352 })
+    local marker = xml:insertElement({ name = "window_name" }, list, 1)
+    xml:setText(marker, "zm_pda_chat_news_list")
+    shorten_scrollbar = true
+end
+
+function on_xml_read()
+    local api = rawget(_G, "coop")
+    if not api or api.is_dedicated() or api.is_map_server() or registered then return end
+    RegisterScriptCallback("on_xml_read", patch_logs)
+    registered = true
+end

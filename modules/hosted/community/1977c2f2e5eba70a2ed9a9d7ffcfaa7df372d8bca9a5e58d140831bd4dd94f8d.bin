@@ -1,0 +1,9 @@
+-- Keep IDs stable across updates. Points are x,y,z in the named level.
+homes = {
+    rookie_west = {
+        name = "Rookie Village  /  West entrance", map = "l01_escape", price = 25000,
+        door = {-206.0, -19.88, -158.90}, outside = {-207.90, -20.27, -158.90},
+        entry = {-204.40, -19.88, -158.90}, locker = {-203.00, -19.88, -157.50},
+        low = {-205.75, -20.50, -165.85}, high = {-195.65, -17.38, -156.38}
+    }
+}

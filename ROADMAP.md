@@ -34,9 +34,10 @@ ZoneM runs Freeplay on a narrow [RayLink server fork](server/README.md). RayLink
 
 ## 5. Optional modules and distribution
 
-- [ ] Connect RayLink chat to PDA Messages. Verify one entry per echo and keyboard focus for the composer.
-- [ ] Customize the native first-join form. Verify one submission and no prompt for returning characters.
-- [ ] Add housing with server-checked ownership, entry and storage. Enable purchases after recovery and double-charge checks.
-- [ ] Verify delivery of all three together, updates and switching to a different server.
+- [x] [PDA Messages](modules/packages/zm_pda_chat/README.md) shows Global below the news and opens RayLink's composer. [Lua checks](server/checks/zm_pda_chat.mjs) cover one row per echo, command filtering, reloads and the Messages layout. The shipped DXML parser also patched the stock XML locally.
+- [x] [Character creation](modules/packages/zm_character/README.md) uses the native pre-join offer and kit. [Offer tests](server/checks/zm_character.mjs) passed against the fork and installed b102 script, including replay, changed budget, rejection, zero points and one-shot submission.
+- [x] [Housing](modules/packages/zm_housing/README.md) uses RayLink's identity, money, world save and map authorities. [Harness](server/checks/zm_housing.mjs) covers competing buyers, interrupted debit callbacks, restart from a snapshot, slot reuse, entry and locker authorization. [Offline Cordon checks](server/checks/housing-ground.mjs) confirmed the door opening and navigation points for the first property.
+- [x] [Package checks](launcher/checks/PackChecks.cs) installed the three individual sets and the combined community set with byte comparisons, isolation and no duplicate downloads. The harness separately exercises updates and server switching.
+- [ ] In a disposable live world verify the character form and focus, Messages input in 2D and 3D, cross-map chat, purchase and locker use by two identities, and recovery from an actual server restart. These checks need a game session. The automated checks use simulated engine interfaces.
 - [ ] Restore launcher updates from compatible ZoneM release packages.
 - [ ] Use native administration interfaces where needed. Keep businesses and PDA missions separate and opt-in.
