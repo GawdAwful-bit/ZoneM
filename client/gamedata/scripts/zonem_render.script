@@ -658,7 +658,14 @@ function accept(peers, now)
         if not t or not body then
             drop(p.id)
             local asset
-            object, body, asset = create(p)
+            -- A binding can register the carrier, then fail before tracks owns it.
+            -- Isolate that peer so the rest of the frame still renders.
+            local ok
+            ok, object, body, asset = pcall(create, p)
+            if not ok or not body then
+                drop(p.id)
+                object = nil
+            end
             if object then
                 t = {current=p, target=p, sample_at=now, gait="idle", clip=motions.idle, model=asset}
                 tracks[p.id] = t
@@ -1088,7 +1095,9 @@ function accept_population(rows, now)
                 local object = level.get_attachment(population_key(p.id))
                 if not t or t.path ~= path or t.kind ~= p.kind or not object or not object:get_attachment("body") then
                     drop_population(p.id)
-                    population[p.id] = create_population(p, path, asset, now)
+                    local ok, created = pcall(create_population, p, path, asset, now)
+                    if ok and created then population[p.id] = created
+                    else drop_population(p.id) end
                 else
                     update_population(object, t, p, now)
                 end

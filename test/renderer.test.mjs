@@ -12,7 +12,7 @@ async function withRenderer(checks) {
     await lua.doString(String.raw`
       local objects, reject_motion = {}, nil
       local reject_gun, reject_grip, reject_spine, reject_outfit_asset, reject_outfit_mount
-      local reject_visual_body
+      local reject_visual_body, throw_body
       local stock_roots, visual_roots = 0, 0
       local key = 'zonem_player_peer'
       local idle, walk, run = 'idle_0_idle_1', 'norm_walk_fwd_0', 'norm_run_fwd_0'
@@ -105,6 +105,7 @@ async function withRenderer(checks) {
             end,
             add_attachment=function(self, child, asset)
               assert(child=='body' and (body_models[asset] or asset==bandit or asset==dog))
+              if name==throw_body then error('body binding threw') end
               if self.visual_only and name==reject_visual_body then return nil end
               if asset==reject_outfit_mount then error('outfit mount failed') end
               if self.body then self.body.gun=nil end
@@ -325,6 +326,23 @@ test('a present unusable visual-only constructor never falls back to stock physi
   accept(peers, 200)
   accept_population(npcs, 200)
   assert(stock_roots==0 and visual_roots==6 and not next(objects))
+`));
+
+for (const visual of [true, false]) test('throwing NPC body frees only its own root and retries, visual=' + visual, () => withRenderer(`
+  ${visual ? 'enable_visual_roots()' : ''}
+  local npcs=npc_row('s', 2)
+  local other=npc_row('s', 4)[1]
+  other.id='other'
+  npcs[2]=other
+  throw_body='zonem_population_npc'
+  accept_population(npcs, 0)
+  local kept=objects.zonem_population_other
+  assert(not objects.zonem_population_npc and kept.body)
+  throw_body=nil
+  accept_population(npcs, 100)
+  assert(objects.zonem_population_npc.body and objects.zonem_population_other==kept)
+  clear()
+  assert(not objects.zonem_population_npc and not objects.zonem_population_other)
 `));
 
 test('a rejected render-only body removes the partial root and retries cleanly', () => withRenderer(`

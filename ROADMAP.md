@@ -42,6 +42,7 @@ For every task and follow-up, trace the [original PvP and xrRazom paths](docs/re
 - [x] Relay the [Drought and Predator outfits and three additional shotguns](docs/renderer-loadout.md#additional-stock-outfits-and-shotguns). Match their stock models and reload animations in asset and scene tests. Check hand placement and reload interruption during live play.
 - [x] Choose [nearby equipment and wounded state](docs/crowd.md#nearest-player-selection) with the same distance ordering as movement. Test a late wounded arrival among 121 peers and a one-peer cap over TCP.
 - [x] Automate the [MP-133 reload and outfit swap](docs/loadout-live.md#paired-mp-133-reload-and-outfit-handoff) on a private pair, including interruption and cleanup. The offline harness passed. Real game verification remains open.
+- [x] Run the [remote player safety audit](docs/remote-player-safety.md) with 47 peers, roster changes, malformed frames and injected model failures. A failed attachment now releases its carrier and leaves the other actors visible. The 48 focused checks use simulated engine bindings. Native crowd collision and save behavior still need verification.
 - [ ] Match additional outfits, aiming, other reload styles and held weapons. Confirm remote representations cannot independently fight, talk, loot, alter saves or block simulation. Test large crowds and define visual budgets.
 
 ## 1B. Installation and server browser · playtest

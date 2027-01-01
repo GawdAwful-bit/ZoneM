@@ -38,7 +38,7 @@ end
 local rendering, last_frame, refreshed, render_error
 local function reset()
     if rendering then pcall(zonem_render.clear) end
-    last_minute,sky_error=nil,nil
+    last_minute,sky_error,render_error=nil,nil,nil
     if native_clear then pcall(native_clear) end
     peers, last_frame, refreshed, origin, last_tick = {}, nil, nil, nil, nil
 end
