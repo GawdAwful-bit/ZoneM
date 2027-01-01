@@ -243,9 +243,9 @@ function parseCollision(bytes, level) {
 
     const minX = tileX(Math.min(from.x, to.x)), maxX = tileX(Math.max(from.x, to.x));
     const minZ = tileZ(Math.min(from.z, to.z)), maxZ = tileZ(Math.max(from.z, to.z));
-    // A vertical move can still cross a steep slanted face. Use the same
-    // capped endpoint tolerance as a move with a small horizontal component.
-    const grace = shot ? 1e-7 : Math.min(ENDPOINT_GRACE / horizontal, 0.2);
+    // Movement contacts use distance along the full segment. Scaling by the
+    // horizontal component makes the contact allowance grow on steep moves.
+    const grace = shot ? 1e-7 : Math.min(ENDPOINT_GRACE / (walking ? distance : horizontal), 0.2);
     const y = from.y + lift;
     for (let x = minX; x <= maxX; x++) {
       // Restrict each column to the part of the ray inside it. Include both
