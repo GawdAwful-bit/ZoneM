@@ -31,10 +31,31 @@ export function openLoot(db) {
   const find = db.prepare(`
     SELECT character_id, section, count, condition, ammo, acknowledged FROM loot_receipts WHERE id = ?
   `);
-  const list = db.prepare(`
-    SELECT id, section, count, condition, ammo FROM loot_receipts
-      WHERE character_id = ? AND acknowledged = 0 ORDER BY ordinal LIMIT ?
-  `);
+  const pendingRows = `
+    SELECT r.id, r.section, r.count, r.condition, r.ammo FROM loot_receipts AS r
+      WHERE r.character_id = ? AND r.acknowledged = 0
+  `;
+  const deliveryOrder = 'ORDER BY r.ordinal LIMIT ?';
+  const list = db.prepare(`${pendingRows} ${deliveryOrder}`);
+  const hasInventory = db.prepare("SELECT 1 FROM main.sqlite_schema WHERE type = 'table' AND name = 'inventory_items'");
+  let listCurrent;
+
+  function deliveryQuery() {
+    if (listCurrent) return listCurrent;
+    // openWorld initializes the inventory tables after constructing this queue.
+    if (!hasInventory.get()) return list;
+    // Once an inventory lot moves, its original claim cannot deliver it
+    // again. The current owner's inventory projection handles later moves.
+    listCurrent = db.prepare(`
+      ${pendingRows}
+      AND NOT EXISTS (
+        SELECT 1 FROM main.inventory_items AS i
+        WHERE i.id = r.id AND (i.owner IS NOT r.character_id OR i.revision <> 0)
+      )
+      ${deliveryOrder}
+    `);
+    return listCurrent;
+  }
   const ack = db.prepare(`
     UPDATE loot_receipts SET acknowledged = 1
       WHERE character_id = ? AND acknowledged = 0 AND id IN (SELECT value FROM json_each(?))
@@ -62,7 +83,7 @@ export function openLoot(db) {
     pending(characterId, limit = 8) {
       checkCharacter(characterId);
       if (!integerIn(limit, 1, 16)) throw new RangeError('Invalid loot delivery batch size');
-      return list.all(characterId, limit).map((row) => ({ ...row }));
+      return deliveryQuery().all(characterId, limit).map((row) => ({ ...row }));
     },
     acknowledge(characterId, ids) {
       checkCharacter(characterId);

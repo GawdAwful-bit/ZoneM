@@ -232,6 +232,8 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Route the [stock backpack placement dialog](docs/stash-placement.md) through the private test adapter and check denial and replay. Live custody remains open.
 - [x] Verify [player-owned backpack placement recovery](docs/stash-player-placement.md) over TCP and SQLite with simulated native replies. Retire the authenticated lot once and reopen the same stash after reconnect. Separate live game and worker verification remains open.
 - [x] Add a [native placement test](docs/stash-place-native.md) for a player backpack. Require the stock dialog, retirement of the exact acknowledged item, a cold stash restore and receipt recovery. The adapter checks passed offline. Live verification remains open.
+- [x] Block [interrupted loot replay](docs/loot-interrupted-delivery.md) after a transfer, drop or return to a prior owner. The SQLite reopen test interrupted a receipt between the world commit and journal completion. Delivery followed the current owner and revision. Partial use and native in-flight grants require further checks.
+- [x] Verify the [last native stash Take](docs/stash-pickup.md) against the placed backpack, recipient acknowledgement and empty box identity before permitting retirement. This is a read-only eligibility check with simulated worker observations. Native retirement and returning the backpack are pending.
 - [ ] Exercise lethal player damage and interrupted contested transfers. Synchronize existing camps and stashes through native interactions.
 
 - [x] Queue confirmed NPC loot for the authenticated character in SQLite and deduplicate completed deliveries. [Receipts and boundaries](docs/loot.md) and [reconnect tests](test/limits.test.mjs).
@@ -285,6 +287,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Pass the [native stock PDA marker check](docs/task-display.md) with a restored Cordon worker, one receiving game and a second TCP login. Verify owner-only delivery and removal on expiry. Visual hover checks remain open.
 - [x] Add the server record and observer for [Fanatic’s first post-boar dialogue](docs/progression-boars.md). Verify the original character owns the acceptance and require both the dialogue callback and stock PDA change. Eighteen progression tests passed. Native step verification is pending.
 - [x] Add an [unattended Fanatic dialogue test](docs/progression-boars-live.md) that uses the native dialogue engine and preserves stock conditions. Verify the test driver and refusal cases offline. Two hidden DX11 boots passed acceptance, restore, three scripted native boar deaths, return dialogue and the next PDA objective. SQLite kept progress with the owner and rejected replay. The harness filters the stock replies to automate selection.
+- [x] Add a [stock anomaly lesson test](docs/progression-anomaly-live.md) that resumes Fanatic’s post-boar checkpoint and checks for the new PDA step and Medusa after restart. The native continuation is pending.
 - [ ] Synchronize world interactions, dialogue and baseline progression. Test conflicts and resynchronization after a client reload.
 
 ## 5. Persistence, operations and mod contracts · active
