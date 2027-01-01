@@ -51,6 +51,9 @@ jobs:
       - name: Enable opt-in offscreen surfaces on the experimental software worker
         if: matrix.mode == 'worker'
         run: node native/worker-offscreen.mjs engine --apply
+      - name: Enable the optional fog volume bypass for the offscreen worker
+        if: matrix.mode == 'worker'
+        run: node native/worker-renderer-fog.mjs engine --apply
       - name: Add opt-in startup markers to the diagnostic worker only
         if: matrix.mode == 'traced'
         run: node native/renderer-worker.mjs engine worker --apply
