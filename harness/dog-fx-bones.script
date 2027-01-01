@@ -1,0 +1,181 @@
+-- Private test of the shipped blind dog impact cycle on render-only bodies.
+local dir='zonem-dog-fx-bones/'
+local carrier=[[dynamics\devices\dev_bolt\dev_bolt]]
+local base, impact='stand_walk_fwd_0','critical_hit_torso_0'
+local names={'zonem_dog_fx_left','zonem_dog_fx_right'}
+local models={dog_white=667,dog_bulterier_small=700,dog_black=700,dog_red_small=700}
+local token,model,expected,started,hit_at,resume_at,last_sample,base_ms
+local trial,done,failed=0,false,false
+local pair,bones,owned={},{},{}
+local pelvis
+
+local function path(name)
+    return getFS():update_path('$app_data_root$',dir..name..'.txt')
+end
+
+local function read(name)
+    local file=io.open(path(name),'rb')
+    if not file then return end
+    local data=file:read(97)
+    file:close()
+    if data and #data<=96 then return data end
+end
+
+local function write(name,mode,data)
+    local file=assert(io.open(path(name),mode))
+    assert(file:write(data))
+    assert(file:close())
+end
+
+local function clear()
+    for _,name in ipairs(names) do
+        if owned[name] and level.get_attachment(name) then
+            level.remove_attachment(name)
+            assert(not level.get_attachment(name),'dog carrier survived removal')
+        end
+        owned[name]=nil
+    end
+    pair,bones={},{}
+end
+
+local function passive(object)
+    assert(object:get_visible()==true and object:get_physics_shell()==nil and not object:get_collidable()
+        and not object:get_obstacle() and not object:get_cam_collide() and object:get_toplevel_parent()==nil,
+        'expected a visible passive attachment')
+end
+
+local function walk(body)
+    return body:play_motion(base,false,0.5)
+end
+
+local function begin(now)
+    trial=trial+1
+    for i,name in ipairs(names) do
+        assert(not level.get_attachment(name),'dog probe name already in use')
+        local root=assert(level.add_visual_attachment(name,carrier),'dog carrier unavailable')
+        owned[name]=true
+        passive(root)
+        root:set_position(-230.5,-20.13,-161+(i==1 and -0.62 or 0.62))
+        root:set_rotation(90,0,0)
+        local body=assert(root:add_attachment('body',model),'stock dog model unavailable')
+        passive(body)
+        root:force_update_xform(true)
+        pair[i]=body
+    end
+    pelvis=pair[1]:bone_id('bip01_pelvis')
+    assert(type(pelvis)=='number' and pelvis>=0 and pelvis<128 and pelvis==pair[2]:bone_id('bip01_pelvis'),
+        'dog pelvis unavailable')
+    local left,right=pair[1]:list_bones(),pair[2]:list_bones()
+    for id,name in pairs(left) do
+        assert(type(id)=='number' and id>=0 and id<128 and id%1==0 and right[id]==name
+            and type(name)=='string' and name:match('^[%w_%-]+$') and #name<=64,'dog skeleton mismatch')
+        if id~=pelvis and pair[1]:bone_visible(id) and pair[2]:bone_visible(id) then
+            bones[#bones+1]={id=id,name=name}
+        end
+    end
+    assert(#bones>=25 and #bones<=40,'unexpected dog bone count')
+    table.sort(bones,function(a,b) return a.id<b.id end)
+    base_ms=walk(pair[1])
+    assert(type(base_ms)=='number' and base_ms>=1850 and base_ms<=2250 and walk(pair[2])==base_ms,
+        'matched stock walk duration unavailable')
+    local lines={'TRIAL '..trial..' '..base_ms}
+    for _,bone in ipairs(bones) do lines[#lines+1]='B '..bone.id..' '..bone.name end
+    write('trace','ab',table.concat(lines,'\n')..'\n')
+    started,hit_at,resume_at,last_sample=now,nil,nil,nil
+end
+
+local function project(x,y,z,axis)
+    return x*axis.x+y*axis.y+z*axis.z
+end
+
+local function bone_position(body,root,id)
+    local world=body:bone_position(id)
+    local x,y,z=world.x-root.c.x,world.y-root.c.y,world.z-root.c.z
+    return string.format('%.6f %.6f %.6f',project(x,y,z,root.i),project(x,y,z,root.j),project(x,y,z,root.k))
+end
+
+local function sample(elapsed)
+    local basis={}
+    for i,body in ipairs(pair) do
+        body:force_update_xform(false)
+        basis[i]=body:bone_transform(pelvis)
+    end
+    local row={'S '..elapsed}
+    for _,bone in ipairs(bones) do
+        row[#row+1]=bone_position(pair[1],basis[1],bone.id)
+        row[#row+1]=bone_position(pair[2],basis[2],bone.id)
+    end
+    write('trace','ab',table.concat(row,' ')..'\n')
+end
+
+local function hold_at_end() end
+
+local function update()
+    if read('quit')==token..'\n' then
+        clear()
+        write('quit-ack','wb',token..'\n')
+        get_console():execute('quit')
+        return
+    end
+    if done or failed or not db.actor or device().precache_frame>0 then return end
+    assert(level.name()=='l01_escape' and db.actor:alive(),'probe needs a living Cordon viewer')
+    local now=time_global()
+    if trial==0 then
+        assert(type(level.add_visual_attachment)=='function' and type(game.prefetch_model)=='function',
+            'visual-only attachment build unavailable')
+        game.prefetch_model(carrier)
+        game.prefetch_model(model)
+        db.actor:set_actor_position(vector():set(-233.25,-20.11,-161),true,false)
+        db.actor:set_actor_direction(-vector():set(1,0,0):getH(),0)
+        write('trace','wb','ZMDOGBONES1 '..token..' '..model..' '..base..' '..impact..'\n')
+        begin(now)
+        return
+    end
+    local elapsed=now-started
+    if last_sample and elapsed-last_sample<25 then return end
+    assert(elapsed<=3000,'engine frame cadence exceeded dog probe window')
+    sample(elapsed)
+    last_sample=elapsed
+    if not hit_at and elapsed>=650 then
+        local duration=pair[trial]:play_motion(impact,false,1,hold_at_end)
+        assert(type(duration)=='number' and math.abs(duration-expected)<=2,'unexpected stock hit duration')
+        assert(walk(pair[3-trial])==base_ms,'sham walk restart failed')
+        hit_at=elapsed
+        write('trace','ab','H '..elapsed..' '..trial..' '..duration..'\n')
+    elseif hit_at and not resume_at and elapsed-hit_at>=650 then
+        local a,b=walk(pair[1]),walk(pair[2])
+        assert(a==base_ms and b==base_ms,'matched walk resume failed')
+        resume_at=elapsed
+        write('trace','ab','R '..elapsed..'\n')
+    elseif resume_at and elapsed-resume_at>=750 then
+        clear()
+        write('trace','ab','STOP '..trial..'\n')
+        if trial==2 then
+            write('trace','ab','END\n')
+            write('done','wb',token..'\n')
+            done=true
+        else
+            begin(now)
+        end
+    end
+end
+
+local function step()
+    local ok,err=pcall(update)
+    if ok then return end
+    pcall(clear)
+    failed=true
+    write('error','wb',token..' '..tostring(err):gsub('[%c]',' '):sub(1,240)..'\n')
+end
+
+function on_game_start()
+    local request=read('request')
+    if not request then return end
+    local name
+    token,name=request:match('^([a-f0-9]+) ([a-z0-9_]+)\n$')
+    expected=models[name]
+    if not token or #token~=32 or not expected then return end
+    model=[[monsters\dog\]]..name
+    RegisterScriptCallback('actor_on_update',step)
+    RegisterScriptCallback('actor_on_net_destroy',clear)
+end

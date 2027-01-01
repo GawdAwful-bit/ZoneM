@@ -165,3 +165,40 @@ test('paired controller flow requires render, stock fire, two native commands an
     assert.ok(clients.every((c) => !existsSync(join(c.dir, 'loot-wait.txt'))));
   } finally { clearInterval(timer); }
 });
+
+test('paired discovery needs repeated accepted positions from a current managed squad lifetime',async t=>{
+  const { openStoryWorld }=await import('../src/migration.mjs');
+  const { openSquadAuthority }=await import('../src/squad-authority.mjs');
+  const { observeManagedLethalPair }=await import('../harness/lethal-pair.mjs');
+  const { attachSquadPopulation }=await import('../harness/squad-publication.mjs');
+  const root=fixture(t), path=join(root,'world.sqlite'), worker=join(root,'worker');
+  mkdirSync(worker);
+  writeFileSync(join(worker,'.zonem-host'),'ZoneM host worker\n');
+  const epoch='1'.repeat(29), group='a'.repeat(32), leader='b'.repeat(32), mate='c'.repeat(32);
+  const authority=openSquadAuthority(path);
+  const owner=authority.worker(level,worker);
+  authority.register({id:group,commander:leader,members:[leader,mate]},owner);
+  authority.close();
+  const story=openStoryWorld(path,{squadTracking:true});
+  const observed=observeManagedLethalPair(story.forWorker(level,worker,epoch).squadBinding);
+  const replica=attachSquadPopulation({forWorker:()=>observed.squadBinding},owner);
+  const sample=(seq,tagged=true)=>[
+    seq+' squad-v1 '+epoch,
+    'n e11_1 33 0 0 0 1 s '+section+' actors/model - squad=-',
+    'n '+id+' 0 0 0 0 1 s '+section+' actors/model - squad='+(tagged?[group,leader,leader,leader+','+mate].join(':'):'-'),
+    'END',''].join('\n');
+  try {
+    for (const i of [1,2,3]) {
+      assert.ok(replica.ingest(sample(i,i===3),i));
+      assert.equal(observed.discover(geometry,i),undefined);
+    }
+    assert.equal(replica.ingest(sample(3),4),false);
+    assert.equal(observed.discover(geometry,4),undefined);
+    assert.ok(replica.ingest(sample(4),5));
+    const plan=observed.discover(geometry,5);
+    assert.equal(plan.target.id,id);
+    assert.equal(plan.target.storyKey,'squad:'+group+':'+leader);
+    assert.equal(plan.lanes.length,2);
+    assert.equal(observed.discover(geometry,6),undefined);
+  } finally {replica.close();story.close()}
+});

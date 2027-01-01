@@ -57,6 +57,44 @@ export function observeLethalPairSimulation(simulation) {
   };
 }
 
+// Select a lane from accepted worker frames without running a second writer.
+// Native IDs only enumerate candidates. All positions and identity evidence
+// come from the authoritative population after the normal publication gate.
+export function observeManagedLethalPair(binding) {
+  let pending, previous = new Map(), done = false;
+  const squadBinding = {
+    ...binding,
+    ingest(population, raw, now) {
+      const accepted = binding.ingest(population, raw, now);
+      if (accepted && !done) {
+        const ids = raw.split('\n').slice(1, -2).map(line => line.split(/[ \t]+/, 2)[1]);
+        pending = { ids, population };
+      }
+      return accepted;
+    },
+  };
+  function discover(geometry, now = performance.now()) {
+    if (!pending) return;
+    const { population, ids } = pending;
+    pending = undefined;
+    const rows = ids.map(id => population.get(id, now)).filter(Boolean);
+    const eligible = new Map();
+    for (const row of rows) {
+      const before = previous.get(row.id);
+      if (before && /^squad:[a-f0-9]{32}:[a-f0-9]{32}$/.test(row.storyKey) &&
+          Number.isSafeInteger(row.migrationRevision) && row.migrationRevision > 0 &&
+          row.storyKey === before.storyKey && row.migrationRevision === before.migrationRevision)
+        eligible.set(row.id, before);
+    }
+    // All other visible NPCs must still occlude the two test rays.
+    const plan = planLethalLanes(rows, eligible, geometry);
+    done = !!plan;
+    previous = done ? new Map() : new Map(rows.map(row => [row.id, row]));
+    return plan;
+  }
+  return { squadBinding, discover };
+}
+
 export function createLethalPairDiscovery(workerDir, geometry, section) {
   const population = createPopulation();
   let previous = new Map();

@@ -70,6 +70,7 @@ const { values } = parseArgs({
     'lethal-pair': { type: 'boolean', default: false },
     'shot-revisions': { type: 'boolean', default: false },
     'shot-evaluation': { type: 'boolean', default: false },
+    'shot-squads': { type: 'boolean', default: false },
     worker: { type: 'string' },
     darkscape: { type: 'string' },
     'portal-dir': { type: 'string' },
@@ -115,10 +116,12 @@ if (values['peer-light']) {
   if(!values.patrols) throw Error('Use --peer-light with --patrols and a compatible worker');
 }
 const lethalPair = values['lethal-pair'];
+const shotSquads=values['shot-squads'];
+if (shotSquads && !values['shot-evaluation']) throw Error('Use --shot-squads with --shot-evaluation');
 if (values['shot-evaluation']) values['shot-revisions'] = true;
 if (values['shot-revisions'] && !lethalPair) throw Error('Use --shot-revisions with --lethal-pair');
 if (lethalPair) {
-  const allowed = new Set(['alpha','bravo','server','worker','geometry','spawn','background','native','lethal-pair','shot-revisions','shot-evaluation']);
+  const allowed = new Set(['alpha','bravo','server','worker','geometry','spawn','background','native','lethal-pair','shot-revisions','shot-evaluation','shot-squads']);
   if (!values.native || !values.worker || !values.geometry || !values.spawn ||
       Object.entries(values).some(([name,value])=>value && !allowed.has(name)))
     throw Error('Use --lethal-pair alone with private --native clients, --worker, --geometry and --spawn');
@@ -331,7 +334,7 @@ const result = { ok: false, checks, stats: [] };
 let compactWatch;
 let host, worker, simulation, motionTimer, relay, storyWorld, removeStashWorker;
 let crashHost,crashWorkerRoots;
-let lethalTools, lethalAudit;
+let lethalTools, lethalAudit, managedPair;
 let stashNetwork, routeTrial;
 const stashPlacement=stashUse && stashUseTools.privateStashUsePolicy(clients.map(c=>c.id),()=>stashNetwork,{take:stashTake});
 const startPlaytestHost=()=>run(root,{simulation,...(stashUse && {stashPlacement}),
@@ -471,7 +474,7 @@ try {
     const { openStoryWorld } = await load(join(root, 'src/migration.mjs'));
     const { database } = loadConfig(root);
     mkdirSync(dirname(database), {recursive:true});
-    storyWorld = openStoryWorld(database);
+    storyWorld = openStoryWorld(database,{squadTracking:shotSquads});
     let workerGame = values.worker;
     if (values.patrols) {
       const { provisionWorker } = await load(join(values.server,'worker.mjs'));
@@ -491,8 +494,14 @@ try {
       workerGame=provisionWorker(values.worker,join(report,'lethal-worker'));
       lethalTools.stageLethalPairObserver(workerGame,{disposable:true});
     }
-    worker = await startWorker(workerGame,{persist:!!(values.patrols || stashPair || stashUse),spawnPath:values.spawn,peerVision:lethalPair || !!values['peer-light']});
-    simulation = connectSimulation(worker.dir,'l01_escape',{npcCombat:lethalPair || values.incoming || creatureFx,registry:storyWorld.registry});
+    worker = await startWorker(workerGame,{persist:!!(values.patrols || stashPair || stashUse || shotSquads),
+      squadTracking:shotSquads,squadEnrollment:shotSquads,spawnPath:values.spawn,peerVision:lethalPair || !!values['peer-light']});
+    if (shotSquads) {
+      const {squadBinding}=storyWorld.forWorker('l01_escape',workerGame,worker.squadEpoch,worker.squadEnrollment);
+      managedPair=lethalTools.observeManagedLethalPair(squadBinding);
+    }
+    simulation = connectSimulation(worker.dir,'l01_escape',{npcCombat:lethalPair || values.incoming || creatureFx,
+      ...(managedPair ? {squadBinding:managedPair.squadBinding} : {registry:storyWorld.registry})});
     if (lethalPair) {
       lethalAudit=lethalTools.observeLethalPairSimulation(simulation);
       simulation=lethalAudit.simulation;
@@ -1404,9 +1413,10 @@ try {
       const startHP=clients.map(c=>c.native.inventory.hp);
       if (lethalPair) {
         const {planPairedApproach}=await import('./lethal-live.mjs');
-        const discover=lethalTools.createLethalPairDiscovery(worker.dir,graph);
+        const discover=managedPair ? ()=>managedPair.discover(graph) : lethalTools.createLethalPairDiscovery(worker.dir,graph);
         let plan;
         await check('stock stalker with two reachable firing positions',()=>plan=discover(),18000);
+        if (managedPair) result.managedShotTarget={revision:plan.target.migrationRevision};
         result.lethalPair={};
         await lethalTools.runLethalPair({
           disposable:true, clients, plan, geometry:graph, replicas, workerDir:worker.dir,
