@@ -8,10 +8,11 @@ using System.Text.RegularExpressions;
 
 namespace ZoneM;
 
-public sealed record Server(string Name, string Host, int Port)
+public sealed record Server(string Name, string Host, int Port, string? Mods = null)
 {
     [JsonIgnore] public string Address => $"{Host}:{Port}";
-    public static Server Parse(string label, string input)
+    [JsonIgnore] public string Description => Address + (Mods == null ? "" : "   ·   Server mods");
+    public static Server Parse(string label, string input, string? mods = null)
     {
         var parts = input.Trim().Split(':');
         var host = parts[0].ToLowerInvariant();
@@ -25,11 +26,12 @@ public sealed record Server(string Name, string Host, int Port)
             throw new ArgumentException("Enter a valid hostname or IPv4 address.");
         label = label.Trim();
         if (label.Length > 48 || label.Any(char.IsControl)) throw new ArgumentException("Choose a shorter label.");
-        return new(label.Length == 0 ? host[..Math.Min(host.Length, 48)] : label, host, port);
+        if (mods != null) PackHttp.Manifest(mods);
+        return new(label.Length == 0 ? host[..Math.Min(host.Length, 48)] : label, host, port, mods);
     }
 }
 
-public sealed record Settings(string Game, string Nick, string Last, List<Server> Saved)
+public sealed record Settings(string Game, string Nick, string Last, List<Server> Saved, string? LastMods = null)
 {
     public static Settings Load(string folder)
     {
@@ -37,7 +39,7 @@ public sealed record Settings(string Game, string Nick, string Last, List<Server
         if (!File.Exists(path)) return new(Path.Combine(folder, "Game"), "", "", []);
         var settings = JsonSerializer.Deserialize<Settings>(File.ReadAllText(path));
         if (settings is not { Game: not null, Nick: not null, Last: not null, Saved: not null } ||
-            settings.Saved.Any(s => s is null || s.Name is null || s.Host is null || Server.Parse(s.Name, s.Address) != s))
+            settings.Saved.Any(s => s is null || s.Name is null || s.Host is null || Server.Parse(s.Name, s.Address, s.Mods) != s))
             throw new InvalidDataException("Invalid ZoneM.json. Move it aside and reopen ZoneM.");
         return settings;
     }
@@ -76,7 +78,7 @@ public static class RayLink
     public static ProcessStartInfo Command(string game, string name, Server endpoint)
     {
         game = Client(game);
-        var server = Server.Parse(endpoint.Name, endpoint.Address);
+        var server = Server.Parse(endpoint.Name, endpoint.Address, endpoint.Mods);
         if (!Regex.IsMatch(name, @"\A[A-Za-z0-9_][A-Za-z0-9_-]{1,23}\z"))
             throw new ArgumentException("Use 2–24 letters, numbers, underscores or hyphens. Start with a letter, number or underscore.");
         return new(Path.Combine(game, "bin", Image))
@@ -90,6 +92,11 @@ public static class RayLink
     {
         if (set == Modules.Stock) return;
         var layout = Modules.Build(root, set, Path.Combine(command.WorkingDirectory, "fsgame.ltx"));
+        ApplyLayout(command, layout);
+    }
+
+    public static void ApplyLayout(ProcessStartInfo command, Modules.Layout layout)
+    {
         command.ArgumentList.Insert(0, "-fsltx");
         command.ArgumentList.Insert(1, layout.File);
     }
@@ -110,7 +117,7 @@ public static class Listings
             ?? throw new InvalidDataException("Invalid directory response.");
         if (entries.Count > 256 || entries.Any(s => s is null || string.IsNullOrWhiteSpace(s.Name) ||
             !IPAddress.TryParse(s.Host, out var ip) || ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork ||
-            Server.Parse(s.Name, s.Address) != s)) throw new InvalidDataException("Invalid directory entry.");
+            Server.Parse(s.Name, s.Address, s.Mods) != s)) throw new InvalidDataException("Invalid directory entry.");
         return entries;
     }
 

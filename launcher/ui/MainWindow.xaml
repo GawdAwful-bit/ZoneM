@@ -18,11 +18,11 @@
       <Path Fill="{StaticResource Gold}" Data="M 0,0 L 33,0 L 28,7 L 0,7 Z M 25,10 L 9,32 L 0,32 L 16,10 Z M 17,25 L 33,25 L 33,32 L 12,32 Z"/>
      </Canvas></Viewbox>
      <TextBlock FontSize="25" FontWeight="Bold" VerticalAlignment="Center">ZONE<Run Foreground="{StaticResource Gold}">M</Run></TextBlock>
-     <TextBlock Text="RAYLINK   /   0.8" Margin="12,0,0,0" Foreground="{StaticResource Muted}" FontSize="12" VerticalAlignment="Center"/>
+     <TextBlock Text="RAYLINK   /   0.9" Margin="12,0,0,0" Foreground="{StaticResource Muted}" FontSize="12" VerticalAlignment="Center"/>
     </StackPanel>
    </DockPanel>
   </Border>
-  <Grid Grid.Row="1" Margin="26,22">
+  <Grid Grid.Row="1" Name="MainArea" Margin="26,22">
    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="24"/><ColumnDefinition Width="356"/></Grid.ColumnDefinitions>
    <DockPanel>
     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,14">
@@ -38,13 +38,15 @@
      <TextBox Name="Label" MaxLength="48" ToolTip="Optional server label" AutomationProperties.Name="Server label"/>
     </DockPanel>
     <TextBlock DockPanel.Dock="Bottom" Text="Server label (optional)" Foreground="{StaticResource Muted}" Margin="0,12,0,-8"/>
-    <TextBox DockPanel.Dock="Bottom" Name="Address" FontSize="16" MaxLength="260" AutomationProperties.Name="Host and UDP port"/>
+    <TextBox DockPanel.Dock="Bottom" Name="ModsUrl" TextChanged="ModsChanged" MaxLength="320" ToolTip="Optional HTTPS manifest for private servers" AutomationProperties.Name="Server mod manifest URL"/>
+    <TextBlock DockPanel.Dock="Bottom" Text="Server mod link (optional)" Margin="0,10,0,5" Foreground="{StaticResource Muted}"/>
+    <TextBox DockPanel.Dock="Bottom" Name="Address" TextChanged="AddressChanged" FontSize="16" MaxLength="260" AutomationProperties.Name="Host and UDP port"/>
     <TextBlock DockPanel.Dock="Bottom" Text="Direct connect  ·  hostname or IPv4 and UDP port" Margin="0,16,0,7" Foreground="{StaticResource Muted}"/>
     <Grid>
      <ListBox x:Name="Servers" Background="{StaticResource Panel}" BorderThickness="0" Foreground="#EEEFE9" SelectionChanged="Pick">
       <ListBox.ItemTemplate><DataTemplate>
        <StackPanel><TextBlock FontSize="16" FontWeight="SemiBold" Text="{Binding Name}"/>
-        <TextBlock Foreground="{StaticResource Muted}" Text="{Binding Address}" Margin="0,3,0,0"/></StackPanel>
+        <TextBlock Foreground="{StaticResource Muted}" Text="{Binding Description}" Margin="0,3,0,0"/></StackPanel>
       </DataTemplate></ListBox.ItemTemplate>
      </ListBox>
      <TextBlock x:Name="Empty" IsHitTestVisible="False" TextWrapping="Wrap" TextAlignment="Center" Foreground="{StaticResource Muted}" Margin="20" VerticalAlignment="Center"/>
@@ -62,13 +64,14 @@
       </StackPanel>
       <Separator Background="{StaticResource Line}" Margin="0,10,0,14"/>
       <DockPanel>
-       <Button DockPanel.Dock="Right" Content="New set…" Click="CreateSet" Padding="9,5"/>
+       <Button Name="NewSet" DockPanel.Dock="Right" Content="New set…" Click="CreateSet" Padding="9,5"/>
        <TextBlock FontSize="15" FontWeight="SemiBold" Text="Server modules" VerticalAlignment="Center"/>
       </DockPanel>
       <ComboBox Name="Sets" Margin="0,8,0,0" Padding="8,6" SelectionChanged="SelectSet" AutomationProperties.Name="Module set"/>
       <TextBlock x:Name="ModuleHint" TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,10,0,0"/>
       <Button Name="Prepare" Content="Prepare server layout…" Click="ServerLayout" Margin="0,8,0,0"
               ToolTip="Choose the server's original filesystem LTX. No server will start."/>
+      <Button Name="Export" Content="Export server mods…" Click="ExportMods" Margin="0,8,0,0"/>
      </StackPanel>
     </ScrollViewer>
    </Border>
@@ -76,6 +79,7 @@
   <Border Grid.Row="2" Background="#1E2321" Padding="26,16">
    <DockPanel>
     <Button DockPanel.Dock="Right" x:Name="Join" Content="Join server" Style="{StaticResource Primary}" Width="176" Height="46" Click="Connect"/>
+    <Button DockPanel.Dock="Right" x:Name="Cancel" Content="Cancel" Visibility="Collapsed" Click="CancelTransfer"/>
     <TextBlock Name="Status" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,22,0"/>
    </DockPanel>
   </Border>

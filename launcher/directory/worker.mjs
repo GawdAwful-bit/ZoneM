@@ -4,6 +4,10 @@ export const ttlMs = 90_000;
 export const maxListings = 128;
 export const maxPerHost = 4;
 const maxBodyBytes = 512;
+const privateSuffixes = new Set([
+  'alt', 'arpa', 'corp', 'example', 'home', 'internal', 'intranet', 'invalid', 'lan', 'local', 'localdomain',
+  'localhost', 'onion', 'private', 'test',
+]);
 
 export function publicIPv4(value) {
   if (typeof value !== 'string' || !/^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(value)) return false;
@@ -20,19 +24,36 @@ export function publicIPv4(value) {
     (a === 203 && b === 0 && c === 113));
 }
 
+export function validModsUrl(value) {
+  if (typeof value !== 'string' || value.length > 320 || /[^\x21-\x7e]/.test(value)) return false;
+  const match = /^https:\/\/([a-z0-9.-]+)(?::443)?(\/[a-z0-9._~/-]+)$/i.exec(value);
+  if (!match || match[2].includes('//') || !match[2].endsWith('.json') || match[2].split('/').some(part => part === '.' || part === '..')) return false;
+  const host = match[1].toLowerCase();
+  const labels = host.split('.');
+  const suffix = labels.at(-1);
+  return host.length <= 253 && labels.length >= 2 && /^[a-z]/.test(suffix) && !privateSuffixes.has(suffix) &&
+    host !== 'home.arpa' && !host.endsWith('.home.arpa') &&
+    labels.every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label));
+}
+
 export function validateListing(payload, source) {
   if (!publicIPv4(source) || !payload || typeof payload !== 'object' || Array.isArray(payload) ||
       typeof payload.name !== 'string' || !Number.isInteger(payload.port) || payload.port < 1 || payload.port > 65535)
     return;
   const name = payload.name.trim();
   if (!/^[A-Za-z0-9 _.-]{2,48}$/.test(name)) return;
-  return { name, host: source, port: payload.port };
+  const endpoint = { name, host: source, port: payload.port };
+  if (Object.hasOwn(payload, 'mods')) {
+    if (!validModsUrl(payload.mods)) return;
+    endpoint.mods = payload.mods;
+  }
+  return endpoint;
 }
 
 const live = (entries, now) => entries.filter(({ expiresAt }) => expiresAt > now);
 
 export function listServers(entries, now) {
-  return live(entries, now).map(({ name, host, port }) => ({ name, host, port }));
+  return live(entries, now).map(({ name, host, port, mods }) => ({ name, host, port, ...(mods !== undefined && { mods }) }));
 }
 
 export function advertise(entries, endpoint, now) {

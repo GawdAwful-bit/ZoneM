@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import worker, { Directory, advertise, listServers, maxListings, maxPerHost, publicIPv4, ttlMs, validateListing } from './worker.mjs';
+import worker, { Directory, advertise, listServers, maxListings, maxPerHost, publicIPv4, ttlMs, validModsUrl, validateListing } from './worker.mjs';
 
 const host = '8.8.8.8';
 const url = 'https://directory.example/v1/servers';
@@ -28,6 +28,30 @@ test('only the source address is used, with a trimmed name and integral UDP port
     assert.equal(validateListing(bad, host), undefined);
   }
   assert.equal(validateListing(payload, '192.168.1.1'), undefined);
+});
+
+test('optional manifest pointer accepts only a bounded HTTPS public DNS URL and simple JSON path', () => {
+  const prefix = 'https://cdn.example.com/';
+  const maxUrl = prefix + 'x'.repeat(320 - prefix.length - 5) + '.json';
+  for (const value of [maxUrl, 'HTTPS://CDN.example.com:443/assets_1/~core.2/mods-v2.json']) {
+    assert.equal(validModsUrl(value), true, value);
+    assert.deepEqual(validateListing({ name: 'RayLink', port: 5445, mods: value }, host), { ...endpoint(host, 5445, 'RayLink'), mods: value });
+  }
+  for (const value of [null, [], '', maxUrl.replace('.json', 'x.json'), 'http://cdn.example.com/mods.json',
+    '//cdn.example.com/mods.json', 'https://cdn.example.com', 'https://a@cdn.example.com/mods.json',
+    'https://cdn.example.com:444/mods.json', 'https://cdn.example.com/mods.json#fragment',
+    'https://cdn.example.com/mods.json?', 'https://cdn.example.com/mods.json?token=1',
+    'https://cdn.example.com\\mods.json', 'https://cdn.example.com/mods.json\n',
+    'https://cdn.example.com/my mods.json', 'https://cdn.example.com/mods%2ejson',
+    'https://cdn.example.com/../mods.json', 'https://cdn.example.com/mods.JSON',
+    'https://8.8.8.8/mods.json', 'https://0x7f.1/mods.json', 'https://[::1]/mods.json',
+    'https://localhost/mods.json', 'https://mods.localhost/mods.json', 'https://mods.internal/mods.json',
+    'https://mods.home.arpa/mods.json', 'https://mods.lan/mods.json', 'https://mods.local/mods.json',
+    'https://-cdn.example.com/mods.json', 'https://cdn..example.com/mods.json',
+    'https://cdn.exKmple.com/mods.json', 'https://cdn.example.com./mods.json']) {
+    assert.equal(validModsUrl(value), false, String(value));
+    assert.equal(validateListing({ name: 'RayLink', port: 5445, mods: value }, host), undefined, String(value));
+  }
 });
 
 test('refreshes the same host and port in place, and never projects expired entries or storage metadata', () => {
@@ -83,6 +107,7 @@ test('request boundary and Durable Object exchange are exercised entirely in pro
   assert.equal((await fetch(url, { method: 'POST', body: '{}', headers: { 'X-Forwarded-For': host } })).status, 403);
   assert.equal((await post('{}', { 'Content-Type': 'text/plain' })).status, 415);
   assert.equal((await post('{')).status, 400);
+  assert.equal((await post(JSON.stringify({ name: 'Lobby', port: 5445, mods: 'https://local/mods.json' }))).status, 400);
   assert.equal((await post('x'.repeat(513))).status, 413);
   assert.equal(calls, 0);
 
@@ -94,7 +119,14 @@ test('request boundary and Durable Object exchange are exercised entirely in pro
   assert.equal(listings.status, 200);
   assert.equal(listings.headers.get('Cache-Control'), 'no-store');
   assert.deepEqual(await listings.json(), [endpoint(host, 5445, 'Lobby')]);
+  const prefix = 'https://cdn.example.com/';
+  const mods = prefix + 'x'.repeat(320 - prefix.length - 5) + '.json';
+  const name = 'P'.repeat(48);
+  assert.equal((await post(JSON.stringify({ name, port: 65535, mods }))).status, 204);
+  assert.deepEqual(await (await fetch(url)).json(), [endpoint(host, 5445, 'Lobby'), { ...endpoint(host, 65535, name), mods }]);
+  assert.equal((await post(JSON.stringify({ name, port: 65535 }))).status, 204);
+  assert.deepEqual(await (await fetch(url)).json(), [endpoint(host, 5445, 'Lobby'), endpoint(host, 65535, name)]);
   registry = registry.map(entry => ({ ...entry, expiresAt: 0 }));
   assert.deepEqual(await (await fetch(url)).json(), []);
-  assert.equal(writes, 1);
+  assert.equal(writes, 3);
 });

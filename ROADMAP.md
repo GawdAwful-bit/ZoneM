@@ -24,7 +24,14 @@ ZoneM runs Freeplay on a narrow [RayLink server fork](server/README.md). RayLink
 - [x] Start the modding client with a [local package picker](launcher/ui/ModulePicker.xaml), dependency validation, saved sets and conflict handling.
 - [x] Ship a disabled [log-only example](modules/packages/zonem_example/gamedata/scripts/zonem_example.script). The [launcher checks](launcher/checks/Program.cs) cover mismatched dependencies, cycles, conflicts, modified layouts and stock fallback. Built the example layout over the real installed files. Script execution inside RayLink was outside this check.
 
-## 4. Distribution and server-specific work
+## 4. Server-selected mods
+
+- [x] [Export the server set](launcher/ui/ServerPacks.cs), including resolved dependencies and assets, for static HTTPS hosting. Advertise a manifest with the public listing or save its link with a private address.
+- [x] On selection, show the source, size and script count. Verify downloads, reuse unchanged files and build an isolated matching layout before Join. Keep stock mode available for servers without a manifest.
+- [x] [Exercise the WPF selection and Join path](launcher/checks/PackChecks.cs) with a capture client, distinct host and player directories and an in-memory HTTP handler. Covered incomplete downloads, unsafe paths, changes between servers, cache repair and rollback. The audio, model, AI and graphics fixtures test file delivery only.
+- [ ] Once the baseline passes, design optional housing, global chat in PDA Messages and first-join character creation using existing Anomaly and RayLink interfaces.
+
+## 5. Distribution and server-specific work
 
 - [ ] Restore launcher updates from compatible ZoneM release packages.
 - [ ] Use native administration interfaces where needed. Add housing, businesses and PDA missions as separate opt-in modules after the framework is usable.

@@ -17,8 +17,32 @@ public static class Modules
     sealed record Package(string Id, string Version, Dictionary<string,string>? Requires);
     static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
         { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
-    static bool Valid(string? id) => id != null && Regex.IsMatch(id, @"\A[a-z][a-z0-9_-]{0,39}\z");
-    static void Physical(string path)
+    static bool Valid(string? id) => id != null && Regex.IsMatch(id, @"\A[a-z][a-z0-9_-]{0,39}\z") && !Reserved(id);
+    static bool Reserved(string part) => Regex.IsMatch(part, @"\A(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|\z)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    internal static void CheckAsset(string rel)
+    {
+        if (rel is not { Length: > 0 and <= 180 }) throw new InvalidDataException("Invalid asset path length.");
+        var parts = rel.Split('/');
+        if (parts.Length is < 2 or > 15 || parts.Any(p => Reserved(p) ||
+            !Regex.IsMatch(p, @"\A[a-zA-Z0-9_@#-][a-zA-Z0-9_@#.+ -]*\z") || p.EndsWith('.') || p.EndsWith(' ')))
+            throw new InvalidDataException("Unsafe asset path. Use ordinary gamedata names.");
+        var ext = Path.GetExtension(rel).ToLowerInvariant();
+        bool supported = parts[0] switch
+        {
+            "scripts" => parts.Length == 2 && Regex.IsMatch(parts[1], @"\A[a-z0-9_-]+\.script\z"),
+            "configs" => ext is ".ltx" or ".xml",
+            "textures" => ext is ".dds" or ".thm" or ".seq",
+            "meshes" => ext is ".ogf" or ".omf" or ".dm",
+            "sounds" => ext is ".ogg" or ".thm",
+            "anims" => ext is ".anm" or ".anms",
+            "particles" => ext is ".pe" or ".pg",
+            "shaders" => ext is ".ps" or ".vs" or ".gs" or ".hs" or ".ds" or ".h" or ".s",
+            _ => false
+        };
+        if (!supported) throw new InvalidDataException("Unsupported module file " + rel);
+    }
+
+    internal static void Physical(string path)
     {
         if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
             throw new IOException("Links are not supported in a module layout. " + path);
@@ -97,7 +121,13 @@ public static class Modules
     public static Layout Build(string root, string set, string baseLayout) => Build(root, set, baseLayout, null);
     public static Layout Server(string root, string set, string baseLayout) => Build(root, set, baseLayout, null, true);
 
-    static Layout Build(string root, string set, string baseLayout, Dictionary<string,string>? specs, bool server = false)
+    internal static Layout Collect(string root, string set, string baseLayout, Dictionary<string,string> assets) =>
+        Build(root, set, baseLayout, null, true, export:assets);
+    internal static Layout Downloaded(string game, PackIndex index, string cache, CancellationToken cancel) =>
+        Build(cache, Zone, Path.Combine(game,"fsgame.ltx"), null, pack:index, cancel:cancel);
+
+    static Layout Build(string root, string set, string baseLayout, Dictionary<string,string>? specs, bool server = false,
+        Dictionary<string,string>? export = null, PackIndex? pack = null, CancellationToken cancel = default)
     {
         if (set != Zone && !Valid(set)) throw new InvalidDataException("Choose a local module set.");
         root = Path.GetFullPath(root);
@@ -123,10 +153,9 @@ public static class Modules
             foreach (var file in Files(folder))
             {
                 string rel = Path.GetRelativePath(folder, file).Replace('\\', '/');
-                if (addon && !Regex.IsMatch(rel,
-                    @"\A(?:scripts/[a-z0-9_-]+\.script|configs/(?:[a-z0-9_-]+/)*[a-z0-9_-]+\.(?:ltx|xml))\z"))
-                    throw new InvalidDataException("Unsupported module file " + rel);
+                if (addon) CheckAsset(rel);
                 if (!files.TryAdd(rel, file)) throw new InvalidDataException("File conflict at " + rel);
+                if (addon) export?.Add(rel, file);
                 count++;
             }
             if (count == 0) throw new InvalidDataException("Empty gamedata in " + folder);
@@ -167,16 +196,28 @@ public static class Modules
         Include(Path.Combine(game, "gamedata"), false);
         var fork = Freeplay.Prepare(files);
         foreach (var spec in selected.OrderBy(x => x.Key, StringComparer.Ordinal)) Resolve(spec.Key, spec.Value);
-        var packages = versions.Select(x => x.Key + "@" + x.Value).ToArray();
+        if (pack != null)
+        {
+            foreach (var asset in pack.Files)
+            {
+                var path = Path.Combine(root, asset.Hash + ".bin");
+                Physical(path);
+                if (!files.TryAdd(asset.Path, path)) throw new InvalidDataException("Protected file or asset collision at " + asset.Path);
+            }
+        }
+        var packages = pack?.Packages ?? versions.Select(x => x.Key + "@" + x.Value).ToArray();
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         hash.AppendData(JsonSerializer.SerializeToUtf8Bytes(packages));
         var digests = new Dictionary<string,byte[]>(StringComparer.OrdinalIgnoreCase);
         foreach (var (name, path) in files)
         {
+            cancel.ThrowIfCancellationRequested();
             hash.AppendData(Encoding.UTF8.GetBytes(name + "\0"));
             hash.AppendData(digests[name] = fork.TryGetValue(name, out var contents) ? SHA256.HashData(contents) : Digest(path));
         }
         var fingerprint = Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+        if (pack != null && fingerprint != pack.Layout)
+            throw new InvalidDataException("Mod or base game files differ from the server. Check your RayLink version.");
         var directory = "zm_" + fingerprint[..20];
         var output = Path.Combine(game, directory);
         if (!Directory.Exists(output))
@@ -187,12 +228,14 @@ public static class Modules
             {
                 foreach (var (name, path) in files)
                 {
+                    cancel.ThrowIfCancellationRequested();
                     var to = Path.Combine(stage, name);
                     Directory.CreateDirectory(Path.GetDirectoryName(to)!);
                     if (fork.TryGetValue(name, out var script)) File.WriteAllBytes(to, script);
                     else File.Copy(path, to);
                 }
                 Validate(stage);
+                cancel.ThrowIfCancellationRequested();
                 Directory.Move(stage, output);
             }
             finally { if (Directory.Exists(stage)) Directory.Delete(stage, true); }
@@ -204,6 +247,7 @@ public static class Modules
             var remaining = new Dictionary<string,byte[]>(digests, StringComparer.OrdinalIgnoreCase);
             foreach (var file in Files(folder))
             {
+                cancel.ThrowIfCancellationRequested();
                 var name = Path.GetRelativePath(folder, file).Replace('\\','/');
                 if (!remaining.Remove(name, out var expected) || !Digest(file).SequenceEqual(expected))
                     throw new IOException("Module layout changed. Unexpected or modified file " + name);

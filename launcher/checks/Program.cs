@@ -21,6 +21,21 @@ void Reject(Action action)
     try { action(); } catch (ArgumentException) { return; }
     throw new Exception("Bad input accepted.");
 }
+if (args is ["--export", var exportRoot, var exportSet, var exportLayout, var exportDestination])
+{
+    var result = ServerPacks.Export(exportRoot, exportSet, exportLayout, exportDestination);
+    Console.WriteLine(result.Directory);
+    return;
+}
+if (args is ["--download", var target, var url, var fingerprint])
+{
+    using var http = PackHttp.Create();
+    var prepared = await ServerPacks.Install(http, target, Path.Combine(target,"Game"),
+        Server.Parse("ZoneM check","localhost",url), review => review.Digest == fingerprint,
+        new Progress<string>(Console.WriteLine), default);
+    Console.WriteLine(prepared.Fingerprint);
+    return;
+}
 if (args is ["--freeplay", var game, var ltx])
 {
     var path = Path.Combine(game, ltx);
@@ -164,6 +179,8 @@ try
     Package("base", "base");
     Check(Modules.Choices(mods).SequenceEqual(new[] { Modules.Zone, Modules.Stock, "set" }), "freeplay selected first");
     var built = Build();
+    PackHttpChecks.Run();
+    await PackChecks.Run(root, mods, layout);
     Check(built.Packages.SequenceEqual(new[] { "base@1.0.0", "feature@1.0.0" }) && built.File == Build().File,
         "repeatable dependency resolution");
     var picks = Modules.Installed(mods).Where(pkg => pkg.Id == "feature").ToList();
