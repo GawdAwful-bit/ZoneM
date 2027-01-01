@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 for (const [options,reason] of [
+  [['--lethal-pair'],/Use --lethal-pair alone/],
+  [['--lethal-pair','--native','--worker','test','--geometry','test','--spawn','test','--internet'],/Use --lethal-pair alone/],
   [['--loadout'],/Use --loadout/],
   [['--loadout','--native','--gear','--worker','test'],/Use --loadout/],
   [['--stash-pair'],/Use one of --stash-use or --stash-pair/],

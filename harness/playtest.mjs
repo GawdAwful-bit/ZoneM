@@ -59,6 +59,7 @@ const { values } = parseArgs({
     reload: {type:'boolean',default:false},
     firing: {type:'boolean',default:false},
     combat: { type: 'boolean', default: false },
+    'lethal-pair': { type: 'boolean', default: false },
     worker: { type: 'string' },
     patrols: { type: 'string' },
     'peer-light': {type:'boolean'},
@@ -88,7 +89,15 @@ if (values.garbage && (!values.worker || values.combat || values.mutant || value
 if (values['peer-light']) {
   if(!values.patrols) throw Error('Use --peer-light with --patrols and a compatible worker');
 }
-if (values.spawn && !values.patrols) throw Error('Use --spawn ALL_SPAWN with --patrols');
+const lethalPair = values['lethal-pair'];
+if (lethalPair) {
+  const allowed = new Set(['alpha','bravo','server','worker','geometry','spawn','background','native','lethal-pair']);
+  if (!values.native || !values.worker || !values.geometry || !values.spawn ||
+      Object.entries(values).some(([name,value])=>value && !allowed.has(name)))
+    throw Error('Use --lethal-pair alone with private --native clients, --worker, --geometry and --spawn');
+  values.combat = true;
+}
+if (values.spawn && !values.patrols && !lethalPair) throw Error('Use --spawn ALL_SPAWN with --patrols or --lethal-pair');
 if (values.patrols) {
   if(!values.dual || !values.native || !values.worker || values.internet || values.mutant || values.ballistic)
     throw Error('Use --patrols STOPPED_CHECKPOINT with private --native --dual --worker GAME --geometry DIR');
@@ -274,6 +283,7 @@ const both = () => matches(a, b) && matches(b, a);
 const result = { ok: false, checks, stats: [] };
 let compactWatch;
 let host, worker, simulation, motionTimer, relay, storyWorld, removeStashWorker;
+let lethalTools, lethalAudit;
 let stashNetwork;
 const stashPlacement=stashUse && stashUseTools.privateStashUsePolicy(clients.map(c=>c.id),()=>stashNetwork);
 const startPlaytestHost=()=>run(root,{simulation,...(stashUse && {stashPlacement})});
@@ -395,8 +405,18 @@ try {
       workerGame=provisionWorker(values.worker,join(report,'stash-worker'));
       removeStashWorker=stageStashPairWorker(workerGame,{disposable:true});
     }
-    worker = await startWorker(workerGame,{persist:!!(values.patrols || stashPair || stashUse),spawnPath:values.spawn,peerVision:!!values['peer-light']});
-    simulation = connectSimulation(worker.dir,'l01_escape',{npcCombat:values.incoming,registry:storyWorld.registry});
+    if (lethalPair) {
+      const {provisionWorker}=await load(join(values.server,'worker.mjs'));
+      lethalTools=await import('./lethal-pair.mjs');
+      workerGame=provisionWorker(values.worker,join(report,'lethal-worker'));
+      lethalTools.stageLethalPairObserver(workerGame,{disposable:true});
+    }
+    worker = await startWorker(workerGame,{persist:!!(values.patrols || stashPair || stashUse),spawnPath:values.spawn,peerVision:lethalPair || !!values['peer-light']});
+    simulation = connectSimulation(worker.dir,'l01_escape',{npcCombat:lethalPair || values.incoming,registry:storyWorld.registry});
+    if (lethalPair) {
+      lethalAudit=lethalTools.observeLethalPairSimulation(simulation);
+      simulation=lethalAudit.simulation;
+    }
     console.log('Host simulation PID', worker.child.pid);
     if (values.native)
       motionTimer = setInterval(() => {
@@ -581,6 +601,7 @@ try {
           }
           if (m.type === 'state') c.state = m;
           if (m.type === 'actor') {
+            if (lethalPair) c.actorAt = performance.now();
             c.actor = m;
             if (c.loadingProbe?.level === m.level) c.loadingProbe.enteredAt ??= performance.now();
             try {
@@ -1171,7 +1192,7 @@ try {
         return frame?.rows.find((n) => n.id === id);
       };
       const graph=values.geometry && (await import('../src/geometry.mjs')).loadGeometry(values.geometry);
-      async function stage(target, label) {
+      async function stage(target, label, poses, phaseSignal) {
         let entry;
         if (values.incoming && graph) {
           const range=values.ballistic?8:2;
@@ -1192,9 +1213,13 @@ try {
         const db = new DatabaseSync(join(root, 'data/world.sqlite'));
         try {
           const update = db.prepare('UPDATE characters SET x=?,y=?,z=?,yaw=? WHERE player=?');
-          (values.incoming?[a]:clients).forEach((c, i) =>
-            update.run(entry?.x??target.x + (values.ballistic ? 8 : i ? -1.7 : 1.7), entry?.y??target.y, entry?.z??target.z, i ? -Math.PI / 2 : Math.PI / 2, c.id),
-          );
+          (values.incoming?[a]:clients).forEach((c, i) => {
+            const p=poses?.[i] ?? entry;
+            phaseSignal?.throwIfAborted();
+            const affected=update.run(p?.x??target.x + (values.ballistic ? 8 : i ? -1.7 : 1.7), p?.y??target.y,
+              p?.z??target.z, poses?.[i]?.yaw ?? (i ? -Math.PI / 2 : Math.PI / 2), c.id);
+            if (affected.changes !== 1) throw Error('Missing disposable character for relocation');
+          });
         } finally {
           db.close();
         }
@@ -1205,7 +1230,8 @@ try {
           () =>
             (values.incoming?[a]:clients).every(
               (c, i) =>
-                c.welcomes > joins[i] &&
+                !phaseSignal?.aborted && c.welcomes > joins[i] &&
+                (!poses || Math.hypot(c.actor.x-poses[i].x,c.actor.z-poses[i].z)<0.9) &&
                 Math.hypot(c.actor.x - target.x, c.actor.z - target.z) < (values.ballistic ? 13 : 6) &&
                 live(c, target.id),
             ),
@@ -1213,7 +1239,25 @@ try {
         );
       }
       const startHP=clients.map(c=>c.native.inventory.hp);
-      if(values.dual){
+      if (lethalPair) {
+        const {planCorpseApproach}=await import('./lethal-live.mjs');
+        const discover=lethalTools.createLethalPairDiscovery(worker.dir,graph);
+        let plan;
+        await check('stock stalker with two reachable firing positions',()=>plan=discover(),18000);
+        result.lethalPair={};
+        await lethalTools.runLethalPair({
+          disposable:true, clients, plan, geometry:graph, replicas, workerDir:worker.dir,
+          dbPath:loadConfig(root).database, audit:lethalAudit, signal, report:result.lethalPair,
+          async stage({phase,target,lanes,signal:phaseSignal}) {
+            phaseSignal.throwIfAborted();
+            const poses=clients.map(c=>phase==='shoot' ? lanes.find(lane=>lane.id===c.id)
+              : planCorpseApproach(c.actor,target,graph));
+            if (poses.some(p=>!p)) throw Error('No valid approach for both players');
+            await stage(target, 'lethal pair '+phase, poses, phaseSignal);
+          }
+        });
+        await check('two rendered players contested the same death and item',()=>result.lethalPair.passed);
+      } else if(values.dual){
         const { planEncounters, verifyStrikes, canStageGunmen }=await import('./encounters.mjs');
         if (values.ballistic) await check('two armed groups at least 200 metres apart',()=>canStageGunmen(bodies()),30000);
         const plan=planEncounters(bodies(),graph,values.patrols?'patrols':values.mutant?'mutants':values.ballistic?'gunmen':'mixed');
