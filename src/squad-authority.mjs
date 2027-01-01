@@ -1,5 +1,6 @@
-import { lstatSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createReadStream, lstatSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { surfaceLevels } from './maps.mjs';
 
@@ -7,6 +8,10 @@ const hex = (value, length) => typeof value === 'string' && value.length === len
 const tag = (value) => hex(value, 32);
 const digest = (value) => hex(value, 64);
 const sameWorld = (a, b) => a?.level === b.level && a?.world === b.world;
+const epoch = (value) => typeof value === 'string' && /^[0-9]{29}$/.test(value);
+const revision = (value) => Number.isSafeInteger(value) && value >= 1;
+const entry = (path) => lstatSync(path, { throwIfNoEntry: false });
+const maxSaveBytes = 512 * 1024 * 1024;
 
 function checkedWorld(worker) {
   if (!surfaceLevels.includes(worker?.level) || !tag(worker.world))
@@ -24,7 +29,103 @@ function checkedSquad(squad) {
   return { id, commander, members: roster.sort() };
 }
 
-/** Server authority for an intact squad. Evidence must come from trusted worker adapters. */
+function directoryKey(root) {
+  if (typeof root !== 'string' || !root) throw Error('Expected a squad worker directory');
+  const stat = lstatSync(root, { bigint: true });
+  if (!stat.isDirectory() || stat.ino === 0n || stat.birthtimeNs <= 0n)
+    throw Error('Squad tracking requires a stable local worker directory');
+  return [stat.dev, stat.ino, stat.birthtimeNs].join(':');
+}
+
+function checkedGeneration(generation, level) {
+  const { stem, native, marshal } = generation ?? {};
+  const prefix = `zonem_${level}_`;
+  if (typeof stem !== 'string' || !stem.startsWith(prefix) || !tag(stem.slice(prefix.length)) ||
+      !digest(native) || !digest(marshal) || native === marshal) return;
+  return { stem, native, marshal };
+}
+
+function sameGeneration(a, b) {
+  return !!a && !!b && a.stem === b.stem && a.native === b.native && a.marshal === b.marshal;
+}
+
+/** Write this exact text to an exclusively acquired worker lock after a verified stop. */
+export function squadCheckpointSeal({ state, worker, epoch: boot, generation } = {}) {
+  const { level, world } = checkedWorld(worker);
+  const saved = checkedGeneration(generation, level);
+  if (!['retired', 'verified-cold'].includes(state) || !epoch(boot) || !saved)
+    throw new TypeError('Invalid squad checkpoint seal');
+  return `ZoneM squad checkpoint ${state} ${level} ${world} ${boot} ${saved.stem} ${saved.native} ${saved.marshal}\n`;
+}
+
+function privateText(path, limit) {
+  const stat = entry(path);
+  if (!stat?.isFile() || stat.nlink !== 1 || stat.size > limit) return;
+  const bytes = readFileSync(path);
+  if (bytes.length === stat.size) return bytes.toString('utf8');
+}
+
+function fileVersion(path, size) {
+  const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (stat?.isFile() && stat.nlink === 1n && (size === undefined || stat.size === BigInt(size)))
+    return [stat.dev, stat.ino, stat.birthtimeNs, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+}
+
+function sealedWorkerEvidence(root, proof) {
+  const { worker, epoch: boot, generation } = proof;
+  const app = join(root, 'appdata'), mail = join(app, 'zonem'), saves = join(app, 'zonem_saves');
+  const lock = join(root, '.zonem-host.lock'), seal = squadCheckpointSeal(proof), lockVersion = fileVersion(lock);
+  if (!entry(join(root, '.zonem-host'))?.isFile() || ![app, mail, saves].every((path) => entry(path)?.isDirectory()) ||
+      !lockVersion || privateText(lock, 512) !== seal || privateText(join(mail, 'worker-level.txt'), 65) !== `${worker.level}\n` ||
+      privateText(join(mail, 'worker-epoch.txt'), 30) !== `${boot}\n`) return;
+  const manifest = privateText(join(saves, `zonem-${worker.level}.json`), 8192);
+  if (!manifest) return;
+  let saved;
+  try { saved = JSON.parse(manifest); } catch { return; }
+  if (saved?.version !== 1 || saved.level !== worker.level || saved.stem !== generation.stem ||
+      saved.sha256 !== generation.native || saved.companion?.sha256 !== generation.marshal) return;
+  const describe = (extension, size, sha256) => {
+    if (!Number.isSafeInteger(size) || size < 1 || size > maxSaveBytes) return;
+    const path = join(saves, generation.stem + extension);
+    const version = fileVersion(path, size);
+    if (version) return { path, size, sha256, version };
+  };
+  const native = describe('.scop', saved.size, generation.native);
+  const marshal = describe('.scoc', saved.companion.size, generation.marshal);
+  if (native && marshal && fileVersion(lock) === lockVersion && privateText(lock, 512) === seal)
+    return { manifest, lockVersion, files: [native, marshal] };
+}
+
+async function verifyWorkerFiles({ files }) {
+  for (const file of files) {
+    if (fileVersion(file.path, file.size) !== file.version) return false;
+    const hash = createHash('sha256');
+    let size = 0;
+    for await (const chunk of createReadStream(file.path, { end: file.size })) {
+      size += chunk.length;
+      hash.update(chunk);
+    }
+    if (size !== file.size || hash.digest('hex') !== file.sha256 || fileVersion(file.path, file.size) !== file.version) return false;
+  }
+  return true;
+}
+
+function checkedEvidence(rows, source = false) {
+  if (!Array.isArray(rows) || rows.length < 2) return;
+  const result = new Map();
+  for (const item of rows) {
+    const { dead, evidence, revision: observedRevision } = item ?? {};
+    let squad;
+    try { squad = checkedSquad(item?.squad); } catch { return; }
+    if (result.has(squad.id) || !Array.isArray(dead) || dead.length > squad.members.length ||
+        !dead.every((id) => squad.members.includes(id)) || new Set(dead).size !== dead.length ||
+        !digest(evidence) || (source && (!revision(observedRevision) || observedRevision === Number.MAX_SAFE_INTEGER))) return;
+    result.set(squad.id, { roster: JSON.stringify(squad), dead: JSON.stringify([...dead].sort()), evidence, revision: observedRevision });
+  }
+  return result;
+}
+
+/** Server authority for tracked squads. Evidence must come from trusted worker adapters. */
 export function openSquadAuthority(path) {
   const db = new DatabaseSync(path, { timeout: 250 });
   try {
@@ -80,6 +181,28 @@ export function openSquadAuthority(path) {
       staged_marshal TEXT NOT NULL, evidence TEXT NOT NULL,
       PRIMARY KEY (squad_id, revision)
     ) STRICT`);
+    db.exec(`CREATE TABLE IF NOT EXISTS squad_world_checkpoint_targets (
+      world TEXT PRIMARY KEY REFERENCES squad_workers(world), source_world TEXT NOT NULL REFERENCES squad_workers(world),
+      stem TEXT NOT NULL, native TEXT NOT NULL, marshal TEXT NOT NULL, CHECK (world <> source_world)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS squad_world_checkpoint_moves (
+      source_world TEXT PRIMARY KEY REFERENCES squad_workers(world),
+      destination_world TEXT NOT NULL UNIQUE REFERENCES squad_world_checkpoint_targets(world),
+      source_epoch TEXT NOT NULL, destination_epoch TEXT NOT NULL,
+      source_stem TEXT NOT NULL, source_native TEXT NOT NULL, source_marshal TEXT NOT NULL,
+      destination_stem TEXT NOT NULL, destination_native TEXT NOT NULL, destination_marshal TEXT NOT NULL,
+      first_seq INTEGER NOT NULL, last_seq INTEGER NOT NULL, CHECK (last_seq > first_seq)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS squad_world_checkpoint_squads (
+      source_world TEXT NOT NULL REFERENCES squad_world_checkpoint_moves(source_world),
+      squad_id TEXT NOT NULL REFERENCES squad_authority(id), revision INTEGER NOT NULL,
+      roster TEXT NOT NULL, dead TEXT NOT NULL, evidence TEXT NOT NULL,
+      PRIMARY KEY (source_world, squad_id)
+    ) STRICT;
+    CREATE VIEW IF NOT EXISTS squad_world_checkpoint_blocked AS
+      SELECT source_world AS world FROM squad_world_checkpoint_moves
+      UNION ALL SELECT world FROM squad_world_checkpoint_targets AS target
+       WHERE NOT EXISTS (SELECT 1 FROM squad_world_checkpoint_moves WHERE destination_world = target.world);`);
     const casualties = db.prepare('SELECT member_id FROM squad_deaths WHERE squad_id = ? ORDER BY member_id');
     const retire = db.prepare('INSERT INTO squad_deaths(member_id, squad_id) VALUES (?, ?)');
     const advance = db.prepare(`UPDATE squad_authority SET revision = revision + 1
@@ -87,15 +210,49 @@ export function openSquadAuthority(path) {
     const resolveWorker=db.prepare(`INSERT INTO squad_workers(directory,level,world) VALUES(?,?,?)
       ON CONFLICT(directory) DO NOTHING`);
     const workerRow=db.prepare('SELECT level,world FROM squad_workers WHERE directory=?');
-    const add = db.prepare('INSERT INTO squad_authority (id, roster, owner_level, owner_world, revision) VALUES (?, ?, ?, ?, 1)');
+    const add = db.prepare(`INSERT INTO squad_authority (id, roster, owner_level, owner_world, revision)
+      SELECT ?, ?, ?, ?, 1 WHERE NOT EXISTS (SELECT 1 FROM squad_world_checkpoint_blocked WHERE world = ?)`);
     const lookup = db.prepare('SELECT * FROM squad_authority WHERE id = ?');
     const begin = db.prepare(`UPDATE squad_authority SET lease = ?, destination_level = ?, destination_world = ?,
       checkpoint = ?, revision = revision + 1 WHERE id = ? AND owner_level = ? AND owner_world = ?
       AND revision = ? AND lease IS NULL AND revision < 9007199254740991
+      AND NOT EXISTS (SELECT 1 FROM squad_world_checkpoint_blocked WHERE world IN (owner_world, ?))
       AND NOT EXISTS (SELECT 1 FROM squad_deaths WHERE squad_id = squad_authority.id)`);
     const commit = db.prepare(`UPDATE squad_authority SET owner_level = destination_level, owner_world = destination_world,
       lease = NULL, destination_level = NULL, destination_world = NULL, checkpoint = NULL
-      WHERE id = ? AND lease = ?`);
+      WHERE id = ? AND lease = ? AND NOT EXISTS
+        (SELECT 1 FROM squad_world_checkpoint_blocked WHERE world IN (owner_world, destination_world))`);
+    const known = db.prepare('SELECT 1 FROM squad_workers WHERE level=? AND world=?');
+    const blocked = db.prepare('SELECT 1 FROM squad_world_checkpoint_blocked WHERE world=?');
+    const reserveTarget = db.prepare('INSERT INTO squad_world_checkpoint_targets VALUES (?,?,?,?,?)');
+    const targetReservation = db.prepare(`SELECT source_world, stem, native, marshal FROM squad_world_checkpoint_targets AS target
+      WHERE world=? AND NOT EXISTS (SELECT 1 FROM squad_world_checkpoint_moves WHERE destination_world=target.world)`);
+    const sourceSquads = db.prepare('SELECT id, roster, owner_level, revision, lease FROM squad_authority WHERE owner_world=? ORDER BY id');
+    const otherUse = db.prepare('SELECT 1 FROM squad_authority WHERE owner_world=? OR destination_world IN (?,?) LIMIT 1');
+    const oldMove = db.prepare('SELECT 1 FROM squad_checkpoint_moves WHERE source_world IN (?,?) OR destination_world=?');
+    const oldRetired = db.prepare('SELECT 1 FROM squad_checkpoint_moves WHERE source_world=?');
+    const batchMove = db.prepare('INSERT INTO squad_world_checkpoint_moves VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
+    const movedSquad = db.prepare('INSERT INTO squad_world_checkpoint_squads VALUES (?,?,?,?,?,?)');
+    const changeOwner = db.prepare(`UPDATE squad_authority SET owner_level=?, owner_world=?, revision=revision+1
+      WHERE id=? AND owner_level=? AND owner_world=? AND revision=? AND lease IS NULL`);
+
+    function immediate(operation) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const result = operation();
+        db.exec(result ? 'COMMIT' : 'ROLLBACK');
+        return result;
+      } catch (error) {
+        if (db.isTransaction) db.exec('ROLLBACK');
+        throw error;
+      }
+    }
+
+    function identifies(root, worker) {
+      if (typeof root !== 'string' || !root || !entry(root)?.isDirectory()) return false;
+      const directory = workerRow.get(directoryKey(root));
+      return sameWorld(directory, worker);
+    }
 
     function inspect(id) {
       const row = lookup.get(id);
@@ -111,12 +268,9 @@ export function openSquadAuthority(path) {
       close: () => db.close(),
       worker(level, root) {
         if (!surfaceLevels.includes(level)) throw Error('Unrecognized worker level');
-        const stat=lstatSync(root,{bigint:true});
-        if(!stat.isDirectory() || stat.ino===0n || stat.birthtimeNs<=0n)
-          throw Error('Squad tracking requires a stable local worker directory');
         // Stored outside the native save. Renaming the same directory preserves
         // its identity. Copying the save or its entire tree never copies the key.
-        const directory=[stat.dev,stat.ino,stat.birthtimeNs].join(':');
+        const directory = directoryKey(root);
         let row=workerRow.get(directory);
         if (!row) {
           resolveWorker.run(directory,level,randomUUID().replaceAll('-',''));
@@ -128,7 +282,8 @@ export function openSquadAuthority(path) {
       register(squad, worker) {
         const roster = checkedSquad(squad);
         const { level, world } = checkedWorld(worker);
-        add.run(roster.id, JSON.stringify(roster), level, world);
+        if (!add.run(roster.id, JSON.stringify(roster), level, world, world).changes)
+          throw Error('Checkpoint worker is reserved or retired');
       },
       inspect,
       revision(id, worker) {
@@ -162,6 +317,77 @@ export function openSquadAuthority(path) {
         } else if (lookup.get(id)?.revision !== observed.revision) return;
         return { ...observed, dead };
       },
+      // Trusted controller calls this immediately after provisioning an unused
+      // directory, before copying or loading any native state into it.
+      reserveCheckpointDestination({ source, level, root } = {}) {
+        const from = checkedWorld(source?.worker);
+        const generation = checkedGeneration(source?.generation, from.level);
+        if (!generation || !surfaceLevels.includes(level) || level === from.level) return;
+        const directory = directoryKey(root);
+        return immediate(() => {
+          if (!known.get(from.level, from.world) || blocked.get(from.world) || oldRetired.get(from.world) ||
+              workerRow.get(directory) || privateText(join(root, '.zonem-host'), 64) !== 'ZoneM host worker\n' ||
+              ['appdata', '.zonem-host.lock', 'zonem-fs.ltx'].some((name) => entry(join(root, name)))) return;
+          const world = randomUUID().replaceAll('-', '');
+          if (!resolveWorker.run(directory, level, world).changes) return;
+          reserveTarget.run(world, from.world, generation.stem, generation.native, generation.marshal);
+          return { level, world };
+        });
+      },
+      // Native frame evidence comes from the controller. Hash the fenced save
+      // files outside the writer lock and recheck their identities at commit.
+      async adoptWorldCheckpoint({ source, destination } = {}) {
+        const from = checkedWorld(source?.worker), to = checkedWorld(destination?.worker);
+        const original = checkedGeneration(source?.generation, from.level);
+        const staged = checkedGeneration(destination?.generation, to.level);
+        const origin = checkedGeneration(destination?.origin, from.level);
+        const { first, last } = destination;
+        if (!original || !staged || !sameGeneration(origin, original) || original.native === staged.native ||
+            from.level === to.level || from.world === to.world || source.state !== 'retired' || destination.state !== 'verified-cold' ||
+            !epoch(source.epoch) || !epoch(destination.epoch) || source.epoch === destination.epoch ||
+            first?.epoch !== destination.epoch || last?.epoch !== destination.epoch || !revision(first.sequence) ||
+            !revision(last.sequence) || last.sequence <= first.sequence) return false;
+        const expected = checkedEvidence(source.squads, true);
+        const initial = checkedEvidence(first.squads), final = checkedEvidence(last.squads);
+        if (!expected || initial?.size !== expected.size || final?.size !== expected.size) return false;
+        for (const [id, snapshot] of expected) {
+          for (const frame of [initial, final]) {
+            const item = frame.get(id);
+            if (!item || item.roster !== snapshot.roster || item.dead !== snapshot.dead || item.evidence !== snapshot.evidence) return false;
+          }
+        }
+        const fromProof = { root: source.root, worker: from, epoch: source.epoch, state: source.state, generation: original };
+        const toProof = { root: destination.root, worker: to, epoch: destination.epoch, state: destination.state, generation: staged };
+        const firstSequence = first.sequence, lastSequence = last.sequence;
+        if (!identifies(fromProof.root, from) || !identifies(toProof.root, to)) return false;
+        const retired = sealedWorkerEvidence(fromProof.root, fromProof);
+        const verified = sealedWorkerEvidence(toProof.root, toProof);
+        if (!retired || !verified || !(await verifyWorkerFiles(retired)) || !(await verifyWorkerFiles(verified))) return false;
+        return immediate(() => {
+          const reservation = targetReservation.get(to.world);
+          if (!reservation || reservation.source_world !== from.world || !sameGeneration(reservation, original) ||
+              blocked.get(from.world) || oldMove.get(from.world, to.world, to.world) ||
+              otherUse.get(to.world, from.world, to.world) || !identifies(fromProof.root, from) || !identifies(toProof.root, to) ||
+              JSON.stringify(sealedWorkerEvidence(fromProof.root, fromProof)) !== JSON.stringify(retired) ||
+              JSON.stringify(sealedWorkerEvidence(toProof.root, toProof)) !== JSON.stringify(verified)) return false;
+          const rows = sourceSquads.all(from.world);
+          if (rows.length !== expected.size) return false;
+          for (const row of rows) {
+            const snapshot = expected.get(row.id);
+            if (!snapshot || row.owner_level !== from.level || row.lease !== null || row.revision !== snapshot.revision ||
+                row.roster !== snapshot.roster || JSON.stringify(casualties.all(row.id).map(({ member_id }) => member_id)) !== snapshot.dead) return false;
+          }
+          batchMove.run(from.world, to.world, fromProof.epoch, toProof.epoch, original.stem, original.native, original.marshal,
+            staged.stem, staged.native, staged.marshal, firstSequence, lastSequence);
+          for (const { id } of rows) {
+            const snapshot = expected.get(id);
+            if (changeOwner.run(to.level, to.world, id, from.level, from.world, snapshot.revision).changes !== 1)
+              throw Error('Squad ownership changed during world checkpoint commit');
+            movedSquad.run(from.world, id, snapshot.revision + 1, snapshot.roster, snapshot.dead, snapshot.evidence);
+          }
+          return true;
+        });
+      },
       // Private server adapter only. The caller has stopped the owner, loaded
       // a fresh copy, verified the native outcome twice and closed that copy.
       // Independent worlds still cannot take a squad with recorded deaths.
@@ -184,23 +410,20 @@ export function openSquadAuthority(path) {
         try {
           const current = inspect(id);
           const dead = JSON.stringify(casualties.all(id).map(row => row.member_id));
-          const known = db.prepare('SELECT 1 FROM squad_workers WHERE level=? AND world=?');
           if (!current || current.transfer || !sameWorld(from, current.owner) || current.revision !== expectedRevision ||
               current.revision >= Number.MAX_SAFE_INTEGER || JSON.stringify(current.squad) !== roster ||
-              !known.get(from.level, from.world) || !known.get(to.level, to.world) ||
+              !known.get(from.level, from.world) || !known.get(to.level, to.world) || blocked.get(from.world) || blocked.get(to.world) ||
               dead !== JSON.stringify([...source.dead].sort()) || dead !== JSON.stringify([...destination.dead].sort()) ||
               db.prepare('SELECT 1 FROM squad_authority WHERE id <> ? AND (owner_world IN (?,?) OR destination_world IN (?,?))')
                 .get(id, from.world, to.world, from.world, to.world) ||
-              db.prepare('SELECT 1 FROM squad_checkpoint_moves WHERE source_world IN (?,?) OR destination_world=?')
-                .get(from.world, to.world, to.world)) {
+              oldMove.get(from.world, to.world, to.world)) {
             db.exec('ROLLBACK');
             return false;
           }
           db.prepare('INSERT INTO squad_checkpoint_moves VALUES(?,?,?,?,?,?,?,?,?)')
             .run(id, expectedRevision + 1, from.world, to.world, source.native, source.marshal,
               destination.native, destination.marshal, source.evidence);
-          const changed = db.prepare('UPDATE squad_authority SET owner_level=?, owner_world=?, revision=revision+1 WHERE id=? AND revision=? AND lease IS NULL')
-            .run(to.level, to.world, id, expectedRevision);
+          const changed = changeOwner.run(to.level, to.world, id, from.level, from.world, expectedRevision);
           if (changed.changes !== 1) throw Error('Checkpoint ownership changed during commit');
           db.exec('COMMIT');
           return true;
@@ -214,7 +437,7 @@ export function openSquadAuthority(path) {
         if (!tag(id) || !digest(checkpoint) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1 ||
             from.level === to.level || from.world === to.world) throw new TypeError('Invalid squad handoff');
         const lease = randomUUID();
-        if (begin.run(lease, to.level, to.world, checkpoint, id, from.level, from.world, expectedRevision).changes === 1)
+        if (begin.run(lease, to.level, to.world, checkpoint, id, from.level, from.world, expectedRevision, to.world).changes === 1)
           return lease;
       },
       reconcile(id, lease, { source, destination } = {}) {
