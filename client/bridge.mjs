@@ -1,6 +1,6 @@
 import { singleUseFood } from '../src/food.mjs';
 import {surfaceLevels} from '../src/maps.mjs';
-import { mkdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
@@ -10,6 +10,37 @@ import { validPosition, validYaw, PLAYTEST } from '../src/world.mjs';
 const equipment=id=>typeof id==='string' && /^wpn_[a-z0-9_]{1,59}$/.test(id);
 const sceneID = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id);
 const impactSides = new Set(['front', 'back', 'left', 'right']);
+const nativeHeaderBytes = 80;
+const largeNativeReport = 256;
+const nativePrefixWindowMs = 100;
+
+export function createNativeMailboxReader(clock = () => performance.now()) {
+  let buffer, consumedHeader, preferFullAt;
+  return {
+    read(file, encoding) {
+      // Prefer one full read once a batched fire update could be due. In
+      // either mode check the file on every poll, including early shots.
+      if (!consumedHeader || clock() >= preferFullAt) return readFileSync(file, encoding);
+      buffer ??= Buffer.allocUnsafe(nativeHeaderBytes);
+      const fd = openSync(file, 'r');
+      try {
+        const size = readSync(fd, buffer, 0, nativeHeaderBytes, 0);
+        if (size >= consumedHeader.length && buffer.subarray(0, consumedHeader.length).equals(consumedHeader)) return '';
+        // The positioned read leaves the descriptor at byte zero. Joining
+        // prefix and payload could mix reports during an in-place rewrite.
+        return readFileSync(fd, encoding);
+      } finally {
+        closeSync(fd);
+      }
+    },
+    consume(connection, sequence, size) {
+      consumedHeader = size >= largeNativeReport ? Buffer.from(connection + ' ' + sequence + ' ') : undefined;
+      if (consumedHeader) preferFullAt = clock() + nativePrefixWindowMs;
+    },
+    reset() { consumedHeader = undefined; },
+  };
+}
+
 function readScene(data, connection) {
   if (data.length > 4096 || !data.endsWith('END\n')) return;
   const [header, ...lines] = data.trimEnd().split('\n');
@@ -214,6 +245,10 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     scene,
     lastScene,
     nativeSeq = -1;
+  // The staged shot overlay instruments the full native read, including
+  // duplicates, to bound its export timestamps. Keep that exact read path.
+  const nativeMailbox = arguments[2]?.shotRevisionProbe ? undefined : createNativeMailboxReader();
+  const readNativeFile = nativeMailbox?.read ?? readFileSync;
   let receiptScope;
   let stashScope;
   let serverLevel,
@@ -273,6 +308,7 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     stash?.reset();
     scene = lastScene = state = undefined;
     nativeSeq = -1;
+    nativeMailbox?.reset();
     grants.clear();
     loot.clear();
   }
@@ -283,7 +319,7 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
   }
   const grants = new Map(),
     loot = new Map();
-  function nativePoll() {
+  function nativePoll(readFileSync = readNativeFile) {
     if (!controlled || !ready || !connection) return;
     pollMod();
     const now = performance.now();
@@ -312,6 +348,7 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     const message = readScene(input, connection);
     if (!message || message.seq === nativeSeq) return;
     nativeSeq = message.seq;
+    nativeMailbox?.consume(connection, nativeSeq, input.length);
     if(message.restored) vitals=undefined;
     if(kits && ['medkit','medkit_army','medkit_scientic'].every(section=>message.inventory.kits?.[section]===kits[section]))
       kits=undefined;
@@ -383,6 +420,7 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     stash?.reset();
     scene = connection = lastScene = undefined;
     nativeSeq = -1;
+    nativeMailbox?.reset();
     grants.clear();
     loot.clear();
     session = state = clock = undefined;

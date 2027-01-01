@@ -17,6 +17,19 @@ The driver verifies executable SHA-256 `2FA2B347E2F55B1B5D6B8F3219B357400C3D41B2
 
 All three profiles preserve the stock fog volume option and record its effective configured value. Add `--fog-bypass` to run a separate baseline-sized fog comparison after the three profiles. It runs only if both baseline logs show stock fog configured on. The optional profile restores the baseline mesh and target flags, so its memory comparison isolates the fog flag.
 
+## Focused loading-draw comparison
+
+`--loading-draw` selects only two profiles on build `53154018543` from commit `4915ec6`. It expects binary SHA-256 `1ED0F03403BB745FDAE57081C6392935A4DEAA967516A70BB2410527344A4E4C`. The standard profiles and `--fog-bypass` use build `53139429043`. Choose the flag for the supplied binary. [Native loading-draw experiment](worker-load-draw.md)
+
+```powershell
+$env:TEMP=$env:TMP='E:\ZoneM\.local\temp98'
+node harness/worker-footprint.mjs --live --loading-draw --source .local/dx113-source --build .local/work358 --out .local/worker-footprint-53154018543
+```
+
+`warp-load-control` sets `ZONEM_WORKER_LOAD_DRAW=0`, and `warp-load-skip` sets it to `1`. Both use the baseline WARP offscreen surface, reduced precache, ordinary shadow meshes and stock configured fog. Each runs the same native-save combat, save and cold restore scenario. The mode runs no geometry, surface-size or fog comparisons.
+
+The report's `comparison.warp-load-skip.loadingDraw` contains `fresh` and `restore` comparisons from the respective closed logs. Each must have an eligible control draw repeated in a matching load and omitted device attempts in the candidate while retaining its initial eligible draw. The checker requires both offscreen workers to reach steady simulation and close normally, and it verifies that each load-draw log belongs to the owned native PID. The report also retains per-boot counts and memory deltas against `warp-load-control`. A valid draw count measures skipped frame attempts. Sampled process memory and the gameplay assertions provide separate evidence.
+
 ## Evidence and stop conditions
 
 The driver uses one PowerShell sampler and two instrumented native boot handles per profile. At approximately 500 ms intervals it measures private bytes and working set for the exact owned executable and process creation time. It does not enumerate other games. Sampling records startup, the first observed native population, combat and shutdown when a sample is available during that phase. A short phase can finish between samples. Peaks are sampled bounds, and process memory includes ordinary allocations beyond the DX11 resources. The report compares mesh omission with `warp`, the smaller target with `warp-mesh`, and optional fog bypass with `warp`.
@@ -27,10 +40,12 @@ The storage guard checks free space before staging and at short intervals during
 
 ## Reference comparison and verification
 
-- CoP `xrEngine/device.cpp::CRenderDevice::End` reduces precache and releases its resources on the final tick. The native dedicated match build has a separate render path. Neither those match paths nor the observed memory here certify a renderer-free stock ALife worker. [Pinned references](references.md) · [Renderer skip](renderer-skip.md)
-- xrRazom's `xrEngine/device.cpp` still pairs `Begin` and `End` with the render callbacks. `xrr_mirror_spawn.cpp` delays renderer registration during precache, and `xrr_perf_probe.cpp` records optional in-engine work spans. A closed-log readiness check and an external process measurement cover different work. [Pinned references](references.md)
-- Pinned Monolith `CRenderDevice::End` preserves the last texture cleanup, light teardown and sound restoration. The existing offscreen and reduced-precache comparators check those lifecycle boundaries while the geometry comparator measures alternate buffer descriptors. The native-save harness still verifies actual combat and stock save recovery. [Offscreen experiment](worker-offscreen.md) · [Precache experiment](worker-precache.md) · [Fog experiment](worker-renderer-fog.md)
+- CoP `CApplication::LoadDraw` brackets the standalone loading pass with `Begin` and `End`, and `CRenderDevice::End` releases resources on the final precache tick. For the worker comparison, preserve ordinary precache and measure recurring standalone frames separately. [CoP loading draw](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrEngine/x_ray.cpp#L1214-L1228) · [Renderer skip](renderer-skip.md)
+- xrRazom retains the standalone loading pass. Its `xrr_mirror_spawn.cpp` also delays renderer registration during precache, and `xrr_perf_probe.cpp` records optional in-engine work spans. The footprint harness pairs closed-log frame evidence with external process samples. [xrRazom loading draw](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrEngine/x_ray.cpp#L1605-L1621) · [Pinned references](references.md)
+- Monolith retains the standalone pass and uses `CRenderDevice::End` for final texture cleanup, light teardown and sound restoration. The new footprint pair uses the loading-draw markers for both boots alongside the existing offscreen and reduced-precache gates. Native-save still checks combat and stock save recovery separately. [Monolith loading draw](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrEngine/x_ray.cpp#L1598-L1614) · [Offscreen experiment](worker-offscreen.md) · [Precache experiment](worker-precache.md)
 
 `node --test test/worker-footprint.test.mjs test/worker-offscreen.test.mjs test/worker-precache.test.mjs test/worker-renderer-fog.test.mjs test/worker-fast-geometry.test.mjs` passed 13 tests. The private sampler was also exercised against an owned PowerShell process. No game was launched while adding the driver. Native memory and both boot results remain to be measured with the command above.
+
+The loading-draw follow-up passed 16 offline tests, including both build pins, profile isolation, owned PID matching and distinct closed log fixtures for fresh and restore. The supplied build compiled in CI. Native frame counts and footprint deltas for the focused pair remain pending.
 
 Before follow-ups, recheck both multiplayer references and pinned Monolith under [AGENTS.md](../AGENTS.md). Keep the worker assets, executable, license and native evidence in the disposable private roots.

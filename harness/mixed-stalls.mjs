@@ -16,7 +16,7 @@ const integer = (n) => Number.isSafeInteger(n) && n >= 0;
 const rounded = (n) => Math.round(n*1000)/1000;
 const window = (fromMs,toMs) => ({ fromMs,toMs });
 
-async function* records(path,signal) {
+export async function* readMixedTraceRecords(path,signal) {
   const stat = await lstat(path);
   if (!stat.isFile()) throw Error('Use a regular mixed-soak.ndjson file');
   if (!stat.size) return;
@@ -205,6 +205,13 @@ export async function analyzeMixedStalls(path,{ gapMs = 2000,limit = 12,signal }
     }
     if (run.tick>stats.tick || run.overruns>stats.overruns || run.maxTickMs>stats.maxTickMs)
       throw Error('Server counters reset without a new epoch on line '+number);
+    const pid=row.controllerProcess?.pid;
+    if (integer(pid) && pid>0 && !run.controllerPidAmbiguous) {
+      if (run.controllerPid && run.controllerPid!==pid) {
+        run.controllerPidAmbiguous=true;
+        delete run.controllerPid;
+      } else run.controllerPid=pid;
+    }
     const base={ epoch,firstEpoch:epoch,phase:row.phase,observedAtMs:at,
       observedWindow:window(run.lastAtMs ?? null,at),possibleWindow:window(run.lastAtMs ?? null,at) };
     if (run.overruns!==undefined && stats.overruns>run.overruns) {
@@ -262,7 +269,7 @@ export async function analyzeMixedStalls(path,{ gapMs = 2000,limit = 12,signal }
     for (const h of row.humans) observeHuman(row,h);
   }
 
-  for await (const record of records(path,signal)) {
+  for await (const record of readMixedTraceRecords(path,signal)) {
     number=record.number;
     if (record.partial) { report.partialLine=true; continue; }
     const { row }=record;
