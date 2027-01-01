@@ -5,14 +5,20 @@ import path from 'node:path';
 const root=path.resolve(process.argv[2]);
 const read=name=>fs.readFileSync(path.join(root,name),'utf8').trim();
 const log=line=>fs.appendFileSync(path.join(root,'timeline.log'),new Date().toISOString()+' '+line+'\n');
-if(!fs.existsSync(path.join(root,'.property-stand')) || process.argv[3]!=='--allow-lan-49379') throw Error('Dedicated property test stand and explicit UDP approval required');
+if(read('.property-stand')!=='disposable' || process.argv[3]!=='--allow-lan-49379') throw Error('Dedicated property test stand and explicit UDP approval required');
 const game='AnomalyCoopDX11AVX.exe';
+const save=process.argv.find(x=>x.startsWith('--save='))?.slice(7)??'last';
+if(save!=='last'&&(!/^coop_auto_[a-z0-9_-]+$/i.test(save)||!process.argv.includes('--resume')||
+  !['.scoc','.scop'].every(ext=>fs.existsSync(path.join(root,'appdata_server','savedgames',save+ext)))))throw Error('Unknown stand autosave');
+const clock=path.join(root,'appdata_server','property-clock.enabled');
+if(process.argv.includes('--isolate-clock'))fs.writeFileSync(clock,'test world only');
+else if(fs.existsSync(clock))fs.unlinkSync(clock);
 let stopping=false,procs={};
 function start(role){
   const active=procs[role];
   if(stopping || active && active.exitCode===null) return;
   const host=role==='server',args=['-fsltx','fsgame_'+role+'.ltx','-silent_error_mode'];
-  if(host) args.push('-coop_dedicated','49379',...(process.argv.includes('--resume')?['-coop_load','last']:['-coop_new','-coop_stage','coop_new_world.ltx']),'-coop_hidden','-dbg');
+  if(host) args.push('-coop_dedicated','49379',...(process.argv.includes('--resume')?['-coop_load',save]:['-coop_new','-coop_stage','coop_new_world.ltx']),'-coop_hidden','-dbg');
   else args.push('-coop_nick',role,...(process.argv.includes('--resume')?[]:['-coop_autochoose','stalker']),'-coop_connect','127.0.0.1:49379');
   const p=spawn(path.join(root,role==='bravo'?'bin_bravo':'bin',game),args,{cwd:root,windowsHide:true,stdio:['pipe','pipe','pipe']});
   procs[role]=p;

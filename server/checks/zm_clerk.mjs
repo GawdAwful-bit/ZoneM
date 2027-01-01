@@ -94,6 +94,29 @@ try {
     tick(staffed) switch_clerk() assert(not bodies[12])
     map = "l02_garbage"
     tick(staffed) assert(not pins[54] and recalls[#recalls].ms == 0)
+    switch_clerk() assert(bodies[12].record == bar)
+
+    map = "l05_bar"
+    tick(staffed) switch_clerk()
+    local deadline = pins[54]
+    reject = true
+    local before_renewal = #recalls
+    tick(staffed, 1000) switch_clerk()
+    assert(#recalls == before_renewal + 1 and pins[54] == deadline and not bodies[12],
+        "a refused renewal changed the engine pin")
+    reject = false
+    tick(staffed, 1) switch_clerk()
+    assert(#recalls == before_renewal + 2 and pins[54] == now + 3000 and not bodies[12],
+        "a refused renewal delayed the retry")
+
+    map_server = false
+    local before_cleanup = #recalls
+    clerk_module.reset()
+    tick({}, 2999) switch_clerk()
+    assert(#recalls == before_cleanup and not bodies[12], "map loss tried to write or lifted the pin early")
+    tick({}, 1) switch_clerk()
+    assert(bodies[12].record == bar and bar.inventory == inventory and bar.quest == "offered",
+        "map loss prevented pin expiry from restoring the original clerk")
   `);
   console.log('ZoneM clerk coverage passed');
 } finally {

@@ -73,7 +73,7 @@ local function process(map)
         assert(s=="bar_visitors_barman_stalker_trader")
         return {id=800,alive=function() return true end}
     end
-    local barkeep={is_trade_enabled=function() return trade end,enable_trade=function() trade=true end,
+    local barkeep={alive=function() return true end,is_trade_enabled=function() return trade end,enable_trade=function() trade=true end,
         disable_trade=function() trade=false end,id=function() return 800 end,
         position=function() return vector():set(132.30,-4.745,21.0) end}
     if map and mapName=="l05_bar" then body[800]=barkeep end
@@ -93,7 +93,7 @@ local function process(map)
         local npc={trade=true,talk=true,section=function() return section end,
             disable_talk=function(self) self.talk=false end,disable_trade=function(self) self.trade=false end,
             is_trade_enabled=function(self) return self.trade end,alive=function(self) return not self.dead end,
-            position=function() return pos end,id=function() return 900 end}
+            position=function() return pos end,set_npc_position=function(_,p) pos=p end,id=function() return 900 end}
         workers[900]={id=900,section_name=npc.section,m_game_vertex_id=gv,npc=npc}
         cb.npc_on_net_spawn(npc)
         return workers[900]
@@ -143,8 +143,8 @@ local function process(map)
     env.zm_business.on_game_start()
     env.modxml_zm_business.on_xml_read()
     env.cb=cb
-    env.tick=function()
-        tick=tick+1200
+    env.tick=function(elapsed)
+        tick=tick+(elapsed or 1200)
         if map then
             for id,n in pairs(leaving) do
                 leaving[id]=n-1
@@ -226,11 +226,15 @@ assert(act(1,"price",{unit=1003}))
 assert(not act(2,"purchase",{unit=1}))
 busy=true
 local before=teleports
+local requested_at=tick
 assert(act(1,"enter"))
 shift()
 assert(body[800] and recall and not view(1).staffed and not view(2).open and teleports==before)
 assert(not act(2,"purchase"))
-tick=tick+6000
+tick=requested_at+5999
+assert(not view(2).open,"busy-clerk handoff expired early")
+tick=tick+1
+assert(not view(2).open,"waiting on the resident map after a timeout")
 shift()
 assert(body[800] and not recall and view(2).open and teleports==before)
 busy=false
@@ -245,7 +249,8 @@ w.cb.save_state(saved)
 w=configured
 w.cb.load_state(saved)
 assert(view(1).commission==17 and view(1).till==1003)
-drop(1) m.receive(w.get()) m.tick() assert(not recall and not trade)
+drop(1) assert(not view(2).open and not act(2,"purchase"),"saved story record cannot serve")
+shift() assert(not recall and not trade and view(2).open)
 local one,last=cmd(2,"purchase",{commission=0,staffed=true}),cmd(3,"purchase")
 fail=true assert(not w.serve(2,one) and wallet.buyer==148997 and view(2).count==1) fail=false
 assert(w.serve(2,one) and not w.serve(3,last) and not w.serve(2,one))
@@ -256,6 +261,7 @@ join=true w.cb.save_state(state) assert(not state.zm_business_v1) join=false
 w.cb.save_state(state)
 w=process(false) w.cb.load_state(state)
 connect(4,"owner")
+assert(not view(2).open) shift() assert(view(2).open)
 assert(view(4).commission==0 and view(4).till==1834 and view(4).fees==170 and view(4).count==0)
 local withdraw=cmd(4,"withdraw")
 assert(w.serve(4,withdraw) and not w.serve(4,withdraw) and wallet.owner==101834 and view(4).till==0)
@@ -268,13 +274,21 @@ assert(wallet.owner==100834)
 add(26,4) assert(act(4,"stock",{item=26,unit=200}))
 assert(act(2,"purchase"))
 add(27,4) assert(act(4,"stock",{item=27}))
+for n=40,44 do add(n,4) assert(act(4,"stock",{item=n})) end
 drop(4) wall=wall+21*86400-1 w.tick() assert(view(2).state=="occupied")
 wall=wall+1 w.tick() assert(view(2).state=="available")
 m.receive(w.get()) m.tick() assert(trade and not recall)
 assert(act(2,"buy") and view(2).till==0 and view(2).count==0)
 assert(not view(2).hireable and not act(2,"hire") and not act(2,"dismiss"))
-connect(5,"owner") w.tick() w.tick()
-assert(delivered[5]==1 and wallet.owner==101034)
+connect(5,"owner")
+fail=true w.tick()
+assert(not delivered[5] and wallet.owner==101034,"returns credit the old till once when item delivery fails")
+fail=false w.tick()
+assert(delivered[5]==4 and wallet.owner==101034,"retry returns only one batch")
+drop(5) connect(5,"different owner") w.tick()
+assert(delivered[5]==4 and wallet["different owner"]==150000,"returns follow the old identity, not the recycled peer")
+drop(5) connect(5,"owner") w.tick() w.tick()
+assert(delivered[5]==6 and wallet.owner==101034,"old owner receives remaining stock once after reconnect")
 site="rostok_east_yard"
 body[105].pos=point(w.zm_sites.sites[site].outside)
 assert(not act(5,"buy",{name="%%c[red]"}))
@@ -303,6 +317,9 @@ assert(not view(2).open and not act(2,"purchase"))
 body[102].pos=point({20,0,20})
 shift() assert(spawned==0)
 body[102].pos=point(yard.outside)
+body[403]={id=function() return 403 end,position=function() return point(yard.entry) end}
+m.tick() assert(spawned==0,"spawned a worker inside a downed actor")
+body[403]=nil
 m.tick() m.tick()
 local report=m.report()
 assert(spawned==1 and not body[900].trade and not body[900].talk)
@@ -311,7 +328,25 @@ w.hear(report,1) assert(not view(2).open)
 w.hear(report,5) assert(view(2).open)
 body[900].dead=true shift() assert(not view(2).open)
 body[900].dead=false shift() assert(view(2).open)
-tick=tick+6000 assert(not view(2).open)
+body[900]:set_npc_position(point(yard.outside))
+shift() assert(not view(2).open)
+body[403]={id=function() return 403 end,position=function() return point(yard.entry) end}
+shift() assert(body[900]:position().x==yard.outside[1],"moved worker onto a bystander")
+body[403]=nil
+shift() shift()
+assert(view(2).open and body[900]:position().x==yard.entry[1],"displaced clerk did not return")
+local initial_shift=m.report()
+tick=tick+4000
+assert(view(2).open)
+m.tick(0)
+local renewed_shift=m.report()
+assert(renewed_shift.duty[site]==initial_shift.duty[site] and renewed_shift.tick>initial_shift.tick,
+    "a stable shift still needs a changed heartbeat")
+w.hear(renewed_shift,5)
+tick=tick+4999
+assert(view(2).open,"refreshed worker lease expired early")
+tick=tick+1
+assert(not view(2).open,"unrefreshed worker lease stayed open at its deadline")
 shift()
 assert(act(2,"purchase",{staffed=true,commission=0}) and view(2).count==1)
 local resume={}
@@ -341,8 +376,20 @@ assert(act(6,"enter"))
 w.entry_hear(ready,5) assert(teleports==before,"old clearance accepted for new entry")
 finish_entry(6)
 body[106].pos=point(yard.outside) shift() assert(body[900] and spawned==1)
+local before_disconnect=teleports
+assert(act(6,"enter"))
+for _=1,4 do m.receive(w.get()) m.tick() end
+local disconnect_ready=m.entry_report()
+assert(disconnect_ready[site] and not body[900] and teleports==before_disconnect)
+drop(6)
+w.entry_hear(disconnect_ready,5)
+assert(teleports==before_disconnect,"disconnected owner was admitted")
+shift()
+assert(body[900] and spawned==1 and view(2).open,"disconnect during handoff failed to resume the original worker")
+connect(6,"owner") body[106].pos=point(yard.outside)
 local stale=m.report()
 assert(act(6,"dismiss") and not act(6,"dismiss") and not act(2,"purchase"))
+local late=workers[900]
 writes=false shift() assert(released==0 and not view(2).open)
 writes=true shift() assert(released==1 and not workers[900])
 assert(act(6,"hire"))
@@ -352,6 +399,10 @@ assert(act(2,"purchase") and view(6).till==1001 and view(6).fees==170)
 w.zm_estate.policy().business_tax=1 w.tick()
 drop(6) wall=wall+21*86400 w.tick() shift()
 assert(released==2 and not workers[900] and view(2).state=="available")
+shift()
+workers[900]=late
+tick=tick+11000 shift()
+assert(not workers[900] and released==3,"dismissed clerk leaked into a later map transfer")
 assert(act(2,"buy",{name="New shop"}) and not view(2).hired and not view(2).open)
 shift() assert(spawned==2)
 w.cb.load_state({zm_business_v1={v=8}}) assert(not w.serve(5,request))

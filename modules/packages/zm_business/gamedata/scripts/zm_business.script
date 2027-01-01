@@ -152,7 +152,7 @@ local function serve(peer,a)
     local owner=d and players[d.owner]
     local entering=entries[a.id] and pending_entry(a.id,d,owner,owner==p and pos or position(owner,h))
     local clerk=not human and not entering and
-        (hired and zm_workers.available(a.id,revision) or clerk_present(h)) or false
+        ((hired or h.clerk) and zm_workers.available(a.id,revision) or not d and clerk_present(h)) or false
     if a.op=="view" then
         local view=zm_estate.terms({state=not d and "available" or mine and "mine" or "occupied",
             name=d and d.name or h.name,price=h.price,revision=revision,staffed=human},"business",d)
@@ -200,6 +200,7 @@ local function permissions()
         if d and not d.review then
             out[id]={peer=p and p.id or -1,avatar=p and p.avatar_id or -1,staffed=staffed(d,h,players)}
             if h.worker and d.hired then out[id].hire=book.revision[id] end
+            if h.clerk then out[id].resident=book.revision[id] end
             if order then out[id].enter=order.serial end
         end
     end
@@ -236,7 +237,7 @@ local function entry_clear(h,avatar)
     if not level.iterate_nearest then return false end
     local clear=true
     level.iterate_nearest(entry,1.5,function(obj)
-        if obj:id()~=avatar and (IsStalker(obj) or IsMonster(obj)) then
+        if obj:id()~=avatar and (IsStalker(obj) or IsMonster(obj) or (IsActor and IsActor(obj))) then
             local p=obj:position()
             if (p.x-entry.x)^2+(p.z-entry.z)^2<0.9^2 and math.abs(p.y-entry.y)<1.5 then
                 clear=false
@@ -284,7 +285,7 @@ local function map_update(now)
         end
     end
     zm_clerk.update(sites,human)
-    zm_workers.update(sites,grants,human,now)
+    zm_workers.update(sites,grants,human,now,entry_clear,clerk_id)
     entry_ready={}
     for id,check in pairs(entry_checks) do
         local row=waiting[id]

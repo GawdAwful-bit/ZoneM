@@ -9,7 +9,7 @@ Face the door and press **Use** twice within six seconds to buy. The purchase in
 | Home | Level | Outside (X, Y, Z) | RU | Repair pieces |
 |---|---|---|---:|---:|
 | Rookie Village West | l01_escape | -207.9, -20.27, -158.9 | 25,000 | 19 |
-| Swamp Village Ruins - North Cottage | k00_marsh | -30.1, 0.77, 308.7 | 25,000 | 32 |
+| Swamp Village Ruins - North Cottage | k00_marsh | -30.1, 0.77, 308.7 | 25,000 | 33 |
 | Garbage Train Depot - Upper Loft | l02_garbage | -109.2, 6.08, 11.9 | 25,000 | 9 |
 | Dark Valley - Detached Bunkhouse | l04_darkvalley | 63, 0.05, -18.2 | 25,000 | 6 |
 | Dark Valley - Forward Caretaker Cabin | l04_darkvalley | 98.7, 0.28, -79.8 | 25,000 | 5 |

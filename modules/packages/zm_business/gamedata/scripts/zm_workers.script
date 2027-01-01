@@ -30,7 +30,7 @@ function register(sites)
         if not lid or type(t)~="table" then return end
         local map=alife():level_name(lid)
         for id,h in pairs(sites) do
-            if h.worker and h.map==map then
+            if (h.worker or h.clerk) and h.map==map then
                 local revision=type(t.duty)=="table" and t.duty[id]
                 shifts[id]=type(revision)=="number" and {revision=revision,until_ms=time_global()+LEASE_MS} or nil
             end
@@ -79,11 +79,17 @@ local function spawn(sim,h,r)
     end
 end
 
-local function update_site(id,h,row,human,now)
+local function update_site(id,h,row,human,now,clear)
     local sim=alife()
     local r=records[id] or {}
     records[id]=r
     local revision=row and row.hire
+    -- A late transfer can arrive after an empty initial scan. Recheck only
+    -- until it is accounted for, never by walking ALife every frame.
+    if not revision and not r.id and now>=(r.rescan or 0) then
+        r.scanned=false
+        r.rescan=now+10000
+    end
     local se=find(sim,h,r)
     if not revision then
         if se and coop_mode.writes(se.id) then
@@ -93,31 +99,52 @@ local function update_site(id,h,row,human,now)
         end
         return
     end
-    if not se and not human and now>=(r.retry or 0) then
+    if not se and not human and now>=(r.retry or 0) and clear(h) then
         r.retry=now+2000
         se=spawn(sim,h,r)
         if se then r.id=se.id end
     end
     if not se or not coop_mode.writes(se.id) then return end
     local on=not human
+    if on and not r.on and not level.object_by_id(se.id) and not clear(h) then return end
     if r.on~=on then
         sim:set_switch_offline(se.id,true)
         sim:set_switch_online(se.id,on)
         r.on=on
     end
-    if not on then return end
+    if not on then r.displaced=nil return end
     local npc=level.object_by_id(se.id)
-    if npc and npc:alive() and zm_estate.inside(npc:position(),h) then
+    if not npc or not npc:alive() then r.displaced=nil return end
+    if not zm_estate.inside(npc:position(),h) then
+        -- Rejoining actors can displace a worker from a narrow counter.
+        -- Let pathing settle and never move the clerk onto an occupied spot.
+        r.displaced=r.displaced or now
+        if now-r.displaced>=1200 and clear(h,se.id) then
+            local pos=vector():set(unpack(h.entry))
+            npc:set_npc_position(pos)
+            se.position=pos
+            r.displaced=now
+        end
+    else
+        r.displaced=nil
         if npc:is_trade_enabled() then npc:disable_trade() end
         ready[id]=revision
     end
 end
 
-function update(sites,grants,human,now)
+function update(sites,grants,human,now,clear,story_id)
     ready={}
     for id,h in pairs(sites) do
         if h.worker and h.map==level.name() then
-            update_site(id,h,grants[id],human[id],now)
+            update_site(id,h,grants[id],human[id],now,clear)
+        elseif h.clerk and h.map==level.name() and grants[id] and not human[id] then
+            -- A living story record persists while the Barkeep is recalled.
+            -- Only his actual return to this counter permits sales.
+            local se=get_story_se_object(story_id(h))
+            local npc=se and level.object_by_id(se.id)
+            if npc and npc:alive() and zm_estate.inside(npc:position(),h) then
+                ready[id]=grants[id].resident
+            end
         end
     end
 end

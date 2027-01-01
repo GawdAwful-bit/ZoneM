@@ -8,6 +8,64 @@ local function status()
     local p,v=db.actor:position(),device().cam_dir
     return string.format("%s %.2f %.2f %.2f look %.2f %.2f %.2f",level.name(),p.x,p.y,p.z,v.x,v.y,v.z)
 end
+local shot
+local function bullet(phase,b)
+    if not shot or b.parent_id~=db.actor:id() or time_global()-shot.time>1500 then return end
+    local target=b.target_id and b.target_id~=65535 and level.object_by_id(b.target_id)
+    local p=b.position
+    record(string.format("bullet %s %s %s %s %s %.3f %.3f %.3f %.3f %.3f",shot.id,phase,tostring(b.bullet_id),target and target:section() or "-",tostring(b.material),p.x,p.y,p.z,b.distance,b.speed))
+end
+local function locker(h,op,section,out)
+    local pos=vector():set(unpack(h.locker))
+    local box,n=nil,0
+    level.iterate_nearest(pos,1.25,function(o)
+        if o:section()=="zm_home_box" then box,n=o,n+1 end
+    end)
+    if n~=1 then out("boxes="..n.." "..status()) return end
+    local a,b,from,to,item=0,0
+    db.actor:iterate_inventory(function(_,o)
+        if o:section()==section then
+            a=a+1
+            if op=="deposit" then from,to,item=db.actor,box,o end
+        end
+    end,nil)
+    box:iterate_inventory_box(function(_,o)
+        if o:section()==section then
+            b=b+1
+            if op=="retrieve" then from,to,item=box,db.actor,o end
+        end
+    end,box)
+    local key=item and coop.to_host_id(item:id())
+    if item then from:transfer_item(item,to) end
+    out(string.format("boxes=1 bag=%d stored=%d item=%s box=%s distance=%.2f %s",a,b,tostring(key),tostring(coop.to_host_id(box:id())),db.actor:position():distance_to(pos),status()))
+end
+local function sweep(h,out)
+    local p=vector():set(unpack(h.entry))
+    local gaps,totals={},{}
+    for _,height in ipairs({.45,1.05,1.55,2.10}) do
+        p.y=h.entry[2]+height
+        local c=0
+        for deg=0,358,2 do
+            local a=math.rad(deg)
+            local dir=vector():set(math.cos(a),0,math.sin(a))
+            local len=0
+            while len<18 do
+                len=len+.1
+                local x,z=p.x+len*dir.x,p.z+len*dir.z
+                if x<h.low[1]-1.4 or x>h.high[1]+1.4 or z<h.low[3]-1.4 or z>h.high[3]+1.4 then break end
+            end
+            local hit=rq_result()
+            local start=vector():set(p.x+dir.x*len,p.y,p.z+dir.z*len)
+            if not level.ray_pick(p,dir,len,rq_target.rqtBoth,hit,db.actor) and
+                not level.ray_pick(start,vector():set(-dir.x,0,-dir.z),len,rq_target.rqtBoth,hit,db.actor) then
+                c=c+1
+                gaps[#gaps+1]=height.."@"..deg
+            end
+        end
+        totals[#totals+1]=c
+    end
+    out("clear="..table.concat(totals,",").." angles="..table.concat(gaps,","))
+end
 local function act(cmd)
     local t={}
     for s in cmd:gmatch("%S+") do t[#t+1]=s end
@@ -20,6 +78,33 @@ local function act(cmd)
     if op=="shot" then out(status()) get_console():execute("screenshot property") return end
     local h=zm_properties.homes[id] or zm_sites.sites[id]
     if not h or h.map~=level.name() then out("wrong map "..status()) return end
+    if op=="deposit" or op=="retrieve" or op=="locker" then locker(h,op,t[4] or "bread",out) return end
+    if op=="sweep" then sweep(h,out) return end
+    if op=="roof" then
+        local point=vector():set(unpack(h[t[4] or "entry"]))
+        point.y=point.y+1.4
+        local r=rq_result()
+        local ok=level.ray_pick(point,vector():set(0,1,0),12,rq_target.rqtBoth,r,db.actor)
+        out("ceiling="..tostring(ok and point.y+r.range or false).." "..status()) return
+    end
+    if op=="clock" then out(level.get_time_hours().." "..level.get_time_minutes().." "..status()) return end
+    if op=="fire" then
+        local a,b=vector():set(unpack(h.outside)),vector():set(unpack(h.entry))
+        local height=tonumber(t[4]) or 1.2
+        a.y,b.y=b.y+height,b.y+height
+        if id=="rookie_west" and t[4]=="roof" then
+            a,b=vector():set(-199.29,-13.38,-156.51),vector():set(-199.29,-18.63,-156.51)
+        elseif id=="swamp_village_north_cottage" and t[4]=="corner" then
+            b.y=h.entry[2]+1.55
+            a=vector():set(b.x+8.8*math.cos(math.rad(314)),b.y,b.z+8.8*math.sin(math.rad(314)))
+        end
+        local dir=vector():set(b.x-a.x,b.y-a.y,b.z-a.z):normalize()
+        local result=rq_result()
+        local r=level.ray_pick(a,dir,a:distance_to(b),rq_target.rqtBoth,result,db.actor)
+        shot={id=nonce,time=time_global()}
+        level.add_bullet({pos=a,dir=dir,speed=700,power=.001,impulse=.001,sender=db.actor:id(),hit_type=hit.fire_wound,max_dist=a:distance_to(b)+.25,ammo_sect="ammo_5.56x45_fmj",air_resistance=.2})
+        out("ray="..tostring(r and result.range or false).." range="..a:distance_to(b)) return
+    end
     if op=="look" then
         local p=db.actor:position()
         local q=h[t[4]] or h.door or h.counter
@@ -69,7 +154,22 @@ local function act(cmd)
     end)
     if not ok then out("refused "..tostring(why)) end
 end
+local configured=false
+local function isolate_clock()
+    if configured or not coop_mode.decides_world() or coop_mode.actor_is_player() then return end
+    local f=io.open(getFS():update_path("$app_data_root$","property-clock.enabled"),"r")
+    if not f then configured=true return end
+    f:close()
+    configured=true
+    for _,name in ipairs({"emission_state","psi_storm_state"}) do
+        local ok,why=coop_game_settings.operator_set("o|alife/event/"..name,"false",0)
+        printf("[property] clock %s %s",tostring(ok),tostring(why))
+    end
+    if surge_manager.is_started() then surge_manager.stop_surge() end
+    if psi_storm_manager.is_started() then psi_storm_manager.stop_psi_storm() end
+end
 local function tick()
+    if not configured and coop_mode.decides_world() then isolate_clock() end
     if time_global()<next_tick or not db.actor or not coop_mode.actor_is_player() then return end
     next_tick=time_global()+160
     if not dir then
@@ -86,4 +186,6 @@ local function tick()
 end
 function on_game_start()
     RegisterScriptCallback("actor_on_update",tick)
+    RegisterScriptCallback("bullet_on_impact",function(b) if dir then pcall(bullet,"impact",b) end end)
+    RegisterScriptCallback("bullet_on_remove",function(b) if dir then pcall(bullet,"end",b) end end)
 end

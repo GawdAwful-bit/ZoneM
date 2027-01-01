@@ -1,0 +1,113 @@
+-- The map owns only these add-on panels. Static level geometry and original
+-- doors, windows, quest spawns and inventories are never rewritten.
+local ids,scanned,after={},false,0
+local kinds={door=true,shutter=true,cladding=true,beam=true,patch=true}
+
+function reset()
+    ids,scanned,after={},false,0
+end
+
+function validate(h)
+    for _,r in ipairs(h.repairs or {}) do
+        assert(kinds[r[1]] and #r==6,"Unknown home repair")
+        for i=2,6 do assert(type(r[i])=="number" and r[i]==r[i],"Invalid home repair") end
+        for i=1,3 do
+            assert(r[i+1]>=h.low[i]-1.5 and r[i+1]<=h.high[i]+1.5,"Repair outside home")
+        end
+    end
+end
+
+local function matches(se,r,map)
+    if not se or se:section_name()~="zm_home_"..r[1] then return false end
+    local p=se.position
+    return coop_util.level_of_gvid(se.m_game_vertex_id,true)==map
+        and (p.x-r[2])^2+(p.y-r[3])^2+(p.z-r[4])^2<0.12^2
+end
+
+local function discover(sim,houses,map)
+    ids={}
+    for id,h in pairs(houses) do
+        if h.map==map and h.repairs then ids[id]={} end
+    end
+    if next(ids) then
+        sim:iterate_objects(function(se)
+            local section=se:section_name()
+            if not kinds[section:match("^zm_home_(.+)$")] then return end
+            for id,row in pairs(ids) do
+                for i,r in ipairs(houses[id].repairs) do
+                    if matches(se,r,map) then row[i]=se.id end
+                end
+            end
+        end)
+    end
+    scanned=true
+end
+
+local function nearby(h)
+    local actors={}
+    for _,p in ipairs(coop_util.players()) do
+        local a=p.avatar_id and level.object_by_id(p.avatar_id)
+        if a and p.level and alife():level_name(p.level)==h.map then
+            local pos=a:position()
+            if (pos.x-h.door[1])^2+(pos.z-h.door[3])^2<65^2 then actors[#actors+1]=a end
+        end
+    end
+    return actors
+end
+
+-- Wait until a player standing in a gap has stepped clear of its repair.
+local spans={door={-1.3,0},beam={0,3.012},patch={-1.617,-.019},shutter={-.82,.82}}
+local function clear(r,actors)
+    local theta=math.rad(r[5])
+    local c,s=math.cos(theta),math.sin(theta)
+    local span=spans[r[1]]
+    for _,a in ipairs(actors) do
+        local p=a:position()
+        local x,z=p.x-r[2],p.z-r[4]
+        local u,v=x*c+z*s,z*c-x*s
+        -- A player on the floor below a flat ceiling must not prevent it
+        -- from loading. Still defer while the actor intersects the board.
+        if r[1]=="cladding" and r[6]==0 then
+            if p.y>r[3]-2.1 and p.y<r[3]+.2 and math.abs(v)<3 and math.abs(u)<1.3 then return false end
+        elseif math.abs(p.y-r[3])<3 then
+            if span then
+                if math.abs(v)<.55 and u>span[1]-.4 and u<span[2]+.4 then return false end
+            elseif math.abs(v)<3 and math.abs(u)<.55 then
+                return false
+            end
+        end
+    end
+    return true
+end
+
+function update(houses,grants,now)
+    if now<after then return end
+    after=now+1000
+    local sim,map=alife(),level.name()
+    if not scanned then discover(sim,houses,map) end
+    for id,row in pairs(ids) do
+        local h=houses[id]
+        local actors=grants[id] and nearby(h)
+        for i,r in ipairs(h.repairs) do
+            local se=row[i] and sim:object(row[i])
+            if not matches(se,r,map) then
+                row[i]=nil
+                if actors and actors[1] and clear(r,actors) then
+                    local pos=vector():set(r[2],r[3],r[4])
+                    local vertex=level.vertex_id(pos)
+                    if not vertex or vertex==4294967295 then vertex=level.vertex_id(vector():set(unpack(h.entry))) end
+                    if vertex and vertex~=4294967295 then
+                        local obj=alife_create("zm_home_"..r[1],pos,vertex,actors[1]:game_vertex_id())
+                        if obj then
+                            row[i]=obj.id
+                            obj.angle=vector():set(0,math.rad(r[5]),math.rad(r[6]))
+                        end
+                    end
+                end
+            elseif not grants[id] and coop_mode.writes(se.id) then
+                alife_release(se)
+                row[i]=nil
+            end
+        end
+    end
+end

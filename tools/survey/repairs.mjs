@@ -17,6 +17,7 @@ const panels=Array.from(script.split("rookie_west = {")[1].split("repairs = {")[
       assert.equal(heading,90);
       return [0,x,z-1.30,z,y,y+2.45];
     }
+    if(kind==='cladding' && bank===0) return null; // Roof panels are checked in security.mjs.
     if(kind==='cladding'){
       assert.equal(heading,-90);assert.equal(bank,-90);
       return [2,z,x-2.471,x+2.450,y-.776,y+.742];
@@ -26,7 +27,7 @@ const panels=Array.from(script.split("rookie_west = {")[1].split("repairs = {")[
     assert.equal(kind,'shutter');
     const p=heading===0?x:z;
     return [heading===0?2:0,heading===0?z:x,p-.69,p+.69,y+.026,y+1.736];
-  });
+  }).filter(Boolean);
 const model=shell(dir,[-206,-20.5,-166],[-195,-17,-156]);
 const walls=[[0,-205.9,-166,-156],[0,-195.3,-166,-156],[2,-166.15,-205.8,-195.4],[2,-156,-205.8,-195.4]];
 for(const [axis,at,from,to] of walls) {
