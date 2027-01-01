@@ -734,9 +734,9 @@ test('the owner checkpoint path keeps both fingerprints and never runs death on 
   assert.equal(report.outcome, 'passed');
   const { lineage, authority, handoff } = report.reconciliation;
   assert.deepEqual(lineage.phases, ['restoredOwner', 'arrival', 'exported', 'cold', 'advancing']);
-  assert.equal(handoff.status, 'verified-descendant-only');
+  assert.equal(handoff.status, 'adopted-fresh-descendant');
   assert.equal(authority.cloneAuthorized, false);
-  assert.equal(authority.revision, 2);
+  assert.equal(authority.revision, 3);
   assert.deepEqual(killings, ['cordon-worker']);
   assert.equal(transfers.length, 0);
   assert.equal(active.size, 0);

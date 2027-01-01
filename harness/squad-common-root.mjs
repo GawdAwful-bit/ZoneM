@@ -677,13 +677,34 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
         const cold = await boot(receiver, garbage, id);
         requireEvidence(![ownerNode, cloneNode, resumed].some(node => node.epoch === cold.epoch), 'Receiver reused a worker epoch');
         const first = await inspect(cold, garbage, 'cold');
-        await inspect(cold, garbage, 'advancing', first.frame.sequence);
+        const last = await inspect(cold, garbage, 'advancing', first.frame.sequence);
+        cold.observerRequest = `${cold.epoch} ${tag} ${id}\n`;
+        writeFileSync(join(cold.host.dir, 'squad-common-owner-observer.txt'), cold.observerRequest, { flag: 'wx' });
         await stop(cold);
-        requireEvidence(sameGeneration(manifest, checkpoint(ownerNode.directory)), 'Owner checkpoint changed during verification');
+        requireEvidence(sameGeneration(manifest, checkpoint(ownerNode.directory)) &&
+          sameGeneration(saved.staged, checkpoint(receiver, garbage)), 'Checkpoint changed during owner verification');
         const state = verifyAuthority();
+        const target = authority.worker(garbage, receiver);
+        requireEvidence(target.world !== clone.world, 'Receiver must be independent of the stale control');
+        const digest = ({ frame, items, inventory }) => createHash('sha256').update(JSON.stringify([
+          frame.commander, frame.members, items, inventory.squad, inventory.members,
+        ])).digest('hex');
+        const source = { worker: owner, state: 'retired', native: manifest.sha256, marshal: manifest.companion.sha256,
+          squad: roster, dead: [...state.dead], evidence: digest(reconciliation.ownerAfterDeath) };
+        const destination = { worker: target, state: 'verified-cold', native: saved.staged.sha256, marshal: saved.staged.companion.sha256,
+          squad: roster, dead: last.frame.members.filter(m => !m.alive).map(m => memberTags.get(m.id)), evidence: digest(last),
+          originNative: copied.sha256, originMarshal: copied.companion.sha256, first: first.frame.sequence, last: last.frame.sequence };
+        requireEvidence(digest(first) === destination.evidence && authority.adoptCheckpoint(tag, { source, destination,
+          expectedRevision: state.revision }), 'New checkpoint did not match the retiring owner');
+        authority.close();
+        authority = openSquadAuthority(path);
+        const current = authority.observeRoster(tag, target, []);
+        requireEvidence(!authority.observeRoster(tag, owner, []) && !authority.observeRoster(tag, clone, []) &&
+          current?.revision === 3 && current.dead.size === 1 && current.dead.has(deadTag) &&
+          authority.worker(garbage, receiver).world === target.world, 'Descendant did not retain sole authority after reopening');
         saved.control = { original: originalControl.stem, retainedWorld: clone.world };
-        reconciliation.authority = { revision: state.revision, owner: state.owner, dead: [...state.dead], cloneAuthorized: false };
-        reconciliation.handoff = { status: 'verified-descendant-only', ownerAndCloneMatch: false };
+        reconciliation.authority = { revision: current.revision, owner: current.owner, dead: [...current.dead], cloneAuthorized: false };
+        reconciliation.handoff = { status: 'adopted-fresh-descendant', ownerAndCloneMatch: false, source, destination };
         reconciliation.outcome = 'passed';
         delete reconciliation.latest;
         delete reconciliation.latestRaw;

@@ -72,6 +72,14 @@ export function openSquadAuthority(path) {
       squad_id TEXT NOT NULL REFERENCES squad_authority(id)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS squad_deaths_by_group ON squad_deaths(squad_id)`);
+    db.exec(`CREATE TABLE IF NOT EXISTS squad_checkpoint_moves (
+      squad_id TEXT NOT NULL REFERENCES squad_authority(id), revision INTEGER NOT NULL,
+      source_world TEXT NOT NULL UNIQUE REFERENCES squad_workers(world),
+      destination_world TEXT NOT NULL UNIQUE REFERENCES squad_workers(world),
+      source_native TEXT NOT NULL, source_marshal TEXT NOT NULL, staged_native TEXT NOT NULL,
+      staged_marshal TEXT NOT NULL, evidence TEXT NOT NULL,
+      PRIMARY KEY (squad_id, revision)
+    ) STRICT`);
     const casualties = db.prepare('SELECT member_id FROM squad_deaths WHERE squad_id = ? ORDER BY member_id');
     const retire = db.prepare('INSERT INTO squad_deaths(member_id, squad_id) VALUES (?, ?)');
     const advance = db.prepare(`UPDATE squad_authority SET revision = revision + 1
@@ -153,6 +161,53 @@ export function openSquadAuthority(path) {
           }
         } else if (lookup.get(id)?.revision !== observed.revision) return;
         return { ...observed, dead };
+      },
+      // Private server adapter only. The caller has stopped the owner, loaded
+      // a fresh copy, verified the native outcome twice and closed that copy.
+      // Independent worlds still cannot take a squad with recorded deaths.
+      adoptCheckpoint(id, { source, destination, expectedRevision } = {}) {
+        const from = checkedWorld(source?.worker), to = checkedWorld(destination?.worker);
+        const valid = proof => proof?.squad?.id === id && Array.isArray(proof.dead) &&
+          proof.dead.length > 0 && proof.dead.every(tag) && digest(proof.evidence) &&
+          digest(proof.native) && digest(proof.marshal) && proof.native !== proof.marshal;
+        if (!tag(id) || !valid(source) || !valid(destination) ||
+            from.level === to.level || from.world === to.world ||
+            !Number.isSafeInteger(expectedRevision) || expectedRevision < 2 ||
+            source.state !== 'retired' || destination.state !== 'verified-cold' ||
+            destination.originNative !== source.native || destination.originMarshal !== source.marshal ||
+            source.evidence !== destination.evidence || source.native === destination.native ||
+            !Number.isSafeInteger(destination.first) || destination.first < 1 ||
+            !Number.isSafeInteger(destination.last) || destination.last <= destination.first) return false;
+        const roster = JSON.stringify(checkedSquad(source.squad));
+        if (roster !== JSON.stringify(checkedSquad(destination.squad))) return false;
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          const current = inspect(id);
+          const dead = JSON.stringify(casualties.all(id).map(row => row.member_id));
+          const known = db.prepare('SELECT 1 FROM squad_workers WHERE level=? AND world=?');
+          if (!current || current.transfer || !sameWorld(from, current.owner) || current.revision !== expectedRevision ||
+              current.revision >= Number.MAX_SAFE_INTEGER || JSON.stringify(current.squad) !== roster ||
+              !known.get(from.level, from.world) || !known.get(to.level, to.world) ||
+              dead !== JSON.stringify([...source.dead].sort()) || dead !== JSON.stringify([...destination.dead].sort()) ||
+              db.prepare('SELECT 1 FROM squad_authority WHERE id <> ? AND (owner_world IN (?,?) OR destination_world IN (?,?))')
+                .get(id, from.world, to.world, from.world, to.world) ||
+              db.prepare('SELECT 1 FROM squad_checkpoint_moves WHERE source_world IN (?,?) OR destination_world=?')
+                .get(from.world, to.world, to.world)) {
+            db.exec('ROLLBACK');
+            return false;
+          }
+          db.prepare('INSERT INTO squad_checkpoint_moves VALUES(?,?,?,?,?,?,?,?,?)')
+            .run(id, expectedRevision + 1, from.world, to.world, source.native, source.marshal,
+              destination.native, destination.marshal, source.evidence);
+          const changed = db.prepare('UPDATE squad_authority SET owner_level=?, owner_world=?, revision=revision+1 WHERE id=? AND revision=? AND lease IS NULL')
+            .run(to.level, to.world, id, expectedRevision);
+          if (changed.changes !== 1) throw Error('Checkpoint ownership changed during commit');
+          db.exec('COMMIT');
+          return true;
+        } catch (error) {
+          if (db.isTransaction) db.exec('ROLLBACK');
+          throw error;
+        }
       },
       begin(id, { source, expectedRevision, destination, checkpoint }) {
         const from = checkedWorld(source), to = checkedWorld(destination);

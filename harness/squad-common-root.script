@@ -237,6 +237,11 @@ local function close_reconcile_observer()
     if not epoch or #epoch ~= 29 or #tag ~= 32 or tonumber(group) >= 65535 or
         read('worker-epoch.txt', 30) ~= epoch .. '\n' then return end
     local former = read('squad-common-casualty-kill-sent.txt', 384)
+    if not former and read('squad-common-owner-observer.txt', 96) == request and
+        level.name() == garbage and tagged(alife(), tonumber(group), tag, 2) then
+        get_console():execute('quit')
+        return true
+    end
     local old_epoch, old_tag, old_group
     if former then old_epoch, old_tag, old_group = former:match('^(%d+) ([0-9a-f]+) ([1-9]%d*) ') end
     if old_tag ~= tag or old_group ~= group or #old_epoch ~= 29 or old_epoch == epoch then return end

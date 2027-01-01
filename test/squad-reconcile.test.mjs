@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -13,6 +13,46 @@ const destination = { level: 'l02_garbage', world: key('2') };
 const commander = key('b');
 const squad = { id: key('a'), commander, members: [key('c'), commander, key('d')] };
 const checkpoint = 'e'.repeat(64);
+
+test('a cold descendant must carry both owner files and exactly the registered casualty', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'zonem-squad-lineage-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const db = openSquadAuthority(join(root, 'squads.sqlite'));
+  const other = openSquadAuthority(join(root, 'squads.sqlite'));
+  try {
+    const worker = (level, name) => {
+      const dir = join(root, name);
+      mkdirSync(dir);
+      return db.worker(level, dir);
+    };
+    const a = worker(source.level, 'retiring'), b = worker(destination.level, 'receiver');
+    const c = worker(destination.level, 'contender');
+    db.register(squad, a);
+    db.observeRoster(squad.id, a, [commander]);
+    const retired = { state: 'retired', worker: a, squad, dead: [commander], native: '1'.repeat(64),
+      marshal: '2'.repeat(64), evidence: '3'.repeat(64) };
+    const fresh = { state: 'verified-cold', worker: b, squad, dead: [commander], native: '4'.repeat(64),
+      marshal: '5'.repeat(64), evidence: retired.evidence, originNative: retired.native, originMarshal: retired.marshal,
+      first: 1, last: 2 };
+    const adopt = (destination, expectedRevision = 2) =>
+      db.adoptCheckpoint(squad.id, { source: retired, destination, expectedRevision });
+    for (const change of [{ originNative: checkpoint }, { originMarshal: checkpoint }, { dead: [] },
+      { dead: [key('c')] }, { evidence: checkpoint }, { state: 'loading' }, { last: 1 },
+      { native: retired.native }, { worker: destination }, { squad: { ...squad, commander: key('c') } }]) {
+      assert.equal(adopt({ ...fresh, ...change }), false);
+      assert.equal(other.revision(squad.id, a), 2);
+    }
+    assert.equal(adopt(fresh, 3), false);
+    assert.equal(adopt(fresh), true);
+    assert.equal(other.adoptCheckpoint(squad.id, { source: retired, destination: { ...fresh, worker: c },
+      expectedRevision: 2 }), false);
+    assert.equal(adopt(fresh), false);
+    assert.equal(other.revision(squad.id, a), undefined);
+    assert.equal(other.revision(squad.id, b), 3);
+    assert.deepEqual([...other.observeRoster(squad.id, b, []).dead], [commander]);
+    assert.equal(other.begin(squad.id, { source: b, destination: a, expectedRevision: 3, checkpoint }), undefined);
+  } finally { db.close(); other.close(); }
+});
 
 test('only the verified source and destination proofs can commit the current lease', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'zonem-squad-authority-'));

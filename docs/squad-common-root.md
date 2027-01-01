@@ -102,6 +102,12 @@ A January 1 Windows DX11 test observed one stock squad leader death in the Great
 
 The same native transition and casualty reference paths described above apply here. CoP's `xrServer` dispatches `M_SAVE_GAME` and `M_CHANGE_LEVEL`. xrRazom injects a peer level request into the stock change-level path. Monolith's `CALifeUpdateManager::change_level` preserves one world, including its actor, across levels. This demonstrates continuity for a **fresh** receiver. It cannot merge a second map's independent changes. Existing live workers keep their current authority.
 
+### Atomic owner replacement on an isolated checkpoint
+
+The owner-checkpoint variant also exercises the trusted server adapter `adoptCheckpoint`. The adapter requires the recorded deaths, immutable roster, expected source revision, linked native and Marshal fingerprints, and matching observations of the resulting items and survivors on two advancing destination frames. Both workers have exited at commit. A single SQLite transaction records the checkpoint evidence and changes the authorized worker, advancing the revision once. An active lease, another tracked squad on either side, an incomplete proof, a reused destination or a racing commit prevents the change. Ordinary intact-squad lease transfers still refuse casualty rosters.
+
+A second Windows DX11 run, on an Agroprom squad, carried the same ten-round PPSh-41 on its new surviving owner at 7.84% serialized condition. The Garbage receiver held revision 3 with one recorded death after SQLite reopened. The retired Cordon source and the independently evolved Garbage control were both denied. Direct tests rejected stale revisions, forgotten deaths, swapped save components, competing receivers, missing frames and repeated requests. The adapter takes evidence only from the trusted isolated controller. No player message calls it. It is not enabled on managed worlds, which need multi-squad ownership and a way to preserve unrelated live changes.
+
 ### Condition evidence and the owning result
 
 The two earlier native reports exposed different conflicts. `clone269` found one inherited weapon on the ground in the clone and held by a survivor in the owner. `clone270` found `0.211764619` and `0.250980288` on the same inherited sidearm. Anomaly's stock `death_manager.script:set_weapon_drop_condition` rolls a rank-based value and calls `set_condition`. The second application of a death can therefore diverge even when the item ID, owner and magazine match.
