@@ -1,0 +1,61 @@
+-- Private playtest observation of the live level attachment, inside the stock shot sender.
+local render_shot_probe=(function()
+    local previous, latest, update_ms, update_frame
+    local function reset()
+        previous,latest,update_ms,update_frame=nil,nil,nil,nil
+    end
+    local function applied(data,rows,now)
+        local rev,token=data:match('\nzr (%d+) ([a-f0-9]+)\n')
+        rev=tonumber(rev)
+        if not rev or #token~=32 then
+            previous,latest=nil,nil
+            return
+        end
+        if latest and latest.rev==rev and latest.token==token then
+            latest.at,latest.rows,latest.repeats=now,rows,latest.repeats+1
+        else
+            previous,latest=latest,{rev=rev,token=token,at=now,rows=rows,repeats=0}
+        end
+    end
+    local function frame(now)
+        update_ms,update_frame=now,device().frame
+    end
+    local function coordinate(n)
+        return type(n)=='number' and n==n and math.abs(n)<=100000
+    end
+    local function root_position(id)
+        local root=level.get_attachment('zonem_population_'..id)
+        local body=root and root:get_attachment('body')
+        if not body or not root:get_visible() or not body:get_visible() then return end
+        local p=root:get_transform().c
+        if p and coordinate(p.x) and coordinate(p.y) and coordinate(p.z) then
+            return string.format('%.9g %.9g %.9g',p.x,p.y,p.z)
+        end
+    end
+    local function capture(seq, revision_pair)
+        if not revision_pair or not previous or not latest or not update_ms or not update_frame or #latest.rows>112 then return end
+        local now,frame_id=time_global(),device().frame
+        local roots={}
+        for _,row in ipairs(latest.rows) do
+            if row.hp>0 and #row.id<=64 and row.id:match('^[%w_-]+$') then
+                local ok,position=pcall(root_position,row.id)
+                if ok and position then roots[#roots+1]=string.format('zrp %d %s %s',seq,row.id,position) end
+            end
+        end
+        table.insert(roots,1,string.format('zrt %d %d %s %d %s %d %d %d %d %d %d %d %d',
+            seq,previous.rev,previous.token,latest.rev,latest.token,previous.at,latest.at,now,
+            frame_id,update_ms,update_frame,latest.repeats,#roots))
+        return table.concat(roots,'\n')
+    end
+    local function append(lines,actions)
+        local bytes=0
+        for _,action in ipairs(actions) do
+            local row=action.render_shot
+            if row and bytes+#row+1<=60000 then
+                lines[#lines+1]=row
+                bytes=bytes+#row+1
+            end
+        end
+    end
+    return {reset=reset,applied=applied,frame=frame,capture=capture,append=append}
+end)()

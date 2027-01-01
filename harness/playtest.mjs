@@ -77,6 +77,7 @@ const { values } = parseArgs({
     'lethal-actor': { type:'boolean', default:false },
     'hostile-knockout': { type:'boolean', default:false },
     'shot-squads': { type: 'boolean', default: false },
+    'shot-render': { type: 'boolean', default: false },
     worker: { type: 'string' },
     darkscape: { type: 'string' },
     'portal-dir': { type: 'string' },
@@ -130,11 +131,12 @@ if (values['lethal-actor']) {
 }
 const lethalPair = values['lethal-pair'];
 const shotSquads=values['shot-squads'];
+if (values['shot-render'] && !shotSquads) throw Error('Use --shot-render with --shot-squads and --shot-evaluation');
 if (shotSquads && !values['shot-evaluation']) throw Error('Use --shot-squads with --shot-evaluation');
 if (values['shot-evaluation']) values['shot-revisions'] = true;
 if (values['shot-revisions'] && !lethalPair) throw Error('Use --shot-revisions with --lethal-pair');
 if (lethalPair) {
-  const allowed = new Set(['alpha','bravo','server','worker','geometry','spawn','background','native','lethal-pair','shot-revisions','shot-evaluation','shot-squads']);
+  const allowed = new Set(['alpha','bravo','server','worker','geometry','spawn','background','native','lethal-pair','shot-revisions','shot-evaluation','shot-squads','shot-render']);
   if (!values.native || !values.worker || !values.geometry || !values.spawn ||
       Object.entries(values).some(([name,value])=>value && !allowed.has(name)))
     throw Error('Use --lethal-pair alone with private --native clients, --worker, --geometry and --spawn');
@@ -247,7 +249,9 @@ if (values['lethal-actor']) {
 let shotObserver;
 if (values['shot-revisions']) {
   mkdirSync(report, { recursive: true });
-  const { stageShotObserver } = await import('./shot-revision-live.mjs');
+  const stageShotObserver = values['shot-render']
+    ? (await import('./shot-render-observer.mjs')).stageShotRenderObserver
+    : (await import('./shot-revision-live.mjs')).stageShotObserver;
   shotObserver = stageShotObserver({ disposable: true, evaluation: values['shot-evaluation'], source: clients[0].path, server: values.server, report });
   clients[0].path = shotObserver.out;
 }
@@ -2100,6 +2104,14 @@ try {
       try {
         result.shotRevisionEvaluation = await shotObserver.evaluate();
         if (!result.shotRevisionEvaluation.results.length) throw Error('No verified server contact comparison');
+        if (values['shot-render']) {
+          const {results,renderReadback}=result.shotRevisionEvaluation;
+          const target=result.lethalPair?.loot?.claim?.target;
+          const contacts=renderReadback.results.filter(row=>target && results.some(sample=>
+            sample.epoch===row.epoch && sample.seq===row.seq && sample.originalTarget===target));
+          if (!contacts.length || contacts.some(row=>row.comparison!=='agree'))
+            throw Error('The managed victim lacks a consistent native attachment comparison at fire time');
+        }
       } catch (error) {
         result.ok = false;
         result.shotEvaluationError = error.message;
