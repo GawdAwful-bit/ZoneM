@@ -12,7 +12,8 @@ export function createScene(cordonGeometry, simulation, saveVitals, ground, trea
   const sessions = new Map();
 
   const outfits=new Set(['novice_outfit','novice_outfit_camo','novice_outfit_tourist','stalker_outfit','nbc_outfit',
-    'stalker_autumn_outfit','stalker_bear_outfit','stalker_graphite_outfit','bandit_novice_outfit',
+    'stalker_autumn_outfit','stalker_bear_outfit','stalker_graphite_outfit','stalker_drought_outfit','stalker_predator_outfit',
+    'bandit_novice_outfit',
     'bandit_novice_outfit_alt','cs_novice_outfit','dolg_novice_outfit','svoboda_novice_outfit']);
   const aidKits = new Set(['medkit','medkit_army','medkit_scientic']);
   function available(ally,player,now,geometry) {

@@ -1,10 +1,10 @@
-# Remote outfit and held AK-74 fidelity
+# Remote outfits and held weapons
 
-[`zonem_loadout.script`](../client/gamedata/scripts/zonem_loadout.script) provides local model selection and addon visibility for the stock AK-74 family. It also maps 13 stock outfit sections to their exact `actor_visual` models. The renderer, launcher installer and server outfit list now use these selections.
+[`zonem_loadout.script`](../client/gamedata/scripts/zonem_loadout.script) resolves fixed stock world models from reported section names. It applies addon visibility for the AK-74 family and supplies grip and animation data for three additional shotguns. It maps 15 stock outfit sections to their exact `actor_visual` models. The scene forwards all 15 sections.
 
 ## How the renderer chooses parts
 
-The scene accepts 13 local outfit identifiers and still requires the outfit pose flag. Unknown paths and missing assets use the existing actor fallback. Player gear preserves the exact held section, including the optic and weapon variant. The model is first mounted hidden. The renderer checks all three addon bones before it makes the child visible. An unsuccessful update hides the child until the next successful readback.
+The scene accepts 15 local outfit identifiers and requires the outfit pose flag. Unknown paths and missing assets use the existing actor fallback. Player gear preserves the exact held section, including the optic and weapon variant. The model is first mounted hidden. For the AK-74 family, the renderer checks all three addon bones before it makes the child visible. An unsuccessful addon update hides the child until the next successful readback.
 
 The scene mask uses 1 for a scope, 2 for a suppressor and 4 for a launcher. A scope on the plain AK-74 section stays hidden even if that bit is stale. The explicit PSO-1 variant uses the scope bone. A different section cannot supply an attachment mask. The full script ships in the payload and is checked by installation, startup and updates. The local stock mesh audit and Lua tests cover mounting, masking, failed updates and recovery. Verify the models on both players' PCs before claiming visual parity.
 
@@ -27,6 +27,30 @@ The offline asset check compared the helper to the private unpacked config and O
 node harness/renderer-loadout-audit.mjs 'E:\PrivateMeshes\meshes\dynamics\weapons\wpn_ak74\wpn_ak74.ogf' 'E:\PrivateMeshes\meshes\dynamics\weapons\wpn_ak74\wpn_ak74_kobra.ogf'
 node --test test/renderer-loadout.test.mjs test/renderer.test.mjs test/replicas.test.mjs
 ```
+
+## Additional stock outfits and shotguns
+
+| Section | Stock config | Exact world mesh | Third-person reload |
+| --- | --- | --- | --- |
+| `stalker_drought_outfit` | `o_sunrise.ltx` | `actors/stalker_neutral/stalker_neutral2c_merc.ogf` | Uses the held weapon's slot |
+| `stalker_predator_outfit` | `o_sunrise.ltx` | `actors/stalker_neutral/stalker_neutral2apex.ogf` | Uses the held weapon's slot |
+| `wpn_bm16_full` | `w_bm16.ltx` | `dynamics/weapons/wpn_bm16/wpn_bm16_full.ogf` | Slot 3, single cycle |
+| `wpn_mp133` | `w_mp133.ltx` | `dynamics/weapons/wpn_mp133/wpn_mp133.ogf` | Slot 9, open, load, close |
+| `wpn_protecta_camo` | `w_protecta.ltx` | `dynamics/weapons/wpn_protecta/wpn_protecta_sk1.ogf` | Slot 10, open, load, close |
+
+The offline audit read both outfit models from `meshes_actors.db0` and all three weapon models from `meshes_dynamics.db0` in the local full Anomaly 1.5.3 archive. Both outfits expose the two right-hand grip bones and the head on a 47-bone rig with the stock stalker animation reference. The weapon configs resolve to `hand_dependence = 1` with scope, suppressor, and grenade launcher disabled. The corresponding models contain no optional addon geometry. The stock stalker OMF index confirms `reload_0` for slot 3 and `reload_0` through `reload_2` for slots 9 and 10 in both stances. The loading cycles loop and the other reload clips end, as indicated by Monolith's `esmStopAtEnd` flag. Those choices agree with the native `tri_state_reload` settings and reuse the current renderer's slot handling.
+
+CoP's `CActor::g_SetAnimation` selects its reload cycle from the native weapon state and substate. Its `CCustomOutfit::ApplySkinModel` takes the equipped item's configured visual, with a team skin override when configured. xrRazom's `CXrrPeerAvatar::apply_equipped` swaps the relayed visual and calls `ensure_weapon` for a native mirror. Its ordered `WPN_STATE_EDGE` applies the sender-checked state and substate to that mirror. Pinned Monolith's `CWeaponShotgun::Load` and `CActor::g_SetAnimation` retain the native staged reload path. ZoneM's scene has the section and a reload flag. It resolves a local mesh and uses the existing coarse staged loop, so shell count and exact native reload timing remain unavailable. [CoP animation](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/ActorAnimation.cpp#L435-L488) · [CoP outfit](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/CustomOutfit.cpp#L228-L261) · [xrRazom mirror](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom/player/xrr_peer_avatar.cpp#L565-L591) · [xrRazom relay](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom/net/xrr_rpc_player_sync.cpp#L1435-L1453) · [Monolith reload](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/ActorAnimation.cpp#L524-L540).
+
+The existing weapon field accepts the three shotgun sections. The [scene server](../src/scene.mjs) relays both outfit sections while the outfit flag is set and clears the appearance on unequip or an unknown variant. Live checks still need a disposable two-client run with those sections equipped. Check the local mesh match, hand placement in both stances, reload interruption, and weapon placement after swapping outfits. Remote shot audio has a separate allowlist.
+
+All 58 focused tests passed with the stock fixtures. Run them with `node --test test/renderer-stock-shotguns.test.mjs test/renderer-loadout.test.mjs test/renderer.test.mjs test/replicas.test.mjs test/scene.test.mjs`. To also check stock assets, set all three fixture paths below. Keep the fixtures outside tracked files and use files extracted from the stock archives.
+
+| Environment variable | Private input |
+| --- | --- |
+| `ZONEM_LOADOUT_CONFIGS` | Stock `configs` directory, with `defines.ltx` and `items/` |
+| `ZONEM_LOADOUT_MESHES` | Stock `meshes` directory, with the five world OGFs at the paths above |
+| `ZONEM_LOADOUT_MOTION_INDEX` | Existing local motion index JSON with `motionIndex['actors/stalker_animation.omf'].clips` |
 
 ## Local inventory report
 

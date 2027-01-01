@@ -8,11 +8,25 @@ local outfits = {
     stalker_autumn_outfit = [[actors\stalker_neutral\stalker_neutral2e]],
     stalker_bear_outfit = [[actors\stalker_neutral\stalker_neutral2a]],
     stalker_graphite_outfit = [[actors\stalker_neutral\stalker_neutral2b]],
+    stalker_drought_outfit = [[actors\stalker_neutral\stalker_neutral2c_merc]],
+    stalker_predator_outfit = [[actors\stalker_neutral\stalker_neutral2apex]],
     bandit_novice_outfit = [[actors\stalker_bandit\stalker_bandit_1]],
     bandit_novice_outfit_alt = [[actors\stalker_bandit\stalker_bandit1b]],
     cs_novice_outfit = [[actors\stalker_nebo\stalker_nebo_r]],
     dolg_novice_outfit = [[actors\stalker_dolg\stalker_dolg_0]],
     svoboda_novice_outfit = [[actors\stalker_freedom\stalker_freedom_0]],
+}
+
+-- Fixed world models and grip transforms from the stock weapon sections.
+-- These models have no optional addons. Slot 3 uses a single reload cycle,
+-- while slots 9 and 10 use the renderer's existing three-stage reload.
+local stock_weapons = {
+    wpn_bm16_full = { model=[[dynamics\weapons\wpn_bm16\wpn_bm16_full]],
+        slot=3, offset={-0.026,-0.096,0.045}, pitch=30 },
+    wpn_mp133 = { model=[[dynamics\weapons\wpn_mp133\wpn_mp133]],
+        slot=9, offset={-0.024,-0.097,0}, pitch=-4 },
+    wpn_protecta_camo = { model=[[dynamics\weapons\wpn_protecta\wpn_protecta_sk1]],
+        slot=10, offset={-0.024,-0.097,0}, pitch=-4 },
 }
 
 local rifles = {}
@@ -48,9 +62,14 @@ function outfit_model(section)
 end
 
 function weapon_spec(section)
-    local spec = type(section) == "string" and rifles[section]
+    if type(section) ~= "string" then return end
+    local rifle = rifles[section]
+    if rifle and mesh_exists(rifle.model) then
+        return { model=rifle.model, slot=2, offset={-0.026,-0.175,0}, pitch=0, optic=rifle.optic }
+    end
+    local spec = stock_weapons[section]
     if spec and mesh_exists(spec.model) then
-        return { model=spec.model, slot=2, offset={-0.026,-0.175,0}, pitch=0, optic=spec.optic }
+        return { model=spec.model, slot=spec.slot, offset={unpack(spec.offset)}, pitch=spec.pitch }
     end
 end
 
