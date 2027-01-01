@@ -45,6 +45,23 @@ node harness/worker-footprint.mjs --live --detail-graphics --source .local/dx113
 
 CoP's dedicated device loop separates frame updates from renderer dispatch. xrRazom loads detail assets through R4, separately from CPU collision and game objects. Pinned Monolith's empty detail manager skips decorative render work and leaves the other world resources available. These differences are why the footprint comparison checks both the renderer allocation records and the native gameplay scenario. [Detail graphics reference audit](worker-detail-graphics.md#reference-path-and-safety-boundary)
 
+## Focused direct-WARP comparison
+
+`--direct-warp` selects the experimental worker built from commit `444484e`. The driver checks both the supplied executable and the staged copy against SHA-256 `8838572A4BEA2877A014EE3F8BC4EEA73BDED6E9C8E7267EEF8A794513F19632` from [run 53163446823](https://github.com/GawdAwful-bit/ZoneM/actions/runs/53163446823).
+
+```powershell
+$env:TEMP=$env:TMP='E:\ZoneM\.local\temp98'
+node harness/worker-footprint.mjs --live --direct-warp --source .local/dx113-source --build .local/worker-direct-warp-444484e --out .local/worker-footprint-direct-warp
+```
+
+Use the verified build directory containing `AnomalyDX11.exe` and `License.txt`. The pair runs only `warp-driver-control` and `warp-driver-direct`, using `ZONEM_WORKER_DIRECT_WARP=0` and `1`. Both use the baseline offscreen surface, reduced precache, normal shadow meshes and stock fog. The older modes keep their existing build pins and profiles.
+
+`comparison.warp-driver-direct.directWarp` contains separate `fresh` and `restore` results. Each closed log must carry evidence from the owned native PID. Each pair must show matching software feature level and private targets, one explicit adapter selection and an engine-owned factory in the control, and driver-selected WARP with no engine-owned factory in the candidate. Both processes must reach steady simulation and close normally. The native-save scenario checks combat and cold restore, and the report compares each boot's sampled memory with the corresponding control boot.
+
+CoP creates a DXGI factory to enumerate adapters. xrRazom retains that factory for its DX11 HWND swap chain. Pinned Monolith reads the adapter description before selecting formats and dimensions, so the direct route retains the software adapter obtained from the device itself. The pair checks that this change removes the engine-owned factory and explicit selection step. D3D11 and DXGI still participate in the boot. [Direct WARP source audit](worker-direct-warp.md#source-comparison)
+
+Ten focused offline tests passed, including the verified executable pin, exact mode and PID checks, and separate fresh and restore comparisons. Native results for this pair remain pending.
+
 ## Evidence and stop conditions
 
 The driver uses one PowerShell sampler and two instrumented native boot handles per profile. At approximately 500 ms intervals it measures private bytes and working set for the exact owned executable and process creation time. It does not enumerate other games. Sampling records startup, the first observed native population, combat and shutdown when a sample is available during that phase. A short phase can finish between samples. Peaks are sampled bounds, and process memory includes ordinary allocations beyond the DX11 resources. The report compares mesh omission with `warp`, the smaller target with `warp-mesh`, and optional fog bypass with `warp`.

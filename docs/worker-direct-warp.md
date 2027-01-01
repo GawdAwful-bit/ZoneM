@@ -39,4 +39,4 @@ node harness/worker-direct-warp.mjs E:\scratch\direct-warp-control-fresh.log E:\
 node harness/worker-direct-warp.mjs E:\scratch\direct-warp-control-restore.log E:\scratch\direct-warp-candidate-restore.log
 ```
 
-The nine focused offline tests passed against the pinned worker stack and synthetic captures. They verify the transform anchors, untouched neighboring sources, link and drift refusal, adapter verification order, and mismatched evidence rejection. DX11 compilation and both native comparisons remain pending.
+The nine focused offline tests passed against the pinned worker stack and synthetic captures. They verify the transform anchors, untouched neighboring sources, link and drift refusal, adapter verification order, and mismatched evidence rejection. The [Windows worker build](https://github.com/GawdAwful-bit/ZoneM/actions/runs/53163446823) compiled and its executable is pinned for the [fresh and restore comparisons](worker-footprint.md). Both native comparisons remain pending.

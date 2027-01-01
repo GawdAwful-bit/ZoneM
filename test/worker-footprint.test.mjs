@@ -5,10 +5,11 @@ import { tmpdir } from 'node:os';
 import { join,relative,resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { compareFootprintDetailGraphics,compareFootprintLoadDraw,measureFootprintStorage,recordFootprintSample,
-  runWorkerFootprint,verifyFootprintLog,workerFootprintPlan,workerFootprintProfiles } from '../harness/worker-footprint.mjs';
+import { compareFootprintDetailGraphics,compareFootprintDirectWarp,compareFootprintLoadDraw,measureFootprintStorage,recordFootprintSample,
+  verifyFootprintLog,workerFootprintPlan,workerFootprintProfiles } from '../harness/worker-footprint.mjs';
 import { marker as detail } from '../harness/worker-detail-graphics-patch.mjs';
 import { compareFastGeometry } from '../harness/worker-fast-geometry.mjs';
+import { marker as driverWarp } from '../native/worker-direct-warp.mjs';
 import { enginePin } from '../native/worker-mode.mjs';
 import { marker as fog } from '../native/worker-renderer-fog.mjs';
 import { marker as geometry } from '../native/worker-renderer-fast-geometry.mjs';
@@ -18,10 +19,15 @@ import { marker as precache } from '../native/worker-precache.mjs';
 import { marker as software } from '../native/worker-software.mjs';
 
 const GiB=1024n**3n;
-function trace({ small=false,omit=false,fogDisabled=false,fogConfigured=true,loadingDraw,detailGraphics }={}) {
+function trace({ small=false,omit=false,fogDisabled=false,fogConfigured=true,loadingDraw,detailGraphics,directWarp }={}) {
+  const controlDriver=directWarp?.mode==='control';
   return [
     `${offscreen} ${enginePin} capability-skipped`,
+    ...(controlDriver ? [`${software} ${enginePin} warp adapter software no-output`] : []),
+    ...(directWarp ? [`${driverWarp} ${enginePin} ${directWarp.pid} ${directWarp.mode} request`] : []),
+    ...(controlDriver ? [`${software} ${enginePin} warp device-request adapter-unknown`] : []),
     `${software} ${enginePin} warp device-created software B100`,
+    ...(directWarp ? [`${driverWarp} ${enginePin} ${directWarp.pid} ${directWarp.mode} verified ${controlDriver ? 1 : 0}`] : []),
     ...(small ? [`${offscreen} ${enginePin} small-surface`] : []),
     `${offscreen} ${enginePin} target ${small ? '640 360' : '1264 681'}`,
     `${fog} ${enginePin} ${fogDisabled ? 'disabled' : 'control'} configured=${fogConfigured ? 1 : 0}`,
@@ -151,6 +157,52 @@ test('detail graphics pairs verify fresh and restore allocations from separate c
   assert.equal(result.restore.skip.pid,74);
   write(skip,'restore','74 skip 1 1 0 11 710000 8 522240 8');
   await assert.rejects(compareFootprintDetailGraphics(control,skip),/restore comparison failed: Missing complete control allocation or detail bypass/);
+});
+
+test('focused direct WARP uses an isolated pair with the verified executable pin',()=>{
+  const prior=workerFootprintPlan();
+  const plan=workerFootprintPlan({directWarp:true});
+  assert.equal(plan.id,'444484e');
+  assert.deepEqual(plan.profiles,[
+    {name:'warp-driver-control',env:{...prior.profiles[0].env,ZONEM_WORKER_DIRECT_WARP:'0'}},
+    {name:'warp-driver-direct',env:{...prior.profiles[0].env,ZONEM_WORKER_DIRECT_WARP:'1'}},
+  ]);
+  for (const other of [{loadingDraw:true},{detailGraphics:true},{fogBypass:true}]) {
+    assert.ok(workerFootprintPlan(other).profiles.every(profile=>!Object.hasOwn(profile.env,'ZONEM_WORKER_DIRECT_WARP')));
+    assert.throws(()=>workerFootprintPlan({directWarp:true,...other}),/respective pinned builds/);
+  }
+  assert.equal(plan.sha256,'8838572A4BEA2877A014EE3F8BC4EEA73BDED6E9C8E7267EEF8A794513F19632');
+  const [control,direct]=plan.profiles;
+  const log=trace({directWarp:{mode:'control',pid:91}});
+  assert.equal(verifyFootprintLog(log,control,91).directWarp.ownsFactory,true);
+  assert.throws(()=>verifyFootprintLog(log,control,92),/owned native boot/);
+  assert.throws(()=>verifyFootprintLog(log,direct,91),/mixed direct WARP/);
+  assert.throws(()=>verifyFootprintLog(trace(),control,91),/Missing ordered WARP/);
+});
+
+test('direct WARP footprint checks explicit and driver-selected evidence for each closed boot',async(t)=>{
+  const parent=realpathSync.native(tmpdir());
+  const root=mkdtempSync(join(parent,'worker-direct-footprint-test-'));
+  t.after(()=>{
+    const path=realpathSync.native(root);
+    assert.match(relative(parent,path),/^worker-direct-footprint-test-[A-Za-z0-9]+$/);
+    rmSync(path,{recursive:true,force:true,maxRetries:3});
+  });
+  const control=join(root,'control'),direct=join(root,'direct');
+  mkdirSync(control);
+  mkdirSync(direct);
+  const write=(directory,boot,mode,pid)=>writeFileSync(join(directory,boot+'.log'),trace({directWarp:{mode,pid}}));
+  write(control,'fresh','control',91);
+  write(direct,'fresh','direct',92);
+  write(control,'restore','control',93);
+  await assert.rejects(compareFootprintDirectWarp(control,direct),/Direct WARP restore comparison failed/);
+  write(direct,'restore','direct',94);
+  const result=await compareFootprintDirectWarp(control,direct);
+  assert.equal(result.fresh.engineOwnedFactoriesRemoved,1);
+  assert.equal(result.restore.explicitAdapterSelectionsRemoved,1);
+  assert.equal(result.restore.direct.pid,94);
+  write(direct,'restore','control',94);
+  await assert.rejects(compareFootprintDirectWarp(control,direct),/restore comparison failed: Invalid or mixed direct WARP/);
 });
 
 test('system guard stops at or below eight GiB and needs valid volume evidence',()=>{
