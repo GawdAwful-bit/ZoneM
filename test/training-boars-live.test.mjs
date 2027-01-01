@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Lua } from 'wasmoon-lua5.1';
-import { parseBoarsLiveAudit, renderBoarsLiveDriver, renderNativeAcceptanceObserver, renderUnattendedDialogs,
+import { parseBoarsLiveAudit, parseBoarsLiveStatus, renderBoarsLiveDriver, renderNativeAcceptanceObserver, renderUnattendedDialogs,
   runTrainingBoarsLive } from '../harness/training-boars-live.mjs';
 
 const task = 'task_fanat_training_1';
@@ -42,6 +42,7 @@ test('live audit binds the exact roster and refuses repeated or foreign native e
   assert.throws(() => parseBoarsLiveAudit(text([...base, 'return 19']), scope), /Unexpected native/);
   assert.throws(() => parseBoarsLiveAudit(text(base), { ...scope, epoch: '2'.repeat(29) }), /audit scope/);
   assert.throws(() => parseBoarsLiveAudit(text([...base, 'refused native-callback-error']), scope), /native-callback-error/);
+  assert.throws(() => parseBoarsLiveAudit(text(['ready accept', 'accept 19']), { ...scope, mode: 'accept' }), /Unexpected native/);
   assert.match(renderNativeAcceptanceObserver(run), /effect\('info'\); effect\('received'\)/);
   assert.doesNotMatch(renderNativeAcceptanceObserver(run), /watch\(_G, 'give_info'/);
 });
@@ -92,6 +93,8 @@ test('Lua sends native death to the exact online stock roster and opens only the
         object_by_id=function(id) if on_map then return objects[id] end end}
       function has_alife_info(id) return flags[id] == true end
       function get_story_object(id) assert(id == 'esc_2_12_stalker_fanat'); return npc end
+      function get_story_object_id() return 19 end
+      function get_story_se_object() return nil end
       function getFS() return {update_path=function(_, _, leaf) return leaf end} end
       function device() return {precache_frame=0} end
       function time_global() return now end
@@ -120,13 +123,13 @@ test('Lua sends native death to the exact online stock roster and opens only the
   } finally { lua.global.close(); }
 });
 
-test('unattended Lua uses a mapped Cordon graph vertex, opens native dialogue and closes after its observed flag', async () => {
+test('unattended Lua rebinds after startup reload, reports placement and fences a reload after dispatch', async () => {
   const lua = await Lua.create();
   try {
     Object.assign(lua.ctx, { driver: renderBoarsLiveDriver(run, 'accept', true), run, epoch });
     await lua.doString(String.raw`
       local files, callbacks, clock = {}, {}, 0
-      local selected, moved, calls, talking, restored, started
+      local selected, moved, calls, talking, restored, started, equipment
       local function pos(x) return {x=x, distance_to=function(self, other) return math.abs(self.x-other.x) end} end
       local se = {id=19, m_game_vertex_id=500, m_level_vertex_id=200, position=pos(3)}
       local npc = {alive=function() return true end, id=function() return 19 end,
@@ -134,7 +137,7 @@ test('unattended Lua uses a mapped Cordon graph vertex, opens native dialogue an
         is_talking=function() return false end,
         set_start_dialog=function(_, id) selected=id end,
         restore_default_start_dialog=function() restored=true end}
-      local actor = {alive=function() return true end, position=function() return pos(moved or 30) end,
+      local actor = {alive=function() return true end, id=function() return 1 end, position=function() return pos(moved or 30) end,
         is_talking=function() return talking == true end, get_task=function() return nil end,
         get_talking_npc=function() return npc end,
         set_actor_position=function(_, point, skip, keep)
@@ -154,15 +157,19 @@ test('unattended Lua uses a mapped Cordon graph vertex, opens native dialogue an
       function alife() return {level_name=function() return 'l01_escape' end} end
       function game_graph() return {valid_vertex_id=function(_, id) return id == 500 end,
         vertex=function() return {level_id=function() return 1 end} end} end
-      function get_story_object() return npc end
+      function get_story_object() if moved then return npc end end
+      function get_story_object_id() return 19 end
       function get_story_se_object() return se end
-      function has_alife_info(id) return id == 'start_equippment_handled' or (id == 'fanat_training_start_done' and started) end
+      function has_alife_info(id)
+        return (id == 'start_equippment_handled' and equipment) or (id == 'fanat_training_start_done' and started)
+      end
       function device() return {precache_frame=0} end
       function time_global() return clock end
       function getFS() return {update_path=function(_, _, leaf) return leaf end} end
       function RegisterScriptCallback(name, fn) callbacks[name]=fn end
       io.open = function(path, access)
         if access == 'rb' and not files[path] then return end
+        if access == 'wb' then files[path]='' end
         return {read=function(_, n) return files[path]:sub(1,n) end,
           write=function(_, ...) files[path]=(files[path] or '')..table.concat({...}); return true end,
           close=function() return true end}
@@ -170,18 +177,44 @@ test('unattended Lua uses a mapped Cordon graph vertex, opens native dialogue an
       local function tick() clock=clock+100; callbacks.actor_on_update() end
       files['zonem/worker-epoch.txt'] = epoch .. '\n'
       assert(loadstring(driver))(); on_game_start()
+      on_game_start() -- Repeated hook in the same Lua VM must not report a rebind.
       tick(); assert(not moved and not calls)
+      callbacks = {}
+      assert(loadstring(driver))(); on_game_start()
       files['zonem/training-boars-live-accept.txt'] = run .. ' ' .. epoch .. '\n'
+      for i=1,3 do clock=clock+100 end
+      tick(); assert(not moved and not calls)
+      waiting=files['zonem/training-boars-live-status.txt']
+      equipment=true
+      for i=1,3 do clock=clock+100 end
       tick(); assert(moved and not calls)
+      status=files['zonem/training-boars-live-status.txt']
       tick(); assert(talking and restored and calls == 1)
+      dispatch=files['zonem/training-boars-live-audit.txt']
       tick(); assert(talking and calls == 1)
       started=true
       tick(); assert(not talking and calls == 1)
       result=files['zonem/training-boars-live-audit.txt']
+      -- Recreate a VM after action dispatch and before its result was committed.
+      local _, issued = dispatch:find('dispatch accept\n')
+      files['zonem/training-boars-live-audit.txt']=dispatch:sub(1, assert(issued))
+      callbacks = {}
+      assert(loadstring(driver))(); on_game_start()
+      assert(not callbacks.actor_on_update and calls == 1)
+      refused=files['zonem/training-boars-live-audit.txt']
     `);
     const audit = parseBoarsLiveAudit(lua.ctx.result, { run, epoch, mode: 'accept' });
     assert.equal(audit.closed, true);
+    assert.equal(audit.rebound, true);
     assert.deepEqual(audit.placements, [{ phase: 'accept', id: 19, vertex: 201 }]);
+    const status = parseBoarsLiveStatus(lua.ctx.status, { run, epoch, mode: 'accept' });
+    assert.deepEqual([status.generation, status.reason, status.story, status.storyLive, status.entity, status.gameVertex,
+      status.levelVertex, status.checkedVertex], [2, 'placement-sent', 19, null, 19, 500, 200, 201]);
+    const waiting = parseBoarsLiveStatus(lua.ctx.waiting, { run, epoch, mode: 'accept' });
+    assert.equal(waiting.reason, 'waiting-stock-equipment');
+    assert.ok(waiting.ticks > 0 && status.ticks > waiting.ticks);
+    assert.throws(() => parseBoarsLiveStatus(lua.ctx.status, { run, epoch, mode: 'progress' }), /Invalid native driver diagnostic/);
+    assert.throws(() => parseBoarsLiveAudit(lua.ctx.refused, { run, epoch, mode: 'accept' }), /lua-restart-after-driver-progress/);
   } finally { lua.global.close(); }
 });
 
@@ -243,13 +276,13 @@ function trial(t, { refused = false, unattended = false } = {}) {
           if (accept && armed('accept')) {
             watch(['watch', 'info', 'received', 'companion', 'task', 'ammo']);
             write('progression-recovery-out.txt', frame(4, snapshot + ' 1 1 1 1 1'));
-            audit(['ready accept', 'accept 19', 'accept-closed ok']);
+            audit(['ready accept', 'rebind startup', 'dispatch accept', 'accept 19', 'accept-closed ok']);
           } else if (!accept && armed('hunt')) {
             const events = ['ready progress', 'hunt 5,6,7,8', 'death 6', 'death 7', 'death 8'];
             if (refused) {
               audit([...events, 'refused native-callback-error']);
             } else if (armed('return')) {
-              audit([...events, 'return 19', 'return-closed ok']);
+              audit([...events, 'dispatch return', 'return 19', 'return-closed ok']);
               objective(4, 'after task_fanat_training_1_4 esc_1_11_kmb_restr 1');
             } else {
               audit(events);

@@ -17,6 +17,7 @@ const level = 'l01_escape';
 const task = 'task_fanat_training_1';
 const usage = 'Use --live --source STOPPED_DISPOSABLE_GAME --root NEW_DIRECTORY [--unattended] [--wait-seconds 240]';
 const auditName = 'training-boars-live-audit.txt';
+const statusName = 'training-boars-live-status.txt';
 const nonce = () => randomUUID().replaceAll('-', '');
 const dialogPath = join('gamedata', 'configs', 'gameplay', 'dialogs_escape.xml');
 const stockDialogPath = new URL('../.local/unpacker/config/configs/gameplay/dialogs_escape.xml', import.meta.url);
@@ -88,9 +89,14 @@ export function parseBoarsLiveAudit(text, { run, epoch, mode }) {
   });
   check(events[0]?.event === 'ready' && events[0].detail === mode, 'Invalid boars live audit startup');
   const nativeId = value => /^\d{1,5}$/.test(value) && Number(value) < 65535;
-  let roster = null, acceptNpc = null, returnNpc = null;
+  let roster = null, acceptNpc = null, returnNpc = null, rebound = false;
   const deaths = [], placements = [];
-  const flow = events.filter(({ event, detail }) => {
+  const flow = events.filter(({ event, detail }, i) => {
+    if (event === 'rebind') {
+      check(i === 1 && mode === 'accept' && detail === 'startup', 'Unexpected native driver rebind');
+      rebound = true;
+      return false;
+    }
     if (event !== 'place') return true;
     const match = /^(accept|hunt|return),(\d{1,5}),(\d{1,10})$/.exec(detail);
     check(match && (mode === 'accept') === (match[1] === 'accept') && nativeId(match[2]) &&
@@ -101,8 +107,9 @@ export function parseBoarsLiveAudit(text, { run, epoch, mode }) {
   for (const [i, { event, detail }] of flow.entries()) {
     if (i === 0) continue;
     if (event === 'refused') throw Error('Native driver refused ' + detail);
-    if (mode === 'accept' && i === 1 && event === 'accept' && nativeId(detail)) acceptNpc = Number(detail);
-    else if (mode === 'accept' && i === 2 && event === 'accept-closed' && detail === 'ok') continue;
+    if (mode === 'accept' && i === 1 && event === 'dispatch' && detail === 'accept') continue;
+    else if (mode === 'accept' && i === 2 && event === 'accept' && nativeId(detail)) acceptNpc = Number(detail);
+    else if (mode === 'accept' && i === 3 && event === 'accept-closed' && detail === 'ok') continue;
     else if (mode === 'progress' && i === 1 && event === 'hunt') {
       const ids = detail.split(',');
       check(ids.length === 4 && ids.every(nativeId) && new Set(ids.map(Number)).size === 4, 'Unexpected native boar roster IDs');
@@ -111,11 +118,26 @@ export function parseBoarsLiveAudit(text, { run, epoch, mode }) {
       const id = Number(detail);
       check(roster.members.includes(id) && !deaths.includes(id), 'Unexpected or repeated native boar death');
       deaths.push(id);
-    } else if (roster && i === 5 && event === 'return' && nativeId(detail)) returnNpc = Number(detail);
-    else if (roster && i === 6 && event === 'return-closed' && detail === 'ok') continue;
+    } else if (roster && i === 5 && event === 'dispatch' && detail === 'return') continue;
+    else if (roster && i === 6 && event === 'return' && nativeId(detail)) returnNpc = Number(detail);
+    else if (roster && i === 7 && event === 'return-closed' && detail === 'ok') continue;
     else throw Error('Unexpected native boars live event ' + event);
   }
-  return { events, roster, deaths, placements, acceptNpc, returnNpc, closed: flow.at(-1).event.endsWith('-closed') };
+  return { events, roster, deaths, placements, acceptNpc, returnNpc, rebound, closed: flow.at(-1).event.endsWith('-closed') };
+}
+
+export function parseBoarsLiveStatus(text, { run, epoch, mode }) {
+  if (!text?.endsWith('\nEND\n')) return;
+  const [version, statusRun, statusEpoch, statusMode, generation, ticks, reason, phase, ...values] = text.slice(0, -5).split(' ');
+  const fields = ['actor', 'precache', 'story', 'storyLive', 'entity', 'gameVertex', 'levelVertex',
+    'checkedVertex', 'distanceCm', 'squad', 'membersInRange'];
+  check(version === 'boars-driver-v1' && statusRun === run && statusEpoch === epoch && statusMode === mode &&
+    /^[012]$/.test(generation) && /^\d{1,9}$/.test(ticks) &&
+    /^[a-z][a-z-]{0,63}$/.test(reason) && ['accept', 'hunt', 'return', '-'].includes(phase) &&
+    values.length === fields.length && values.every(value => value === '-' ||
+      (/^\d{1,10}$/.test(value) && Number(value) <= 4294967295)), 'Invalid native driver diagnostic');
+  return { generation: Number(generation), ticks: Number(ticks), reason, phase: phase === '-' ? null : phase,
+    ...Object.fromEntries(fields.map((key, i) => [key, values[i] === '-' ? null : Number(values[i])])) };
 }
 
 function progressionFrame(dir, name, expected) {
@@ -179,17 +201,26 @@ export async function runTrainingBoarsLive({ source, root, live, unattended = fa
   async function wait(phase, predicate) {
     report.phase = phase;
     const deadline = performance.now() + waitSeconds * 1000;
+    let status;
     do {
       signal.throwIfAborted();
       check(host.child.exitCode === null && host.child.signalCode === null, 'Worker exited during ' + phase);
       const error = boundedText(join(host.dir, 'worker-error.txt'));
       check(!error, 'Worker reported an error during ' + phase + (error ? ' ' + error.trim() : ''));
+      status = parseBoarsLiveStatus(boundedText(join(host.dir, statusName), 512), expected) ?? status;
+      if (status) {
+        report[expected.mode + 'DriverStatus'] = status;
+        if (status.story !== null || status.entity !== null || status.squad !== null)
+          report[expected.mode + 'DriverEntityStatus'] = status;
+      }
       const survey = audit();
       const result = predicate(survey);
       if (result) return result;
       await pause(125, undefined, { signal });
     } while (performance.now() < deadline);
-    throw Error('Timed out during ' + phase);
+    throw Error('Timed out during ' + phase + (status
+      ? ` (${status.reason}, Lua generation ${status.generation}, ${status.ticks} actor updates)`
+      : ' (no complete driver diagnostic)'));
   }
 
   function arm(action) {
