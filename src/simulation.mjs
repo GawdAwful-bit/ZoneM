@@ -304,8 +304,8 @@ export function connectSimulation(dir,level = populationLevel,{npcCombat=false,r
     const parsed = parseWorkerResult('claim', result);
     if (parsed?.seq !== entry.seq || (parsed.kind !== 'item' && parsed.kind !== 'rejected') ||
         now < (entry.retryAt ?? 0)) return;
-    if (parsed.epoch && (parsed.epoch !== receiptWorker.epoch || parsed.target !== entry.target || parsed.token !== entry.weapon ||
-        read('commands.txt') !== receiptClaimLine(receiptWorker, entry.seq, entry.target, entry.weapon))) return;
+    if (parsed.epoch !== receiptWorker.epoch || parsed.target !== entry.target || parsed.token !== entry.weapon ||
+        read('commands.txt') !== receiptClaimLine(receiptWorker, entry.seq, entry.target, entry.weapon)) return;
     try {
       if (parsed.kind === 'rejected') {
         if (!receiptJournal.recordRejection(receiptWorker, entry.receipt, result))

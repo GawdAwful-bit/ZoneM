@@ -117,6 +117,11 @@ test('journaled claim fences the mailbox through ambiguous replies and timeout, 
   await sleep(100);
   assert.equal(command(), claimCommand);
   write('results.txt', `${saved.sequence} item ammo_9x18_fmj 1 1 7`);
+  await sleep(180);
+  assert.equal(replyFailures, 0);
+  assert.equal(command(), claimCommand);
+  assert.equal(journal.list()[0].confirmed, false);
+  write('results.txt', `${saved.sequence} attempt-v1 ${worker.epoch} body i-77-1\n${saved.sequence} item ammo_9x18_fmj 1 1 7`);
   await untilJournal('reply recording failure', () => replyFailures > 0);
   assert.equal(command(), claimCommand);
   assert.equal(journal.list()[0].confirmed, false);

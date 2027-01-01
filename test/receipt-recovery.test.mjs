@@ -15,8 +15,9 @@ import { cordonSpawn } from '../src/world.mjs';
 const level = 'l01_escape';
 const epoch = '1'.padStart(29, '0');
 const stem = `zonem_${level}_${'a'.repeat(32)}`;
-const reply = '7 item ammo_9x18_fmj 1 1 7\n';
-const command = '7 claim 17 i-17-100\n';
+const item = '7 item ammo_9x18_fmj 1 1 7\n';
+const reply = `7 attempt-v1 ${epoch} 17 i-17-100\n${item}`;
+const command = `7 claim 17 i-17-100 receipt-v1 ${epoch}\n`;
 
 function write(root, name, value) {
   const path = join(root, name);
@@ -146,7 +147,7 @@ test('managed startup retries credit for the original claimant before clearing t
 
 test('an old positive reply is durable but cannot credit against a periodic or mismatched native save', async (t) => {
   const data = fixture(t, { saved: 'unrelated', oldCommand: `7 claim 17 i-17-100 receipt-v1 ${epoch}\n`,
-    result: `7 attempt-v1 ${epoch} 17 i-17-100\n${reply}` });
+    result: reply });
   const { start, workers } = await workerAdapter(t);
   const hook = createWorkerReceiptRecovery({ journal: data.journal, confirmLoot: data.world.confirmLoot });
   await assert.rejects(start(data.worker, { persist: true, recoverReceipts: hook }), /verified .* shutdown checkpoint/);
@@ -183,7 +184,9 @@ test('ambiguous startup evidence blocks spawn without changing the journal or pr
   for (const [override, error] of [
     [{ result: '7 none\n' }, /definitive .* reply/],
     [{ result: '7 error\n' }, /definitive .* reply/],
-    [{ result: `7 rejected-v1 ${epoch} 17 i-17-100\n` }, /definitive .* reply/],
+    [{ result: item }, /definitive .* reply/],
+    [{ oldCommand: '7 claim 17 i-17-100\n', result: item }, /exact published .* claim/],
+    [{ oldCommand: '7 claim 17 i-17-100\n', result: `7 rejected-v1 ${epoch} 17 i-17-100\n` }, /exact published .* claim/],
     [{ oldCommand: `7 claim 17 i-17-100 receipt-v1 ${epoch}\n`,
       result: `7 rejected-v1 ${epoch} 17 i-17-101\n` }, /definitive .* reply/],
     [{ oldCommand: `7 claim 17 i-17-100 receipt-v1 ${epoch}\n`,

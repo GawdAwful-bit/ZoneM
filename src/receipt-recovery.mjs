@@ -34,14 +34,13 @@ export function createWorkerReceiptRecovery({ journal, confirmLoot } = {}) {
 
     const unresolved = entries.find((entry) => !entry.confirmed);
     if (unresolved) {
-      const published = `${unresolved.sequence} claim ${unresolved.target} ${unresolved.token}\n`;
       const bound = receiptClaimLine(unresolved.worker, unresolved.sequence, unresolved.target, unresolved.token);
       const command = mailbox(dir, 'commands.txt', 256);
-      if (command !== published && command !== bound)
+      if (command !== bound)
         throw Error(`Native receipt recovery is missing the exact published ${level} claim`);
       const result = mailbox(dir, 'results.txt', 16384);
       const reply = parseWorkerResult('claim', result);
-      if (reply?.seq !== unresolved.sequence || (reply.epoch && command !== bound))
+      if (reply?.seq !== unresolved.sequence || reply.epoch !== epoch)
         throw Error(`Native receipt recovery is missing a definitive ${level} claim reply`);
       if (reply.kind === 'rejected' && journal.recordRejection(unresolved.worker, unresolved.grant.id, result)) {
         entries = entries.filter((entry) => entry !== unresolved);

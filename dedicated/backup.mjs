@@ -589,9 +589,12 @@ function managedData([world, journal, boots], { squadTracking = false } = {}) {
       schema(boots) !== 'receipt_boot_world,receipt_worker_boots') throw Error('Unrecognized managed receipt database schema.');
   const worldId = world.prepare("SELECT value FROM world_meta WHERE key='world_id'").get()?.value;
   if (!/^[a-f0-9]{32}$/.test(worldId) ||
-      !journal.prepare('SELECT 1 FROM receipt_journal WHERE slot=1 AND version=1 AND world_id=?').get(worldId) ||
+      !journal.prepare('SELECT 1 FROM receipt_journal WHERE slot=1 AND world_id=? AND version IN (1,2)').get(worldId) ||
       !boots.prepare('SELECT 1 FROM receipt_boot_world WHERE slot=1 AND world_id=?').get(worldId))
     throw Error('Managed receipt databases belong to different worlds.');
+  if (journal.prepare(`SELECT 1 FROM receipt_journal WHERE slot=1 AND version=1
+      AND EXISTS(SELECT 1 FROM receipt_intents WHERE confirmed=1)`).get())
+    throw Error('Legacy native receipt confirmations require reconciliation before backup.');
   const workers = new Map();
   for (const row of boots.prepare('SELECT level, root, epoch, shutdown_hash FROM receipt_worker_boots').all()) {
     if (!surfaceLevels.includes(row.level) || typeof row.root !== 'string' || !isAbsolute(row.root) ||
@@ -687,12 +690,11 @@ async function receiptWorkerFiles(source, target, worker, intent, squad, expecte
     throw Error(`Managed squad tracking epoch does not match the sealed ${level} worker.`);
   if (intent) {
     const { parseWorkerResult } = await import('../src/corpses.mjs');
-    const legacy = `${intent.command_seq} claim ${intent.target} ${intent.token}\n`;
-    const bound = legacy.trimEnd() + ` receipt-v1 ${epoch}\n`;
+    const bound = `${intent.command_seq} claim ${intent.target} ${intent.token} receipt-v1 ${epoch}\n`;
     const command = evidence['commands.txt'];
     const reply = parseWorkerResult('claim', evidence['results.txt']);
-    const matches = reply?.seq === intent.command_seq && (command === legacy || command === bound) &&
-      (!reply.epoch || (command === bound && reply.epoch === epoch && reply.target === intent.target && reply.token === intent.token));
+    const matches = reply?.seq === intent.command_seq && command === bound &&
+      reply.epoch === epoch && reply.target === intent.target && reply.token === intent.token;
     if (!matches || !(reply.kind === 'rejected' || (reply.kind === 'item' && sameItem(reply.item, intent.grant))))
       throw Error(`Managed receipt worker ${level} has no definitive retained claim reply.`);
   }

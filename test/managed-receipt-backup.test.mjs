@@ -208,7 +208,15 @@ test('managed backup refuses active, unsealed and ambiguous workers and leaves e
   const ambiguous = fixture(t, { reply: 'ambiguous' });
   await assert.rejects(backupManagedReceiptBundle(ambiguous.source, ambiguous.bundle), /no definitive retained claim reply/);
   assert.equal(readFileSync(join(ambiguous.io, 'results.txt'), 'utf8'), '3 none\n');
-  for (const { bundle } of [locked, busy, unsealed, ambiguous]) assert.equal(existsSync(bundle), false);
+  const unbound = fixture(t);
+  write(unbound.io, 'results.txt', '3 item bandage 1 1 0\n');
+  await assert.rejects(backupManagedReceiptBundle(unbound.source, unbound.bundle), /no definitive retained claim reply/);
+  const legacy = fixture(t);
+  const journal = new DatabaseSync(legacy.worldPath + '.native-receipts.sqlite');
+  try { journal.exec('UPDATE receipt_journal SET version=1; UPDATE receipt_intents SET confirmed=1'); }
+  finally { journal.close(); }
+  await assert.rejects(backupManagedReceiptBundle(legacy.source, legacy.bundle), /require reconciliation/);
+  for (const { bundle } of [locked, busy, unsealed, ambiguous, unbound, legacy]) assert.equal(existsSync(bundle), false);
 });
 
 test('managed restore rejects corrupt proof and ordinary paths reject managed worlds or bundles', async (t) => {

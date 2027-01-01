@@ -17,7 +17,7 @@ const makeIntent = (characterId = randomUUID()) => ({
   characterId, worker, sequence: 7, target: '17', token: 'i-17-100',
   grant: { id: randomUUID(), section: 'ammo_9x18_fmj', count: 1, condition: 1, ammo: 7 },
 });
-const reply = '7 item ammo_9x18_fmj 1 1 7\r\n';
+const reply = `7 attempt-v1 ${worker.epoch} 17 i-17-100\r\n7 item ammo_9x18_fmj 1 1 7\r\n`;
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'zonem-receipt-journal-'));
@@ -123,9 +123,9 @@ test('binds a receipt to its private worker, sequence, exact item and original c
     assert.throws(() => second.reserve({ ...claim, sequence: 8, grant: makeIntent().grant }), /UNIQUE/);
     assert.equal(second.recordReply(restarted, reply), undefined);
     assert.equal(second.recordReply(otherZone, reply), undefined);
-    for (const invalid of [reply.replace(/^7/, '6'), '7 none\n', '7 error\n', reply.trimEnd()])
+    for (const invalid of ['7 item ammo_9x18_fmj 1 1 7\n', reply.replace(/^7/, '6'), '7 none\n', '7 error\n', reply.trimEnd()])
       assert.equal(second.recordReply(worker, invalid), undefined);
-    assert.throws(() => second.recordReply(worker, '7 item ammo_9x18_fmj 1 1 6\n'), /does not match/);
+    assert.throws(() => second.recordReply(worker, reply.replace('1 1 7', '1 1 6')), /does not match/);
     assert.equal(journal.apply(claim.grant.id, () => assert.fail('applied unconfirmed receipt')), undefined);
     const confirmed = { ...claim, confirmed: true };
     assert.deepEqual(second.recordReply(worker, reply), confirmed);
@@ -174,4 +174,30 @@ test('journals while the world database is write locked and keeps the receipt af
     journal.close();
     store.close();
   }
+});
+
+test('legacy intents need bound evidence and unproven confirmations cannot migrate', (t) => {
+  const { journalPath } = fixture(t);
+  const options = { worldId: 'a'.repeat(32) };
+  const claim = makeIntent();
+  let journal = openReceiptJournal(journalPath, options);
+  try { journal.reserve(claim); } finally { journal.close(); }
+  const legacy = () => {
+    const db = new DatabaseSync(journalPath);
+    try { db.exec('UPDATE receipt_journal SET version=1'); } finally { db.close(); }
+  };
+  legacy();
+  journal = openReceiptJournal(journalPath, options);
+  try {
+    assert.equal(journal.recordReply(worker, '7 item ammo_9x18_fmj 1 1 7\n'), undefined);
+    assert.equal(journal.list()[0].confirmed, false);
+    assert.equal(journal.recordReply(worker, reply).confirmed, true);
+  } finally { journal.close(); }
+  legacy();
+  assert.throws(() => openReceiptJournal(journalPath, options), /require reconciliation/);
+  const db = new DatabaseSync(journalPath);
+  try {
+    assert.equal(db.prepare('SELECT version FROM receipt_journal').get().version, 1);
+    assert.equal(db.prepare('SELECT confirmed FROM receipt_intents').get().confirmed, 1);
+  } finally { db.close(); }
 });

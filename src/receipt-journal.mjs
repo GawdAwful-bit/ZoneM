@@ -110,9 +110,14 @@ export function openReceiptJournal(filename, { worldId, maxPending = 64 } = {}) 
         ) STRICT;
       `);
       const metadata = db.prepare('SELECT version, world_id FROM receipt_journal WHERE slot = 1').get();
-      if (metadata && (metadata.version !== 1 || metadata.world_id !== worldId))
+      if (metadata && (![1, 2].includes(metadata.version) || metadata.world_id !== worldId))
         throw Error('The receipt journal belongs to a different world or version.');
-      if (!metadata) db.prepare('INSERT INTO receipt_journal VALUES (1, 1, ?)').run(worldId);
+      // Version 1 could mark a positive reply confirmed without a worker binding.
+      // Never promote those confirmations to proof of native removal.
+      if (metadata?.version !== 2 && db.prepare('SELECT 1 FROM receipt_intents WHERE confirmed=1 LIMIT 1').get())
+        throw Error('Legacy native receipt confirmations require reconciliation before migration.');
+      if (!metadata) db.prepare('INSERT INTO receipt_journal VALUES (1, 2, ?)').run(worldId);
+      else if (metadata.version === 1) db.exec('UPDATE receipt_journal SET version=2 WHERE slot=1');
     });
     const byCommand = db.prepare('SELECT * FROM receipt_intents WHERE level = ? AND epoch = ? AND command_seq = ?');
     const byId = db.prepare('SELECT * FROM receipt_intents WHERE id = ?');
@@ -171,11 +176,11 @@ export function openReceiptJournal(filename, { worldId, maxPending = 64 } = {}) 
       recordReply(worker, text) {
         const key = workerKey(worker);
         const reply = parseWorkerResult('claim', text);
-        if (reply?.kind !== 'item' || (reply.epoch && reply.epoch !== worker.epoch)) return;
+        if (reply?.kind !== 'item' || reply.epoch !== worker.epoch) return;
         return transaction(db, () => {
           const reserved = byCommand.get(...key, reply.seq);
           if (!reserved) return;
-          if (reply.epoch && (reply.target !== reserved.target || reply.token !== reserved.token))
+          if (reply.target !== reserved.target || reply.token !== reserved.token)
             throw Error('Native receipt reply does not match the reserved command.');
           const saved = intent(reserved);
           if (JSON.stringify(checkedGrant({ id: saved.grant.id, ...reply.item })) !== reserved.grant)
