@@ -39,19 +39,55 @@ local function hop(sim, edge, map, position, vertex)
     end
 end
 
+local function reconciled_roster(sim, squad, epoch, tag, id, map, online)
+    local proof = read('squad-common-reconcile-authority.txt', 1024)
+    if not proof or not squad then return end
+    local header, rows = proof:match('^([^\n]+)\n(.+)$')
+    if not header then return end
+    local boot, mark, group, victim, owner, clone, dead = header:match(
+        '^(%d+) ([0-9a-f]+) (%d+) (%d+) ([0-9a-f]+) ([0-9a-f]+) 2 ([0-9a-f]+)$')
+    if boot ~= epoch or mark ~= tag or tonumber(group) ~= squad.id or tonumber(victim) ~= id or
+        #owner ~= 32 or #clone ~= 32 or owner == clone or #dead ~= 32 then return end
+    local expected, count = {}, 0
+    for row in rows:gmatch('([^\n]+)\n') do
+        local member, name, section = row:match('^([1-9]%d*) ([%w_.%-]+) ([%w_]+)$')
+        member = tonumber(member)
+        if not member or member >= 65535 or expected[member] then return end
+        expected[member] = {name, section}
+        count = count + 1
+    end
+    if count ~= 3 or not expected[id] or rows:sub(-1) ~= '\n' then return end
+    local graph = game_graph()
+    for member in squad:squad_members() do
+        local obj = sim:object(member.id)
+        local identity = expected[member.id]
+        if not identity or not member.object or member.object.id ~= member.id or not obj or obj.id ~= member.id or
+            obj:name() ~= identity[1] or obj:section_name() ~= identity[2] or not IsStalker(obj) or not obj:alive() or
+            obj.online ~= online or obj.group_id ~= squad.id or
+            (obj.m_story_id ~= 4294967295 and obj.m_story_id ~= 65535) or get_object_story_id(obj.id) or
+            not graph:valid_vertex_id(obj.m_game_vertex_id) or
+            sim:level_name(graph:vertex(obj.m_game_vertex_id):level_id()) ~= map then return end
+        expected[member.id] = nil
+    end
+    return next(expected) == nil
+end
+
 local function split()
     local request = read('squad-common-casualty-travel.txt', 384)
     if not request then return end
     local epoch, tag, group, id, map, name, section = request:match(
         '^(%d+) ([0-9a-f]+) ([1-9]%d*) ([1-9]%d*) ([%w_]+) ([%w_.%-]+) ([%w_]+)\n$')
     group, id = tonumber(group), tonumber(id)
+    local assigned = read('worker-level.txt', 32)
+    local reconcile = assigned == garbage .. '\n'
+    local home = reconcile and garbage or cordon
     if not epoch or #epoch ~= 29 or #tag ~= 32 or group >= 65535 or id >= 65535 or group == id or
         map == cordon or map == garbage or read('worker-epoch.txt', 30) ~= epoch .. '\n' or
-        read('worker-level.txt', 32) ~= cordon .. '\n' then return end
+        assigned ~= home .. '\n' then return end
     if read('squad-common-casualty-quit.txt', 384) == request then get_console():execute('quit'); return end
     if not USE_MARSHAL or not db.actor or not db.actor:alive() or device().precache_frame > 0 then return end
     local active = level.name()
-    if active == cordon and read('squad-common-casualty-return-sent.txt', 384) == request then
+    if active == home and read('squad-common-casualty-return-sent.txt', 384) == request then
         if read('squad-common-casualty-returned.txt', 384) ~= request then write('squad-common-casualty-returned.txt', request) end
         return
     end
@@ -62,20 +98,23 @@ local function split()
 
     local travel = read('squad-common-casualty-travel-sent.txt', 384) == request
     local killed = read('squad-common-casualty-kill-sent.txt', 384) == request
-    if active == cordon and not travel and npc:alive() and npc.online == false and npc.group_id == group and
-        tagged(sim, group, tag) and sim:object(group):commander_id() == id then
+    local squad = sim:object(group)
+    if active == home and not travel and npc:alive() and npc.online == false and npc.group_id == group and
+        tagged(sim, group, tag) and squad:commander_id() == id and
+        (not reconcile or reconciled_roster(sim, squad, epoch, tag, id, map, false)) then
         local go = hop(sim, npc.m_game_vertex_id, map, npc.position, npc.m_level_vertex_id)
         if go and write('squad-common-casualty-travel-sent.txt', request) then go() end
     elseif active == map and travel then
         if killed and not npc:alive() and npc.group_id == 65535 and tagged(sim, group, tag, 2) and
             read('squad-common-casualty-return.txt', 384) == request and not read('squad-common-casualty-return-sent.txt', 384) then
-            local go = hop(sim, 366, cordon)
+            local go = hop(sim, reconcile and 763 or 366, home)
             if go and write('squad-common-casualty-return-sent.txt', request) then go() end
         elseif not killed and npc:alive() and npc.online == true and npc.group_id == group and tagged(sim, group, tag) and
-            sim:object(group):commander_id() == id and read('squad-common-casualty-kill.txt', 384) == request then
+            squad:commander_id() == id and read('squad-common-casualty-kill.txt', 384) == request and
+            (not reconcile or reconciled_roster(sim, squad, epoch, tag, id, map, true)) then
             local live = level.object_by_id(id)
             if live and live:id() == id and live:alive() and live:section() == section and
-                write('squad-common-casualty-kill-sent.txt', request) then live:kill(db.actor, false) end
+                write('squad-common-casualty-kill-sent.txt', request) then live:kill(reconcile and live or db.actor, false) end
         end
     end
 end

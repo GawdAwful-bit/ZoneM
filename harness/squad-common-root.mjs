@@ -9,9 +9,10 @@ import { stageSquadHandoff } from '../src/squad-handoff.mjs';
 import { compareInventory, inventoryCoverage, parseInventoryFrame } from './squad-inventory.mjs';
 
 const cordon = 'l01_escape', garbage = 'l02_garbage';
-const usage = 'Usage: node harness/squad-common-root.mjs --live [--casualty-split] --source CLOSED_GAME --root NEW_DIR';
+const usage = 'Usage: node harness/squad-common-root.mjs --live [--casualty-split | --reconcile-clone] --source CLOSED_GAME --root NEW_DIR';
 const inventoryOut = 'squad-inventory-out.txt';
 const casualtyOut = 'squad-casualty-sample.txt';
+const reconcileItemsOut = 'squad-reconcile-items-out.txt';
 const maxFrame = 128 * 1024;
 const entry = (path) => lstatSync(path, { throwIfNoEntry: false });
 const running = (host) => host.child.exitCode === null && host.child.signalCode === null;
@@ -39,12 +40,12 @@ function adaptProbe(stock, replacements) {
   return stock;
 }
 
-export function renderCommonInventoryProbe(stock = readFileSync(new URL('./squad-inventory.script', import.meta.url), 'utf8')) {
+export function renderCommonInventoryProbe(stock = readFileSync(new URL('./squad-inventory.script', import.meta.url), 'utf8'), { reconcile = false } = {}) {
   return adaptProbe(stock, [
     ["if read('worker-level.txt', 32) ~= level_name .. '\\n' then return end",
       "local assigned = read('worker-level.txt', 32)\n    if assigned ~= level_name .. '\\n' and assigned ~= 'l02_garbage\\n' then return end"],
     ['    local members, seen = {}, {}',
-      "    if count ~= 3 or squad.online ~= false or map == level_name or map == 'l02_garbage' then return end\n" +
+      `    if ${reconcile ? '(count ~= 3 and count ~= 2)' : 'count ~= 3'} or squad.online ~= false or map == level_name or map == 'l02_garbage' then return end\n` +
       '    local members, seen = {}, {}'],
     ['        local member_name, member_section = member:name(), member:section_name()',
       '        local vertex = member.m_game_vertex_id\n' +
@@ -61,8 +62,8 @@ export function renderCommonInventoryProbe(stock = readFileSync(new URL('./squad
   ]);
 }
 
-export function renderCommonCasualtyProbe(stock = readFileSync(new URL('./squad-casualty-live.script', import.meta.url), 'utf8')) {
-  return adaptProbe(stock, [
+export function renderCommonCasualtyProbe(stock = readFileSync(new URL('./squad-casualty-live.script', import.meta.url), 'utf8'), { reconcile = false } = {}) {
+  const probe = adaptProbe(stock, [
     ['local last, request', 'local last, request, sequence\nsequence = 0'],
     ["    local record = se_load_var(engine_id, obj:name(), 'zonem_squad_roster_live_member')\n    if not record or record.group ~= request.tag then return engine_id .. ' unbound' end",
       "    if obj.id ~= engine_id or not IsStalker(obj) then return engine_id .. ' unbound' end"],
@@ -88,6 +89,26 @@ export function renderCommonCasualtyProbe(stock = readFileSync(new URL('./squad-
         group.id, group:npc_count(), group:commander_id() }, ' ') }`],
     ['pcall(describe, alife(), id)', 'pcall(describe, sim, id)'],
   ]);
+  if (!reconcile) return probe;
+  return adaptProbe(probe, [["    if out then out:write(table.concat(rows, '\\n'), '\\nEND\\n'); out:close() end", `    if out then out:write(table.concat(rows, '\\n'), '\\nEND\\n'); out:close() end
+    local watch = io.open(path('squad-reconcile-items.txt'), 'rb')
+    if not watch then return end
+    local ids = watch:read(4097)
+    watch:close()
+    if not ids or #ids > 4096 or ids:sub(-1) ~= '\\n' then return end
+    local item_rows = { rows[1] }
+    for value in ids:gmatch('([^\\n]+)\\n') do
+        local id = tonumber(value)
+        if not id or id < 1 or id >= 65535 or id % 1 ~= 0 or #item_rows > 512 then return end
+        local item = sim:object(id)
+        if item and type(item.parent_id) == 'number' and type(item.online) == 'boolean' then
+            item_rows[#item_rows + 1] = table.concat({ id, item:name(), item:section_name(), item.parent_id, item.online and 1 or 0 }, ' ')
+        else
+            item_rows[#item_rows + 1] = id .. (item and ' unknown' or ' absent')
+        end
+    end
+    local output = io.open(path('${reconcileItemsOut}'), 'wb')
+    if output then output:write(table.concat(item_rows, '\\n'), '\\nEND\\n'); output:close() end`]]);
 }
 
 export function parseCommonCasualtyFrame(text, { original, epoch, actorLevel }) {
@@ -109,6 +130,24 @@ export function parseCommonCasualtyFrame(text, { original, epoch, actorLevel }) 
     return { id: +id, name, section, map, alive: alive === '1', online: online === '1', live: live === '1', group: +group, commander: +lead };
   });
   if (members.every(Boolean)) return { actorLevel, epoch, sequence, count: +size, commander: +commander, members };
+}
+
+function readReconcileItems(text, frame, originalItems, tag, group) {
+  if (!text?.endsWith('\nEND\n')) return;
+  const [header, ...rows] = text.slice(0, -5).split('\n');
+  if (header !== `common-casualty-v1 ${tag} ${frame.epoch} ${frame.actorLevel} ${frame.sequence} ${group} ${frame.count} ${frame.commander}` ||
+      rows.length !== originalItems.length) return;
+  const items = rows.map((row, index) => {
+    const [id, name, section, rawParent, online, extra] = row.split(' ');
+    const item = originalItems[index];
+    if (id !== String(item.id)) return;
+    if (['absent', 'unknown'].includes(name) && section === undefined) return { id: item.id, state: name };
+    if (!section || !/^\d{1,5}$/.test(rawParent) || +rawParent > 65535 || !/^[01]$/.test(online) || extra !== undefined) return;
+    const parentId = +rawParent;
+    return { id: item.id, state: item.name !== name || item.section !== section ? 'identity-drift' :
+      item.parentId === parentId ? 'same-owner' : parentId === 65535 ? 'ground' : 'different-owner', name, section, parentId, online: online === '1' };
+  });
+  return items.every(Boolean) ? items : undefined;
 }
 
 export function parseCommonInventoryFrame(text, { tag, epoch, actorLevel }) {
@@ -137,8 +176,8 @@ export function compareCommonInventory(original, current) {
       comparison.sourceChanges.length === 0 && comparison.matchingOfflineWeapons.length > 0 };
 }
 
-function checkpoint(root) {
-  const raw = read(join(root, 'appdata', 'zonem_saves', `zonem-${cordon}.json`), 4096);
+function checkpoint(root, level = cordon) {
+  const raw = read(join(root, 'appdata', 'zonem_saves', `zonem-${level}.json`), 4096);
   requireEvidence(raw, 'Missing common-root checkpoint manifest');
   const manifest = JSON.parse(raw);
   const proof = ({ size, sha256 } = {}) => Number.isSafeInteger(size) && size > 0 && /^[a-f0-9]{64}$/.test(sha256);
@@ -159,13 +198,15 @@ function allocate(sourcePath, rootPath) {
   return { source, root };
 }
 
-export async function runSquadCommonRoot({ live, source: sourcePath, root: rootPath, 'casualty-split': casualtySplit = false }, {
+export async function runSquadCommonRoot({ live, source: sourcePath, root: rootPath, 'casualty-split': casualtySplit = false,
+  'reconcile-clone': reconcileClone = false }, {
   start = startWorker, timeoutMs = 100_000, signal = new AbortController().signal,
 } = {}) {
   if (live !== true || !sourcePath || !rootPath) throw Error(usage);
-  requireEvidence(typeof casualtySplit === 'boolean', 'Invalid casualty split mode');
+  requireEvidence(typeof casualtySplit === 'boolean' && typeof reconcileClone === 'boolean', 'Invalid casualty split mode');
   requireEvidence(Number.isSafeInteger(timeoutMs) && timeoutMs > 0, 'Invalid common-root trial timeout');
-  signal = AbortSignal.any([signal, AbortSignal.timeout(casualtySplit ? 900_000 : 600_000)]);
+  const withCasualty = casualtySplit || reconcileClone;
+  signal = AbortSignal.any([signal, AbortSignal.timeout(reconcileClone ? 1_200_000 : withCasualty ? 900_000 : 600_000)]);
   signal.throwIfAborted();
   const { source, root } = allocate(sourcePath, rootPath);
   const seed = join(root, 'seed'), cordonRoot = join(root, 'cordon-worker');
@@ -179,18 +220,22 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
     provisionWorker(source, directory);
     const scripts = join(directory, 'gamedata', 'scripts');
     mkdirSync(scripts, { recursive: true });
-    writeFileSync(join(scripts, 'zonem_squad_inventory_probe.script'), probe, { flag: 'wx' });
-    if (directory === transition || (casualtySplit && directory === cordonRoot)) copyFileSync(new URL('./squad-common-root.script', import.meta.url),
+    const reconcile = reconcileClone && directory === garbageRoot;
+    writeFileSync(join(scripts, 'zonem_squad_inventory_probe.script'), reconcile ? renderCommonInventoryProbe(undefined, { reconcile }) : probe, { flag: 'wx' });
+    if (directory === transition || (withCasualty && directory === cordonRoot) || reconcile) copyFileSync(new URL('./squad-common-root.script', import.meta.url),
       join(scripts, 'zonem_squad_common_root.script'), constants.COPYFILE_EXCL);
-    if (casualtySplit && [cordonRoot, garbageRoot].includes(directory))
-      writeFileSync(join(scripts, 'zonem_squad_casualty_live.script'), renderCommonCasualtyProbe(), { flag: 'wx' });
+    if (withCasualty && [cordonRoot, garbageRoot].includes(directory))
+      writeFileSync(join(scripts, 'zonem_squad_casualty_live.script'), renderCommonCasualtyProbe(undefined, { reconcile }), { flag: 'wx' });
   }
 
-  async function boot(directory, level, selected) {
+  async function boot(directory, level, selected, { cold = false } = {}) {
     signal.throwIfAborted();
     const mail = join(directory, 'appdata', 'zonem');
     mkdirSync(mail, { recursive: true });
-    writeFileSync(join(mail, 'squad-inventory-control.txt'), selected ? `restore ${tag} ${selected}\n` : `select-offline-weapon ${tag}\n`, { flag: 'wx' });
+    const control = join(mail, 'squad-inventory-control.txt');
+    const request = selected ? `restore ${tag} ${selected}\n` : `select-offline-weapon ${tag}\n`;
+    if (cold) requireEvidence(read(control) === request, 'The clone lost its original inventory binding');
+    else writeFileSync(control, request, { flag: 'wx' });
     const host = await start(directory, { level, persist: true });
     const node = { host, highest: new Map(), directory };
     hosts.add(node);
@@ -231,29 +276,142 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
 
     const intact = (frame, online) => frame.count === 3 && frame.commander === leaderId && frame.members.every((member) =>
       member.alive && member.online === online && member.live === online && member.group === id && member.commander === leaderId);
-    const split = (frame) => frame.count === 2 && frame.commander !== leaderId && frame.members.some((member) =>
+    const split = (frame, online = true) => frame.count === 2 && frame.commander !== leaderId && frame.members.some((member) =>
       member.id === frame.commander && member.alive) && frame.members.every((member) => member.id === leaderId ?
-      !member.alive && member.online === member.live && member.group === 65535 :
-      member.alive && member.online && member.live && member.group === id && member.commander === frame.commander);
+      !member.alive && member.online === member.live && (online || !member.online) && member.group === 65535 :
+      member.alive && member.online === online && member.live === online && member.group === id && member.commander === frame.commander);
 
     function sample(node, actorLevel) {
-      requireEvidence([ownerNode, cloneNode].every(({ host }) => running(host) && !entry(join(host.dir, 'worker-error.txt'))),
+      requireEvidence(running(node.host) && !entry(join(node.host.dir, 'worker-error.txt')),
         'A private worker stopped during the casualty split');
       return parseCommonCasualtyFrame(read(join(node.host.dir, casualtyOut), 4096), { original, epoch: node.epoch, actorLevel });
     }
 
-    function fresh(node, actorLevel, check, label, after = 0) {
+    function fresh(node, actorLevel, check, label, after = 0, destination = result) {
       return until(() => {
         const frame = sample(node, actorLevel);
-        if (frame) result.latest = frame;
+        if (frame) destination.latest = frame;
         return frame?.sequence > after && check(frame) && frame;
       }, () => label);
     }
 
-    const request = `${ownerNode.epoch} ${tag} ${id} ${leaderId} ${map} ${leader.name} ${leader.section}\n`;
-    function command(name) { writeFileSync(join(ownerNode.host.dir, `squad-common-casualty-${name}.txt`), request, { flag: 'wx' }); }
-    function receipt(name) {
-      return read(join(ownerNode.host.dir, `squad-common-casualty-${name}-sent.txt`), 384) === request;
+    function control(node) {
+      const request = `${node.epoch} ${tag} ${id} ${leaderId} ${map} ${leader.name} ${leader.section}\n`;
+      const file = (name) => join(node.host.dir, `squad-common-casualty-${name}.txt`);
+      return { request, file, command(name) { writeFileSync(file(name), request, { flag: 'wx' }); },
+        receipt(name) { return read(file(`${name}-sent`), 384) === request; } };
+    }
+
+    async function returnHome(node, level, route) {
+      route.command('return');
+      await until(() => {
+        requireEvidence(running(node.host), 'The casualty worker exited before returning to its assigned map');
+        return route.receipt('return') && read(route.file('returned'), 384) === route.request;
+      }, () => `casualty branch actor to return to ${level}`);
+      node.casualtyRequest = undefined;
+      return { actorLevel: level, epoch: node.epoch };
+    }
+
+    async function reconcile(untouched, owner, clone) {
+      const reconciliation = report.reconciliation = { outcome: 'failed', owner, clone, commands: {}, inventory: {} };
+      const stockItems = untouched.members.flatMap((member) => member.items).sort((a, b) => a.id - b.id);
+      const observeItems = (node, actorLevel, predicate, phase, after = 0) => until(() => {
+        const frame = sample(node, actorLevel);
+        const rawItems = read(join(node.host.dir, reconcileItemsOut), maxFrame);
+        if (frame) reconciliation.latest = frame;
+        else reconciliation.latestRaw = read(join(node.host.dir, casualtyOut), 4096);
+        if (!frame || frame.sequence <= after || !predicate(frame)) return;
+        const items = readReconcileItems(rawItems, frame, stockItems, tag, id);
+        if (items) return { frame, items };
+      }, () => `bound clone ${phase} and tracked ALife items`);
+
+      const verifyAuthority = () => {
+        requireEvidence(authority.worker(garbage, cloneNode.directory).world === clone.world &&
+          authority.worker(cordon, ownerNode.directory).world === owner.world && authority.revision(tag, clone) === undefined,
+        'The clone no longer has its original nonowner identity');
+        const state = authority.observeRoster(tag, owner, []);
+        requireEvidence(state?.revision === 2 && state.owner.world === owner.world && state.transfer === null &&
+          state.squad.commander === deadTag && JSON.stringify(state.squad.members) === JSON.stringify([...memberTags.values()].sort()) &&
+          state.dead.size === 1 && state.dead.has(deadTag), 'The durable authority no longer matches the original casualty');
+        return state;
+      };
+      const checkMail = (node, stage) => {
+        const found = ['commands.txt', 'results.txt'].filter((name) => entry(join(node.host.dir, name)));
+        reconciliation.commands[stage] = { ordinaryMailboxes: found };
+        requireEvidence(found.length === 0, 'Unexpected gameplay command or result in the isolated clone');
+      };
+      const readSurvivorInventory = async (node, phase) => {
+        const frame = await until(() => {
+          requireEvidence(running(node.host), 'The clone exited before its survivor inventory was observed');
+          const observed = parseCommonInventoryFrame(read(join(node.host.dir, inventoryOut), maxFrame),
+            { tag, epoch: node.epoch, actorLevel: garbage });
+          return observed?.status === 'restored' && observed.members.length === 2 && observed;
+        }, () => `clone survivor inventory ${phase}`);
+        const survivors = untouched.members.filter((member) => member.id !== leaderId);
+        const expected = { ...untouched, squad: { ...untouched.squad, leaderId: result.casualty.commander }, members: survivors };
+        const comparison = compareInventory(expected, frame);
+        reconciliation.inventory[phase] = { frame, comparison };
+        requireEvidence(frame.squad.id === id && frame.squad.name === original.squad.name && frame.squad.section === original.squad.section &&
+          frame.squad.map === map && frame.members.length === survivors.length &&
+          frame.members.every((member, index) => member.id === survivors[index].id && member.name === survivors[index].name &&
+            member.section === survivors[index].section && !member.online), 'Clone inventory evidence lost the original survivors');
+      };
+
+      const route = control(cloneNode);
+      checkMail(cloneNode, 'before');
+      verifyAuthority();
+      requireEvidence(route.request.length <= 384 && stockItems.length > 0 && stockItems.length <= 512,
+        'Clone control or item evidence exceeds the private protocol bounds');
+      writeFileSync(join(cloneNode.host.dir, 'squad-reconcile-items.txt'), stockItems.map(({ id }) => `${id}\n`).join(''), { flag: 'wx' });
+      reconciliation.before = await observeItems(cloneNode, garbage, (frame) => intact(frame, false), 'before replay');
+      requireEvidence(reconciliation.before.items.every((item) => item.state === 'same-owner' && !item.online),
+        'Tracked clone items diverged before replay');
+      const proof = `${cloneNode.epoch} ${tag} ${id} ${leaderId} ${owner.world} ${clone.world} 2 ${deadTag}\n` +
+        original.members.map((member) => `${member.id} ${member.name} ${member.section}\n`).join('');
+      requireEvidence(proof.length <= 1024 && original.members.every(({ name, section }) => /^[\w.\-]+$/.test(name) && /^\w+$/.test(section)),
+        'Original roster cannot be represented in the clone authorization');
+      const proofPath = join(cloneNode.host.dir, 'squad-common-reconcile-authority.txt');
+      writeFileSync(proofPath, proof, { flag: 'wx', flush: true });
+
+      route.command('travel');
+      cloneNode.casualtyRequest = route.request;
+      reconciliation.online = await observeItems(cloneNode, map, (frame) => route.receipt('travel') && intact(frame, true), 'online before replay');
+      verifyAuthority();
+      checkMail(cloneNode, 'beforeKill');
+      requireEvidence(read(proofPath, 1024) === proof && reconciliation.online.items.every((item) => item.state === 'same-owner'),
+        'Clone inventory or authorization diverged before the one-shot kill');
+      route.command('kill');
+      reconciliation.applied = await observeItems(cloneNode, map, (frame) => route.receipt('kill') && split(frame),
+        'after stock self-attributed death', reconciliation.online.frame.sequence);
+      reconciliation.returned = await returnHome(cloneNode, garbage, route);
+      reconciliation.after = await observeItems(cloneNode, garbage, (frame) => split(frame, false), 'after actor return');
+      await readSurvivorInventory(cloneNode, 'after');
+      checkMail(cloneNode, 'beforeStop');
+      const privateFiles = ['travel', 'travel-sent', 'kill', 'kill-sent', 'return', 'return-sent', 'returned'];
+      const checkReceipts = () => {
+        const changed = privateFiles.filter((name) => read(route.file(name), 384) !== route.request);
+        reconciliation.commands.changedPrivateReceipts = changed;
+        requireEvidence(!changed.length && read(proofPath, 1024) === proof, 'Clone replay command evidence changed');
+      };
+      checkReceipts();
+      await stop(cloneNode);
+      const saved = checkpoint(cloneNode.directory, garbage);
+      requireEvidence(saved.stem !== report.garbageCheckpoint.stem &&
+        read(join(cloneNode.host.dir, 'worker-saved.txt'), 96) === `${saved.stem} marshal\n`, 'Clone did not commit a fresh Marshal checkpoint');
+      reconciliation.checkpoint = saved;
+      const cold = await boot(cloneNode.directory, garbage, id, { cold: true });
+      requireEvidence(cold.epoch !== cloneNode.epoch, 'Cold clone reload reused its previous command epoch');
+      reconciliation.cold = await observeItems(cold, garbage, (frame) => split(frame, false), 'after cold reload');
+      await readSurvivorInventory(cold, 'cold');
+      checkReceipts();
+      checkMail(cold, 'afterCold');
+      const state = verifyAuthority();
+      reconciliation.authority = { revision: state.revision, owner: state.owner, dead: [...state.dead], cloneAuthorized: false };
+      await stop(cold);
+      delete reconciliation.latest;
+      delete reconciliation.latestRaw;
+      reconciliation.outcome = Object.values(reconciliation.inventory).some(({ comparison }) => !comparison.match || comparison.sourceChanges.length) ?
+        'reconciled-with-inventory-drift' : 'passed';
     }
 
     let authority = openSquadAuthority(path);
@@ -267,11 +425,12 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
       requireEvidence(authority.revision(tag, owner) === 1 && authority.revision(tag, clone) === undefined,
         'Expected one authority owner for the intact squad');
 
-      command('travel');
-      ownerNode.casualtyRequest = request;
-      result.onlineOwner = await fresh(ownerNode, map, (frame) => receipt('travel') && intact(frame, true), 'tagged squad to come online on its stock map');
-      command('kill');
-      result.casualty = await fresh(ownerNode, map, (frame) => receipt('kill') && split(frame),
+      const ownerRoute = control(ownerNode);
+      ownerRoute.command('travel');
+      ownerNode.casualtyRequest = ownerRoute.request;
+      result.onlineOwner = await fresh(ownerNode, map, (frame) => ownerRoute.receipt('travel') && intact(frame, true), 'tagged squad to come online on its stock map');
+      ownerRoute.command('kill');
+      result.casualty = await fresh(ownerNode, map, (frame) => ownerRoute.receipt('kill') && split(frame),
         'stock leader death, detached body and two surviving members', result.onlineOwner.sequence);
       const dead = result.casualty.members.filter((member) => !member.alive).map((member) => memberTags.get(member.id));
       const recorded = authority.observeRoster(tag, owner, dead);
@@ -282,7 +441,9 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
         'post-death living Garbage clone', oldClone?.sequence ?? result.beforeClone.sequence);
       const baseline = current(cloneNode, garbage, 'restored');
       if (baseline) match('casualty control baseline', baseline);
-      match('casualty control after death', await next(cloneNode, garbage, 'restored'));
+      const untouched = await next(cloneNode, garbage, 'restored');
+      match('casualty control after death', untouched);
+      requireEvidence(running(ownerNode.host) && running(cloneNode.host), 'Both branches must remain live through the casualty comparison');
 
       authority.close();
       authority = undefined;
@@ -297,15 +458,21 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
         confirmed.owner.world === owner.world && confirmed.transfer === null, 'The persisted death was lost after a stale full-roster observation');
       result.authority = { revision: confirmed.revision, dead: [...confirmed.dead], cloneRejected: true, durable: true };
 
-      command('return');
-      await until(() => {
-        requireEvidence(running(ownerNode.host), 'The casualty worker exited before returning to Cordon');
-        return receipt('return') && read(join(ownerNode.host.dir, 'squad-common-casualty-returned.txt'), 384) === request;
-      }, () => 'casualty branch actor to return to its assigned Cordon');
-      result.returned = { actorLevel: cordon, epoch: ownerNode.epoch };
-      ownerNode.casualtyRequest = undefined;
+      result.returned = await returnHome(ownerNode, cordon, ownerRoute);
       delete result.latest;
       result.outcome = 'passed';
+      if (reconcileClone) {
+        try { await reconcile(untouched, owner, clone); }
+        catch (error) {
+          const route = control(cloneNode);
+          report.reconciliation.commands.onFailure = Object.fromEntries(['travel', 'travel-sent', 'kill', 'kill-sent', 'return', 'return-sent', 'returned']
+            .map((name) => {
+              const text = read(route.file(name), 384);
+              return [name, text === route.request ? 'bound' : text === undefined ? 'unavailable' : 'mismatch'];
+            }));
+          throw error;
+        }
+      }
     } finally { authority?.close(); }
   }
 
@@ -425,11 +592,12 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
       match(`cross-map pair ${pair}`, right.frame, left.frame);
       report.pairs.push({ cordon: left.frame, garbage: right.frame, receiptSkewMs: Math.abs(left.receivedMs - right.receivedMs) });
     }
-    if (casualtySplit) await runCasualtySplit(sourceWorker, targetWorker);
+    if (withCasualty) await runCasualtySplit(sourceWorker, targetWorker);
     const stopped = await Promise.allSettled([stop(sourceWorker), stop(targetWorker)]);
     const failures = stopped.filter((event) => event.status === 'rejected').map((event) => event.reason);
     if (failures.length) throw new AggregateError(failures, 'Could not stop both observing workers');
-    report.outcome = Object.values(report.comparisons).some((item) => item.unknownRounds.length) ? 'measured-match' : 'passed';
+    report.outcome = report.reconciliation?.outcome === 'reconciled-with-inventory-drift' ? report.reconciliation.outcome :
+      Object.values(report.comparisons).some((item) => item.unknownRounds.length) ? 'measured-match' : 'passed';
     return report;
   } catch (error) {
     report.error = error.message;
@@ -444,7 +612,8 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
 
 if (import.meta.main) {
   const { values } = parseArgs({ options: {
-    live: { type: 'boolean' }, 'casualty-split': { type: 'boolean' }, source: { type: 'string' }, root: { type: 'string' },
+    live: { type: 'boolean' }, 'casualty-split': { type: 'boolean' }, 'reconcile-clone': { type: 'boolean' },
+    source: { type: 'string' }, root: { type: 'string' },
   } });
   if (!values.live || !values.source || !values.root) throw Error(usage);
   if (process.platform !== 'win32') throw Error('The native common-root squad trial requires Windows');
@@ -455,7 +624,7 @@ if (import.meta.main) {
   try {
     const report = await runSquadCommonRoot({ ...values }, { signal: cancel.signal });
     console.log(`${report.outcome}. Report: ${join(values.root, 'report.json')}`);
-    if (report.outcome === 'measured-match') process.exitCode = 2;
+    if (['measured-match', 'reconciled-with-inventory-drift'].includes(report.outcome)) process.exitCode = 2;
   } finally {
     process.off('SIGINT', abort);
     process.off('SIGTERM', abort);
