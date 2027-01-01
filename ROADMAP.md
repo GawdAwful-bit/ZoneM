@@ -306,6 +306,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Complete a [mixed two-hour run](docs/mixed-soak.md#january-1-mixed-endurance-pass) with map travel, an outage and a coordinated restart. Record build fingerprints and timings.
 - [x] [Terminate a disposable dedicated controller](docs/mixed-crash.md) with 32 synthetic TLS clients. Recover committed characters and positions and reject the wrong world. This trial excludes native processes.
 - [x] Add opt-in [tick timing by phase](docs/tick-phases.md) for SQLite checkpoints, clock forwarding, replication and late starts. Verify a controlled 70 ms stall appears in both local statistics and the stopped server report.
+- [x] Pass a [native abrupt controller restart](docs/mixed-hard-stop.md) in a three-minute pilot. Two live games and 30 simulated participants resumed the correct server checkpoints in 30.34 seconds. The worker processes saved normally.
 - [ ] Repeat [multi-hour tests](docs/soak.md) with abrupt server failure. Investigate the 243 ms tick and game update gaps up to 2.59 seconds.
 - [x] Publish [0.4 Windows packages](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.4.0-playtest.1), [build instructions, compatibility and rollback](docs/releases.md). Verify fresh private provisioning, a staged legacy world upgrade, a signed 0.3 launcher update and two-client recovery with optional gameplay modules off.
 

@@ -154,6 +154,7 @@ function openBot(bot, fail, timeoutMs, moveMs, sceneMs, restore = false) {
             (frame.worldId !== bot.identity.worldId || frame.characterId !== bot.identity.characterId)))
           throw Error('persistent identity was not restored');
         if (frame.worldId && frame.characterId) bot.identity ??= { worldId: frame.worldId, characterId: frame.characterId };
+        link.welcome = frame;
         bot.welcomes++;
         link.hp = frame.vitals?.hp ?? 1;
         if (frame.vitals?.down) throw Error('disposable bot was down at login');
@@ -242,7 +243,7 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
   churnEveryMs = Math.min(15_000, Math.floor(durationMs / 4)), dropAtMs = [Math.floor(durationMs / 2)],
   outageMs = 450, joinSpacingMs = 75, moveMs = 100, sceneMs = 165, zoneLevels = [], zoneAtMs = [], zoneTimeoutMs = 90_000,
   restartServer, restartAtMs = restartServer ? Math.floor(durationMs * 2 / 3) : undefined,
-  restartTimeoutMs = 30_000, maxHumanRetries = 6, p95Ms, protectObservers=false,
+  restartTimeoutMs = 30_000, maxHumanRetries = 6, p95Ms, protectObservers=false, verifyRestartWelcome,
 } = {}) {
   if (disposable !== true || !plans.has(plan) || relay?.host !== loopback ||
       typeof relay.disconnectFor !== 'function' || typeof server?.stats !== 'function' ||
@@ -283,6 +284,8 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
         !client.welcome?.worldId || !client.welcome?.characterId || !Array.isArray(client.scene?.rows)))
       throw Error('Dedicated restart requires persistent human welcomes, live scenes and cumulative retry counts');
   }
+  if (verifyRestartWelcome !== undefined && (typeof verifyRestartWelcome !== 'function' || !restartServer))
+    throw Error('Checkpoint welcome validation requires a dedicated restart');
 
   const botIds = new Set(plan.botIds);
   const roster = () => new Set(server.getPlayers().map(({ id }) => id));
@@ -325,7 +328,8 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
   const report = (now) => {
     const cpu = process.cpuUsage(cpuStart);
     const { rss, heapUsed } = process.memoryUsage();
-    return { churns, drops: allDrops, restarts, serverEpoch, ...(protectObservers && {protectedJoins}), server: server.stats(), process: { rssBytes: rss,
+    return { churns, drops: allDrops, restarts, serverEpoch, ...(protectObservers && {protectedJoins}), server: server.stats(),
+      ...(server.controllerProcess && {controllerProcess:server.controllerProcess()}), process: { rssBytes: rss,
       heapUsedBytes: heapUsed, cpuUserUs: cpu.user, cpuSystemUs: cpu.system },
     humans: observers.map((observer) => observerReport(observer, botIds, now)),
     bots: bots.map(({ id, welcomes, moves, scenes, maxMoveMs, maxSceneMs, peakNpcRows, transfers, link }) =>
@@ -432,6 +436,7 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
           if (!restarting) return client.state !== previous.state;
           if (!client.welcome?.restored) throw Error(`${client.id} did not restore its checkpoint`);
           if (!postWelcome.has(client.id)) {
+            verifyRestartWelcome?.(client.welcome);
             postWelcome.set(client.id, { state: client.state, scene: client.scene, frame: observer.frame?.seq });
           }
           const first = postWelcome.get(client.id);
@@ -451,6 +456,7 @@ export async function runMixedSoak({ plan, relay, server, localInvites, humans, 
       interruption.awaitingHumans = false;
       await protect();
       await joinAll(restarting);
+      if (restarting && verifyRestartWelcome) for (const bot of bots) verifyRestartWelcome(bot.link.welcome);
       await until('fresh synthetic motion and scenes after interruption', () => moving() && bots.every((bot, i) =>
         bot.welcomes === previousBots[i].welcomes + 1 && bot.moves > previousBots[i].moves && bot.scenes > previousBots[i].scenes));
       if (restarting) restarts++;

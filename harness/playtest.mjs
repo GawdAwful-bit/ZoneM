@@ -13,6 +13,7 @@ import {
   unlinkSync,
   copyFileSync,
   mkdirSync,
+  statfsSync,
   statSync,
   cpSync,
 } from 'node:fs';
@@ -42,6 +43,7 @@ const { values } = parseArgs({
     pacing: {type:'boolean',default:false},
     background: {type:'boolean',default:false},
     'mixed-restart': {type:'boolean',default:false},
+    'mixed-crash': {type:'boolean',default:false},
     'mixed-protect': {type:'boolean',default:false},
     'mixed-trips': {type:'string'},
     compact: {type:'boolean',default:false},
@@ -156,7 +158,10 @@ if(values.incoming && !values.mutant) values.bandit=true;
 if (values.mutant || values.bandit || values.reactions) values.combat = true;
 if (values.combat && (!values.worker || !values.native)) throw Error('Combat requires --worker and --native');
 const mixedSeconds=Number(values['mixed-seconds']??60);
-if(values.mixed!==undefined || values['mixed-seconds']!==undefined || values['mixed-restart'] || values['mixed-protect']) {
+const mixedHardStop=values['mixed-crash'];
+if(mixedHardStop && (!values.garbage || values['mixed-restart']))
+  throw Error('Use --mixed-crash with the private Cordon/Garbage mixed trial and omit --mixed-restart');
+if(values.mixed!==undefined || values['mixed-seconds']!==undefined || values['mixed-restart'] || mixedHardStop || values['mixed-protect']) {
   if (!values.mixed || !values.native || !values.lag || values.internet || values.returning || values.simultaneous || (values.garbage && values.geometry) || values.dual ||
       values.gear || values.rejoin || values.duplicate || values.combat || values.stash ||
       !Number.isInteger(mixedSeconds) || mixedSeconds<30 || mixedSeconds>28800)
@@ -166,7 +171,7 @@ const trips=Number(values['mixed-trips']??1);
 if(values['mixed-trips']!==undefined && (!values.mixed || !values.garbage || !Number.isInteger(trips) || trips<1 || trips>33))
   throw Error('Use --mixed-trips 1..33 with --mixed and --garbage');
 const zoneAtMs=Array.from({length:trips-1},(_,i)=>Math.floor((i+1)*mixedSeconds*1000/trips));
-if(zoneAtMs.some(ms=>ms===mixedSeconds*500 || (values['mixed-restart'] && ms===Math.floor(mixedSeconds*2000/3))))
+if(zoneAtMs.some(ms=>ms===mixedSeconds*500 || ((values['mixed-restart'] || mixedHardStop) && ms===Math.floor(mixedSeconds*2000/3))))
   throw Error('Travel coincides with an interruption. Choose a different trip count.');
 const mixed=values.mixed && (await import('./mixed-soak.mjs')).planMixedSoak(Number(values.mixed));
 const started = Date.now();
@@ -298,6 +303,7 @@ const both = () => matches(a, b) && matches(b, a);
 const result = { ok: false, checks, stats: [] };
 let compactWatch;
 let host, worker, simulation, motionTimer, relay, storyWorld, removeStashWorker;
+let crashHost,crashWorkerRoots;
 let lethalTools, lethalAudit;
 let stashNetwork, routeTrial;
 const stashPlacement=stashUse && stashUseTools.privateStashUsePolicy(clients.map(c=>c.id),()=>stashNetwork,{take:stashTake});
@@ -393,12 +399,35 @@ try {
     writeFileSync(cfg,contents.replace(/^localAdmin=false$/m,'localAdmin=true'));
   }
   if (values.garbage) {
+    if(mixedHardStop) {
+      const { provisionWorker,startWorker }=await load(join(root,'worker.mjs'));
+      const { createMixedHardStop }=await import('./mixed-hard-stop.mjs');
+      const sources=[values.worker,values.garbage].map(path=>realpathSync(path));
+      if(new Set(sources.map(path=>path.toLowerCase())).size!==2 ||
+          sources.some(path=>existsSync(join(path,'.zonem-host.lock')) || /[\r\n]/.test(path) ||
+            statSync(path).dev!==statSync(report).dev))
+        throw Error('Use two separate stopped worker sources on the report volume for the private hard-stop trial');
+      crashWorkerRoots={};
+      for (const [i,level] of ['l01_escape','l02_garbage'].entries()) {
+        signal.throwIfAborted();
+        if(result.storage) {
+          const capacity=statfsSync(report,{bigint:true});
+          if(capacity.bsize*capacity.bavail<BigInt(result.storage.reserveBytes.report))
+            throw Error('Mixed hard-stop worker staging stopped to preserve report disk space');
+        }
+        crashWorkerRoots[level]=provisionWorker(sources[i],join(report,'mixed-crash-workers',level));
+      }
+      signal.throwIfAborted();
+      crashHost=createMixedHardStop({disposable:true,root,workers:crashWorkerRoots,database:loadConfig(root).database,
+        port,ids:[...mixed.humanIds,...mixed.botIds],observerIds:mixed.humanIds,signal,nativeStart:startWorker,
+        evidence:result.mixedCrash={}});
+    }
     const cfg = join(root, 'server.cfg');
     writeFileSync(
       cfg,
       readFileSync(cfg, 'utf8')
-        .replace(/^simulationGame=.*$/m, () => 'simulationGame=' + realpathSync(values.worker))
-        .replace(/^garbageGame=.*$/m, () => 'garbageGame=' + realpathSync(values.garbage)),
+        .replace(/^simulationGame=.*$/m, () => 'simulationGame=' + (crashWorkerRoots?.l01_escape ?? realpathSync(values.worker)))
+        .replace(/^garbageGame=.*$/m, () => 'garbageGame=' + (crashWorkerRoots?.l02_garbage ?? realpathSync(values.garbage))),
     );
     if (pairedRoute) {
       const settings=readFileSync(cfg,'utf8');
@@ -498,7 +527,7 @@ try {
     try { travelPlan=checkpointMixedTravel(openWorld(db),mixed); }
     finally { db.close(); }
   }
-  host = await startPlaytestHost();
+  host = crashHost ? {server:await crashHost.start(),stop:crashHost.close} : await startPlaytestHost();
   if (values.lag) {
     const {startNetworkProxy}=await import('./network-proxy.mjs');
     result.relay={latencyMs:60,bytesPerSecond:128*1024};
@@ -732,10 +761,17 @@ try {
         c.state && c.scene.peers?.some(p=>p.id===clients.find(other=>other!==c).id)));
     const {runMixedSoak}=await import('./mixed-soak.mjs');
     let restarting;
-    const restartServer=values['mixed-restart'] ? ({signal:restartSignal})=>{
+    const restartServer=values['mixed-restart'] || crashHost ? ({signal:restartSignal})=>{
       restarting=(async()=>{
         await readyForInterruption();
         restartSignal.throwIfAborted();
+        if(crashHost) {
+          result.stats.push(host.server.stats());
+          const worldId=clients[0].welcome.worldId;
+          if (!clients.every(c=>c.welcome.worldId===worldId)) throw Error('The mixed observers disagree on their current world');
+          host.server=await crashHost.restart({worldId,signal:restartSignal});
+          return host.server;
+        }
         await stop();
         restartSignal.throwIfAborted();
         host=await run(root,{simulation});
@@ -747,13 +783,15 @@ try {
     if (process.platform === 'win32') {
       const { sampleMixedUsage } = await import('./mixed-usage.mjs');
       finishUsage = sampleMixedUsage({
-        roots:[...clients.map(c=>join(c.path,'Game')),values.worker,values.garbage].filter(Boolean),
+        roots:[...clients.map(c=>join(c.path,'Game')),
+          ...(crashWorkerRoots ? Object.values(crashWorkerRoots) : [values.worker,values.garbage])].filter(Boolean),
         report,seconds:mixedSeconds
       });
     }
     try {
       result.mixed=await runMixedSoak({plan:mixed,relay,server:host.server,localInvites:local,humans:clients,
         output:join(report,'mixed-soak.ndjson'),disposable:true,protectObservers:values['mixed-protect'],signal,durationMs:mixedSeconds*1000,restartServer,
+        ...(crashHost && {verifyRestartWelcome:crashHost.verifyWelcome}),
         ...(travelPlan && {zoneLevels:travelPlan.zoneLevels,zoneAtMs,zoneTimeoutMs:180000,restartTimeoutMs:150000,maxHumanRetries:10})});
     } finally {
       // A late start on timeout still belongs to this test. Let outer cleanup see it.
@@ -1707,7 +1745,10 @@ try {
   try { await routeTrial?.cleanup(); }
   catch (err) { result.ok=false; result.routeCleanupError=err.message; process.exitCode=1; console.error(err.message); }
   for(const c of clients){ c.joints?.close(); c.removeJoints?.(); c.removeStash?.(); c.removeProjection?.(); c.removeLoadout?.(); c.removeStashUse?.(); }
-  await stop();
+  if (mixedHardStop) {
+    try { await stop(); await crashHost?.close(); }
+    catch (err) { result.ok=false; result.mixedCrashCleanupError=err.message; process.exitCode=1; console.error(err.message); }
+  } else await stop();
   if(values.clearance){
     const log=readFileSync(join(root,'logs/server.log'),'utf8');
     const totals={checks:0,wouldReject:0,rejected:0};
