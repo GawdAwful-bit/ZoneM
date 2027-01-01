@@ -1,8 +1,11 @@
 -- Read-only witness for a disposable worker. Stock callbacks retain their behavior.
-local source, section, proxy, name, last, serial = nil, nil, nil, nil, nil, 0
-local shots = {}
+local source, section, proxy, name, proxy_name, last
+local shots, impacts = {}, {}
+local serial, impact_serial = 0, 0
+local impact_hook
 local updates, shot_starts = 0, 0
 local last_update
+local coordinates = {'x','y','z'}
 
 local function path(file)
     return getFS():update_path('$app_data_root$', 'zonem/gunman-range-' .. file .. '.txt')
@@ -11,6 +14,37 @@ end
 local function watched()
     local npc = source and level.object_by_id(source)
     if npc and npc:alive() and npc:section() == section and npc:name() == name then return npc end
+end
+
+local function watched_proxy()
+    local npc = proxy and level.object_by_id(proxy)
+    if npc and npc:name() == proxy_name then return npc end
+end
+
+local function point(value)
+    if not value then return end
+    for _, field in ipairs(coordinates) do
+        local n = value[field]
+        if type(n) ~= 'number' or n ~= n or math.abs(n) > 100000 then return end
+    end
+    return string.format('%.6f %.6f %.6f', value.x, value.y, value.z)
+end
+
+local function uint(value, max)
+    return type(value) == 'number' and value % 1 == 0 and value >= 0 and value <= max
+end
+
+local function body_point(target, root)
+    -- The binding reads the existing bone transform. Do not refresh bones or
+    -- substitute an invented chest height when the native sample is missing.
+    local ok, body = pcall(function()
+        if not target:alive() or not target.get_visual_name or not target:get_visual_name():match('^[%w_]') then return end
+        local bone = target:get_bone_id('bip01_spine2')
+        if not uint(bone, 65534) then return end
+        local position = target:bone_position(bone, false)
+        if position and position:distance_to(root) <= 3 then return point(position) end
+    end)
+    return ok and body or nil
 end
 
 local function enemy(npc)
@@ -32,9 +66,8 @@ local function on_shot_start(npc)
 end
 
 local function on_bullet(bullet)
-    if not source or type(bullet) ~= 'table' or bullet.parent_id ~= source or
-        type(bullet.weapon_id) ~= 'number' or bullet.weapon_id >= 65535 then return end
-    local npc, target = watched(), level.object_by_id(proxy)
+    if not source or type(bullet) ~= 'table' or bullet.parent_id ~= source or not uint(bullet.weapon_id, 65534) then return end
+    local npc, target = watched(), watched_proxy()
     local weapon = level.object_by_id(bullet.weapon_id)
     if not npc or not target or not weapon or not bullet.position or not bullet.direction then return end
     local owner = weapon:parent()
@@ -48,11 +81,33 @@ local function on_bullet(bullet)
     local shooter = npc:position()
     local distance = shooter:distance_to(q)
     serial = serial + 1
-    shots[#shots+1] = string.format('s %d %d %.6f %.6f %.6f %d %s', serial, time_global(), distance,
+    local row = string.format('s %d %d %.6f %.6f %.6f %d %s', serial, time_global(), distance,
         shooter:distance_to(device().cam_pos),
         math.max(-1, math.min(1, (x*d.x+y*d.y+z*d.z)/(length*norm))),
         selected and selected:id()==proxy and 1 or 0, weapon:section())
+    local start, direction, base = point(p), point(d), point(q)
+    if start and direction and base then
+        local id = uint(bullet.bullet_id, 4294967295) and string.format('%.0f', bullet.bullet_id) or '-'
+        local speed = bullet.speed
+        speed = type(speed) == 'number' and speed > 0 and speed <= 100000 and string.format('%.6f', speed) or '-'
+        row = row .. ' g ' .. id .. ' ' .. bullet.weapon_id .. ' ' .. speed .. ' ' .. start .. ' ' .. direction .. ' ' .. base
+        local body = body_point(target, q)
+        if body then row = row .. ' ' .. body end
+    end
+    shots[#shots+1] = row
     if #shots > 32 then table.remove(shots, 1) end
+end
+
+local function on_impact(bullet)
+    if not source or type(bullet) ~= 'table' or bullet.parent_id ~= source or bullet.target_id ~= proxy or
+        not uint(bullet.weapon_id, 65534) or not uint(bullet.bullet_id, 4294967295) or not watched_proxy() then return end
+    local contact = point(bullet.position)
+    if not contact then return end
+    local element = uint(bullet.element, 65534) and bullet.element or -1
+    impact_serial = impact_serial + 1
+    impacts[#impacts+1] = string.format('i %d %d %d %d %.0f %d %d %s', impact_serial, time_global(), source, proxy,
+        bullet.bullet_id, bullet.weapon_id, element, contact)
+    if #impacts > 32 then table.remove(impacts, 1) end
 end
 
 local function update()
@@ -69,11 +124,11 @@ local function update()
         if text then a, s, b = text:match('^(%d+) ([%w_.%-]+) (%d+)\n$') end
         a, b = tonumber(a), tonumber(b)
         if not a or not b or a == b or a >= 65535 or b >= 65535 or a == db.actor:id() or b == db.actor:id() then return end
-        local npc = level.object_by_id(a)
-        if not npc or not npc:alive() or npc:section() ~= s then return end
-        source, section, proxy, name = a, s, b, npc:name()
+        local npc, target = level.object_by_id(a), level.object_by_id(b)
+        if not npc or not npc:alive() or npc:section() ~= s or not target then return end
+        source, section, proxy, name, proxy_name = a, s, b, npc:name(), target:name()
     end
-    local npc, target = watched(), level.object_by_id(proxy)
+    local npc, target = watched(), watched_proxy()
     if not npc or not target then return end
     local p, q, camera = npc:position(), target:position(), device().cam_pos
     local selected = enemy(npc)
@@ -84,7 +139,9 @@ local function update()
     local lines = {string.format('%d %d %d %.5f %.5f %d %d %d %d %d %d %d %d', now, source, proxy,
         p:distance_to(q), p:distance_to(camera), visible, selected and selected:id()==proxy and 1 or 0, serial,
         updates, last_update and now-last_update or -1, shot_starts, hostile, remembered)}
+    lines[1] = lines[1] .. string.format(' i %d %d', impact_hook and rawget(_G, 'CBulletOnImpact') == impact_hook and 1 or 0, impact_serial)
     for _, shot in ipairs(shots) do lines[#lines+1] = shot end
+    for _, impact in ipairs(impacts) do lines[#lines+1] = impact end
     lines[#lines+1] = 'END\n'
     local file = io.open(path('sample'), 'wb')
     if file then file:write(table.concat(lines, '\n')); file:close() end
@@ -95,4 +152,16 @@ function on_game_start()
     RegisterScriptCallback('bullet_on_init', on_bullet)
     RegisterScriptCallback('npc_on_update', on_npc_update)
     pcall(RegisterScriptCallback, 'npc_on_weapon_shot_start', on_shot_start)
+    -- The older bullet_on_hit dispatcher omits the native bullet ID. The
+    -- pinned engine exposes the copied event through this global callback.
+    if not impact_hook then
+        local original = rawget(_G, 'CBulletOnImpact')
+        if original == nil or type(original) == 'function' then
+            impact_hook = function(bullet, ...)
+                pcall(on_impact, bullet)
+                if original then return original(bullet, ...) end
+            end
+            rawset(_G, 'CBulletOnImpact', impact_hook)
+        end
+    end
 end

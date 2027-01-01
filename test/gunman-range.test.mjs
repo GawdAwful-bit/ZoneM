@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { Lua } from 'wasmoon-lua5.1';
-import { controlledTrialPlan, createScheduleGate, gunmanEvidence, parseGunmanSample, planGunmanRanges,
-  runGunmanRange, startControlledWorker } from '../harness/gunman-range.mjs';
+import { controlledTrialPlan, createScheduleGate, gunmanEvidence, parseGunmanSample, planGunmanRanges, projectTargetPlane,
+  runGunmanRange, startControlledWorker, summarizeAimDiagnostics } from '../harness/gunman-range.mjs';
 
 const gunman = { id: 'e71_1', section: 'sim_default_bandit_0', kind: 's', hp: 1, held: 'wpn_ak74',
   x: 0, y: 0, z: 0, yaw: 0, target: '-' };
@@ -77,6 +77,39 @@ test('aim and return-fire evidence reject a charge, a different attacker, lookin
   assert.equal(gunmanEvidence({ ...base, cameraMin: 120 }).passed, false);
 });
 
+test('target-plane projection separates signed horizontal offset from height above the native body', () => {
+  const norm = Math.hypot(0.06, 0.03, 1);
+  const launch = { start: [0, 2, 0], direction: [0.06/norm, 0.03/norm, 1/norm],
+    targetRoot: [0, 1, 30], targetBody: [0.25, 2.5, 30] };
+  const plane = projectTargetPlane(launch);
+  const close = (a, b) => Math.abs(a - b) < 1e-9;
+  assert.ok(close(plane.horizontalOffsetM, 1.8));
+  assert.ok(close(plane.heightAboveRootM, 1.9));
+  assert.ok(close(plane.horizontalFromBodyM, 1.55));
+  assert.ok(close(plane.heightFromBodyM, 0.4));
+  assert.equal(projectTargetPlane({ ...launch, direction: [0, 0, -1] }), undefined);
+  assert.equal(projectTargetPlane({ ...launch, direction: [0, 1, 0] }), undefined);
+  assert.equal(projectTargetPlane({ ...launch, targetBody: undefined }).heightFromBodyM, undefined);
+});
+
+test('joins a native impact by projectile and weapon IDs without treating it or a straight ray as a routed hit', () => {
+  const bullet = { serial: 1, at: 200, observedMs: 10, range: 30, cameraDistance: 100, selected: true, dot: 1,
+    launch: { bulletId: 7, weaponId: 123 }, targetPlane: { horizontalOffsetM: 0, heightAboveRootM: 1.25 } };
+  const impact = { serial: 1, at: 230, observedMs: 40, source: 71, target: 91, bulletId: 7, weaponId: 123 };
+  const shots = { range: 30, source: 71, proxy: 91, bullets: [bullet], impacts: [impact], strikes: [] };
+  assert.deepEqual(summarizeAimDiagnostics(shots).matches, [
+    { shotSerial: 1, impactSerial: 1, bulletId: 7, nearbyRoutedStrikeSeqs: [] },
+  ]);
+  const strikes = [{ source: 71, type: 1, seq: 3, observedMs: 60 }, { source: 72, type: 1, seq: 4, observedMs: 60 },
+    { source: 71, type: 1, seq: 5, observedMs: 1800 }];
+  assert.deepEqual(summarizeAimDiagnostics({ ...shots, strikes }).matches[0].nearbyRoutedStrikeSeqs, [3]);
+  assert.equal(summarizeAimDiagnostics({ ...shots, impacts: [{ ...impact, weaponId: 124 }] }).matches.length, 0);
+  assert.equal(summarizeAimDiagnostics({ ...shots, impacts: [{ ...impact, target: 92 }] }).matches.length, 0);
+  assert.equal(summarizeAimDiagnostics({ ...shots, impacts: [{ ...impact, at: 150 }] }).matches.length, 0);
+  assert.equal(summarizeAimDiagnostics({ ...shots, bullets: [bullet, { ...bullet, serial: 2 }] }).matches.length, 0);
+  assert.equal(gunmanEvidence({ ...shots, frames: [{ distance: 30, cameraDistance: 100, selected: true, visible: true }] }).passed, false);
+});
+
 test('Lua samples an attributed native bullet and preserves shooter, proxy and camera distances', async (t) => {
   const lua = await Lua.create();
   t.after(() => lua.global.close());
@@ -88,7 +121,9 @@ test('Lua samples an attributed native bullet and preserves shooter, proxy and c
     local function v(x,y,z)
       return {x=x,y=y,z=z,distance_to=function(a,b) return math.sqrt((a.x-b.x)^2+(a.y-b.y)^2+(a.z-b.z)^2) end}
     end
-    local peer = {id=function() return 91 end, position=function() return v(0,0,30) end}
+    local peer = {id=function() return 91 end, name=function() return 'proxy' end, position=function() return v(0,0,30) end,
+      alive=function() return true end, get_visual_name=function() return 'actors/model' end,
+      get_bone_id=function() return 4 end, bone_position=function(_,bone,hud) assert(bone==4 and hud==false); return v(0,1.3,30) end}
     local npc = {id=function() return 71 end, name=function() return 'original' end,
       section=function() return 'sim_default_bandit_0' end, alive=function() return true end,
       position=function() return v(0,0,0) end, see=function(_,who) assert(who==peer); return true end,
@@ -102,6 +137,12 @@ test('Lua samples an attributed native bullet and preserves shooter, proxy and c
     function getFS() return {update_path=function(_,_,name) return name end} end
     function time_global() return now end
     function RegisterScriptCallback(name,callback) callbacks[name]=callback end
+    local original_impacts = 0
+    function CBulletOnImpact(bullet)
+      assert(bullet.bullet_id==7)
+      original_impacts = original_impacts + 1
+      return 'original result'
+    end
     io.open=function(file,mode)
       if mode=='rb' then return {read=function() return files[file] end, close=function() end} end
       return {write=function(_,data) files[file]=data end, close=function() end}
@@ -114,15 +155,31 @@ test('Lua samples an attributed native bullet and preserves shooter, proxy and c
     callbacks.npc_on_update(npc)
     callbacks.npc_on_weapon_shot_start(npc)
     callbacks.bullet_on_init({parent_id=72,weapon_id=123,position=v(0,1.25,0),direction=v(0,0,1)})
-    callbacks.bullet_on_init({parent_id=71,weapon_id=123,position=v(0,1.25,0),direction=v(0,0,1)})
+    callbacks.bullet_on_init({parent_id=71,weapon_id=123,bullet_id=7,speed=650,position=v(0,1.25,0),direction=v(0,0,1)})
+    now=300
+    assert(CBulletOnImpact({parent_id=71,target_id=65535,weapon_id=123,bullet_id=7,position=v(0,1.3,30)})=='original result')
+    assert(CBulletOnImpact({parent_id=72,target_id=91,weapon_id=123,bullet_id=7,position=v(0,1.3,30)})=='original result')
+    assert(CBulletOnImpact({parent_id=71,target_id=91,weapon_id=123,bullet_id=7,element=4,position=v(0,1.3,30)})=='original result')
+    assert(original_impacts==3)
     now=400
     callbacks.actor_on_update()
     return files[sample]
   `);
   assert.deepEqual(parseGunmanSample(sample, 71, 91), { at: 400, serial: 1, distance: 30, cameraDistance: 150,
     visible: true, selected: true, updates: 1, updateAgeMs: 150, shotStarts: 1, hostile: 1, remembered: 1,
-    bullets: [{ serial: 1, at: 250, range: 30, cameraDistance: 150, dot: 1, selected: true, weapon: 'wpn_ak74' }] });
+    impactHook: true, impactSerial: 1, impacts: [{ serial: 1, at: 300, source: 71, target: 91, bulletId: 7,
+      weaponId: 123, element: 4, position: [0, 1.3, 30] }],
+    bullets: [{ serial: 1, at: 250, range: 30, cameraDistance: 150, dot: 1, selected: true, weapon: 'wpn_ak74',
+      launch: { bulletId: 7, weaponId: 123, initialSpeed: 650, start: [0, 1.25, 0], direction: [0, 0, 1],
+        targetRoot: [0, 0, 30], targetBody: [0, 1.3, 30] },
+      targetPlane: { point: [0, 1.25, 30], horizontalOffsetM: 0, heightAboveRootM: 1.25,
+        horizontalFromBodyM: 0, heightFromBodyM: 1.25-1.3 } }] });
+  const legacy = sample.replace(/ i 1 1\n/, '\n').replace(/ g [^\n]+\n/, '\n').replace(/\ni [^\n]+/, '');
+  assert.equal(parseGunmanSample(legacy, 71, 91).bullets[0].launch, undefined);
+  const noSpeed = sample.replace(' g 7 123 650.000000 ', ' g 7 123 - ');
+  assert.equal(parseGunmanSample(noSpeed, 71, 91).bullets[0].launch.initialSpeed, null);
   assert.equal(parseGunmanSample(sample, 71, 92), undefined);
   assert.equal(parseGunmanSample(sample.replace('s 1 250', 's 2 250'), 71, 91), undefined);
+  assert.equal(parseGunmanSample(sample.replace('i 1 300 71 91', 'i 1 300 71 92'), 71, 91), undefined);
   assert.equal(parseGunmanSample(sample.replace('END\n', ''), 71, 91), undefined);
 });

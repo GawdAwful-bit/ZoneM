@@ -52,26 +52,78 @@ export function planGunmanRanges(rows, previous, ranges, graph, requestedId, req
   }
 }
 
+const coordinate = /^-?\d+\.\d+$/;
+const uint = (value, max) => /^\d+$/.test(value) && +value <= max;
+const validPoint = (value) => Array.isArray(value) && value.length === 3 &&
+  value.every((n) => Number.isFinite(n) && Math.abs(n) <= 100000);
+
+export function projectTargetPlane({ start, direction, targetRoot, targetBody } = {}) {
+  if (![start, direction, targetRoot].every(validPoint) || (targetBody !== undefined && !validPoint(targetBody))) return;
+  const [sx, sy, sz] = start, [dx, dy, dz] = direction, [tx, ty, tz] = targetRoot;
+  const separation = Math.hypot(tx-sx, tz-sz);
+  const norm = Math.hypot(dx, dy, dz);
+  if (separation < 0.1 || norm < 0.95 || norm > 1.05) return;
+  const nx = (tx-sx)/separation, nz = (tz-sz)/separation;
+  const forward = dx*nx + dz*nz;
+  if (forward <= 1e-6) return;
+  const scale = separation/forward;
+  const x = sx+dx*scale, y = sy+dy*scale, z = sz+dz*scale;
+  const horizontalOffsetM = (x-tx)*nz - (z-tz)*nx;
+  return { point: [x, y, z], horizontalOffsetM, heightAboveRootM: y-ty,
+    ...(targetBody && { horizontalFromBodyM: (x-targetBody[0])*nz - (z-targetBody[2])*nx, heightFromBodyM: y-targetBody[1] }) };
+}
+
 export function parseGunmanSample(text, source, proxy) {
   if (!text?.endsWith('\nEND\n') || text.length > 16384) return;
-  const [header, ...rows] = text.slice(0,-5).split('\n');
-  if (!/^\d+ \d+ \d+ \d+\.\d+ \d+\.\d+ [01] [01] \d+(?: \d+ (?:-1|\d+) \d+ (?:-1|[01]) (?:-1|[01]))?$/.test(header) || rows.length > 32) return;
+  const [line, ...rows] = text.slice(0,-5).split('\n');
+  const [header, impactHeader, ...extra] = line.split(' i ');
+  if (extra.length || !/^\d+ \d+ \d+ \d+\.\d+ \d+\.\d+ [01] [01] \d+(?: \d+ (?:-1|\d+) \d+ (?:-1|[01]) (?:-1|[01]))?$/.test(header) || rows.length > 64) return;
   const [at, npc, peer, distance, cameraDistance, visible, selected, serial, updates, updateAgeMs, shotStarts, hostile, remembered] = header.split(' ').map(Number);
   if (npc !== source || peer !== proxy || ![at, serial].every(Number.isSafeInteger) || !Number.isFinite(cameraDistance + distance)) return;
   if (updates !== undefined && (![updates, updateAgeMs, shotStarts].every(Number.isSafeInteger) ||
       (updates === 0) !== (updateAgeMs === -1))) return;
+  const impactsMeta = impactHeader && /^([01]) (\d+)$/.exec(impactHeader);
+  if (impactHeader !== undefined && (!impactsMeta || !Number.isSafeInteger(+impactsMeta[2]))) return;
+  const impactSerial = +(impactsMeta?.[2] ?? 0);
+  const shotRows = rows.filter((row) => row.startsWith('s '));
+  const impactRows = rows.filter((row) => row.startsWith('i '));
+  if (shotRows.length + impactRows.length !== rows.length || shotRows.length !== Math.min(32, serial) ||
+      impactRows.length !== Math.min(32, impactSerial)) return;
   const bullets = [];
-  for (const row of rows) {
-    const match = /^s (\d+) (\d+) (\d+\.\d+) (\d+\.\d+) (-?\d+\.\d+) ([01]) (wpn_[a-zA-Z0-9_.-]+)$/.exec(row);
-    if (!match) return;
+  for (const row of shotRows) {
+    const [edge, diagnostics, ...rest] = row.split(' g ');
+    const match = /^s (\d+) (\d+) (\d+\.\d+) (\d+\.\d+) (-?\d+\.\d+) ([01]) (wpn_[a-zA-Z0-9_.-]+)$/.exec(edge);
+    if (!match || rest.length) return;
     const [, number, time, range, camera, dot, target, weapon] = match;
-    const expected = serial - rows.length + bullets.length + 1;
+    const expected = serial - shotRows.length + bullets.length + 1;
     if (+number !== expected || expected < 1 || !Number.isSafeInteger(+time) || +time > at || !Number.isFinite(+range + +camera) || Math.abs(+dot) > 1) return;
-    bullets.push({ serial: +number, at: +time, range: +range, cameraDistance: +camera, dot: +dot, selected: target === '1', weapon });
+    const bullet = { serial: +number, at: +time, range: +range, cameraDistance: +camera, dot: +dot, selected: target === '1', weapon };
+    if (diagnostics !== undefined) {
+      const [id, weaponId, speed, ...values] = diagnostics.split(' ');
+      if (!(id === '-' || uint(id, 0xffffffff)) || !uint(weaponId, 65534) ||
+          !(speed === '-' || (coordinate.test(speed) && +speed > 0 && +speed <= 100000)) ||
+          ![9, 12].includes(values.length) || values.some((n) => !coordinate.test(n) || Math.abs(+n) > 100000)) return;
+      const points = values.map(Number);
+      bullet.launch = { bulletId: id === '-' ? null : +id, weaponId: +weaponId, initialSpeed: speed === '-' ? null : +speed,
+        start: points.slice(0, 3), direction: points.slice(3, 6), targetRoot: points.slice(6, 9),
+        ...(points.length === 12 && { targetBody: points.slice(9) }) };
+      bullet.targetPlane = projectTargetPlane(bullet.launch) ?? null;
+    }
+    bullets.push(bullet);
   }
-  if (rows.length !== Math.min(32, serial)) return;
+  const impacts = [];
+  for (const row of impactRows) {
+    const [, seq, time, attacker, victim, id, weaponId, element, ...position] = row.split(' ');
+    const expected = impactSerial - impactRows.length + impacts.length + 1;
+    if (!uint(seq, Number.MAX_SAFE_INTEGER) || +seq !== expected || !uint(time, at) ||
+        !uint(attacker, 65534) || +attacker !== source || !uint(victim, 65534) || +victim !== proxy ||
+        !uint(id, 0xffffffff) || !uint(weaponId, 65534) || !(element === '-1' || uint(element, 65534)) ||
+        position.some((n) => !coordinate.test(n)) || !validPoint(position.map(Number))) return;
+    impacts.push({ serial: +seq, at: +time, source, target: proxy, bulletId: +id, weaponId: +weaponId, element: +element, position: position.map(Number) });
+  }
   return { at, distance, cameraDistance, visible: visible === 1, selected: selected === 1, serial, bullets,
-    ...(updates !== undefined && { updates, updateAgeMs, shotStarts, hostile, remembered }) };
+    ...(updates !== undefined && { updates, updateAgeMs, shotStarts, hostile, remembered }),
+    ...(impactsMeta && { impactHook: impactsMeta[1] === '1', impactSerial, impacts }) };
 }
 
 export function controlledTrialPlan(ranges, repetitions) {
@@ -136,6 +188,34 @@ export function gunmanEvidence({ range, source, frames, bullets, strikes, camera
     selected, visible, aimed: aimed.length, routed: routed.length };
 }
 
+export function summarizeAimDiagnostics({ range, source, proxy, bullets, impacts, strikes, cameraMin = 0 }) {
+  const selected = bullets.filter((bullet) => bullet.selected && inBand(bullet.range, range) && bullet.cameraDistance >= cameraMin);
+  const projected = selected.filter((bullet) => bullet.targetPlane);
+  const span = (values) => values.length ? { min: Math.min(...values), max: Math.max(...values) } : null;
+  const launchById = new Map();
+  for (const bullet of bullets) {
+    if (bullet.launch?.bulletId == null) continue;
+    const key = `${bullet.launch.bulletId}:${bullet.launch.weaponId}`;
+    launchById.set(key, launchById.has(key) ? null : bullet);
+  }
+  const selectedShots = new Set(selected);
+  const matches = [];
+  for (const impact of impacts) {
+    if (impact.source !== source || impact.target !== proxy) continue;
+    const bullet = launchById.get(`${impact.bulletId}:${impact.weaponId}`);
+    if (!selectedShots.has(bullet) || impact.at < bullet.at) continue;
+    const nearbyRoutedStrikeSeqs = strikes.filter((strike) => {
+      const delta = strike.observedMs - impact.observedMs;
+      return strike.source === source && strike.type === 1 && delta >= -250 && delta <= 1250;
+    }).map(({ seq }) => seq);
+    matches.push({ shotSerial: bullet.serial, impactSerial: impact.serial, bulletId: impact.bulletId, nearbyRoutedStrikeSeqs });
+  }
+  return { selectedInRange: selected.length, nativeLaunchSamples: selected.filter(({ launch }) => launch).length,
+    projectedSamples: projected.length, bodySamples: projected.filter(({ launch }) => launch.targetBody).length,
+    horizontalOffsetM: span(projected.map(({ targetPlane }) => targetPlane.horizontalOffsetM)),
+    heightAboveRootM: span(projected.map(({ targetPlane }) => targetPlane.heightAboveRootM)), matches };
+}
+
 function proxyAt(dir, pose) {
   const targets = read(dir, 'targets.txt');
   if (!targets?.endsWith('\nEND\n')) return;
@@ -163,12 +243,12 @@ function populationProbe(dir) {
 async function measure({ worker, link, npc, lane, seconds, cameraMin, trial, signal, controlled, peerVision }) {
   const { pose, range } = lane;
   const source = npcId(npc);
-  let proxy, ack, newest, newestAt, bulletSerial = 0;
-  const frames = [], bullets = [], strikes = [];
+  let proxy, ack, newest, newestAt, bulletSerial = 0, impactSerial = 0;
+  const frames = [], bullets = [], strikes = [], impacts = [];
   const start = performance.now();
   const gate = controlled && createScheduleGate({ peerVision });
   let observedAt, lastSampleAt = -Infinity;
-  Object.assign(trial, { pose, target: npc.id, engineId: source, section: npc.section, frames, bullets, strikes });
+  Object.assign(trial, { pose, target: npc.id, engineId: source, section: npc.section, frames, bullets, strikes, impacts });
   if (controlled) {
     trial.enrollment = { x: npc.x, y: npc.y, z: npc.z, yaw: npc.yaw, hp: npc.hp, weapon: npc.held };
     trial.warmup = { frames: [], discardedStrikes: 0 };
@@ -192,11 +272,12 @@ async function measure({ worker, link, npc, lane, seconds, cameraMin, trial, sig
       const sample = proxy && parseGunmanSample(read(worker.dir, 'gunman-range-sample.txt'), source, proxy.id);
       if (sample && sample.at > lastSampleAt) {
         lastSampleAt = sample.at;
-        const { bullets: recent, ...frame } = sample;
+        const { bullets: recent, impacts: recentImpacts = [], ...frame } = sample;
         if (controlled && observedAt === undefined) {
           const probeReady = status && !status.pending;
           trial.warmup.frames.push({ ...frame, proxyReady: !!probeReady, light: !!(probeReady && status.light) });
           bulletSerial = sample.serial;
+          impactSerial = sample.impactSerial ?? impactSerial;
           if (gate(sample, status)) {
             observedAt = now;
             trial.readiness = { nativeAt: sample.at, delayMs: Math.round(now-start), updates: sample.updates, light: !!status.light };
@@ -213,6 +294,13 @@ async function measure({ worker, link, npc, lane, seconds, cameraMin, trial, sig
             bulletSerial = bullet.serial;
             if (bullets.length < 512) bullets.push({ ...bullet, observedMs: observedMs - (sample.at - bullet.at) });
             else trial.projectilesTruncated = true;
+          }
+          for (const impact of recentImpacts) {
+            if (impact.serial <= impactSerial) continue;
+            if (impactSerial + 1 !== impact.serial) trial.impactGaps = (trial.impactGaps ?? 0) + impact.serial - impactSerial - 1;
+            impactSerial = impact.serial;
+            if (impacts.length < 512) impacts.push({ ...impact, observedMs: observedMs - (sample.at - impact.at) });
+            else trial.impactsTruncated = true;
           }
         }
       }
@@ -232,6 +320,7 @@ async function measure({ worker, link, npc, lane, seconds, cameraMin, trial, sig
   } finally {
     link.leave(pose.id);
     Object.assign(trial, gunmanEvidence({ range, source, frames, bullets, strikes, cameraMin }));
+    trial.aimDiagnostics = summarizeAimDiagnostics({ range, source, proxy: proxy?.id, bullets, impacts, strikes, cameraMin });
     if (controlled && observedAt === undefined) trial.outcome = 'schedule-warmup-unconfirmed';
   }
 }
