@@ -60,7 +60,7 @@ function fakeGame(root,label,id) {
   return { id,dir,unstage,welcomes:1,actor:{level:'l01_escape'} };
 }
 
-test('paired driver requires wire aim and visible geometry and cleans both sidecars',async()=>{
+async function simulatePair(fault,verify) {
   const parent=tmpdir();
   const root=mkdtempSync(join(parent,'zonem-aim-probe-'));
   let timer;
@@ -75,34 +75,62 @@ test('paired driver requires wire aim and visible geometry and cleans both sidec
     maxStage=Math.max(maxStage,stage);
     seq++;
     const aim=stage===2 || stage===4;
+    const nativeAim=aim && !(stage===2 && fault==='input');
+    const sceneAim=nativeAim && !(stage===2 && fault==='scene');
     const crouch=stage>=4, stowed=stage===5;
-    a.native={seq,inventory:{weapon:stowed ? '-' : 'wpn_pm',aim,loaded:stowed ? 0 : 7}};
-    b.scene={peers:[{id:'alpha',hp:1,weapon:stowed ? undefined : 'wpn_pm',aim}]};
+    a.native={seq,inventory:{weapon:stowed ? '-' : 'wpn_pm',aim:nativeAim,loaded:stowed ? 0 : 7}};
+    b.scene={peers:[{id:'alpha',hp:1,weapon:stowed ? undefined : 'wpn_pm',aim:sceneAim}]};
     b.state={players:[{id:'alpha',flags:crouch ? 1 : 0}]};
     if (stowed) stowFrames++;
     for (const [side,role,data,end] of [
-      [a,'alpha',`native 32 ${stowed ? '-' : '32'} ${+aim} ${+crouch} 7`,'clean'],
-      [b,'bravo',stowed ? (stowFrames<=2 ? 'hidden' : 'absent alpha') : row(stage),'closed'],
+      [a,'alpha',`native 32 ${stowed ? '-' : '32'} ${+nativeAim} ${+crouch} 7`,'clean'],
+      [b,'bravo',stowed ? (stowFrames<=2 ? 'hidden' : 'absent alpha') : row(stage===2 && !sceneAim ? 1 : stage),'closed'],
     ]) {
       const restore=existsSync(join(side.dir,'loadout-aim-'+run+'.restore'));
       writeFileSync(join(side.dir,'loadout-aim-'+run+'.report'),report(role,run,seq,stage,restore ? end : data));
     }
   },20);
   try {
-    const evidence=await exerciseLoadoutAim({alpha:a,bravo:b,disposable:true,timeoutMs:2000});
-    assert.equal(maxStage,5);
-    assert.ok(stowFrames>2);
-    assert.equal(evidence.cleanup,true);
-    assert.ok(evidence.pose.aimGunMeters>0.1);
-    assert.equal(evidence.stages['crouch-aim'].scene.crouch,true);
-    assert.equal(evidence.stages.stow.replica[0].kind,'absent');
+    await verify(exerciseLoadoutAim({alpha:a,bravo:b,disposable:true,timeoutMs:1500}),
+      ()=>({ maxStage,stowFrames }));
     for (const side of [a,b]) assert.equal(existsSync(join(side.dir,'loadout-aim.flag')),false);
   } finally {
     clearInterval(timer);
     a.unstage();b.unstage();
     if (dirname(root)===parent) rmSync(root,{recursive:true,force:true});
   }
+}
+
+test('paired driver requires wire aim and visible geometry and cleans both sidecars',async()=>{
+  await simulatePair(undefined,async (run,metrics)=>{
+    const evidence=await run;
+    assert.equal(metrics().maxStage,5);
+    assert.ok(metrics().stowFrames>2);
+    assert.equal(evidence.cleanup,true);
+    assert.ok(evidence.pose.aimGunMeters>0.1);
+    assert.equal(evidence.stages['crouch-aim'].scene.crouch,true);
+    assert.equal(evidence.stages.stow.replica[0].kind,'absent');
+  });
 });
+
+for (const fault of ['input','scene']) {
+  test(`aim timeout preserves ${fault} failure evidence before cleanup`,async()=>{
+    await simulatePair(fault,async run=>{
+      await assert.rejects(run,error=>{
+        const prefix='Timed out waiting for native and observed aim ';
+        assert.ok(error.message.startsWith(prefix));
+        const { observed,last }=JSON.parse(error.message.slice(prefix.length));
+        assert.equal(last.native.aim,fault==='scene');
+        assert.equal(last.bridge.aim,fault==='scene');
+        assert.equal(last.scene.aim,false);
+        assert.equal(last.mesh.clip,'norm_torso_1_idle_0');
+        assert.deepEqual(observed,fault==='scene' ? ['native','bridge','stance'] : ['stance']);
+        assert.deepEqual(last.pending,fault==='scene' ? ['scene','mesh'] : ['native','bridge','scene','mesh']);
+        return true;
+      });
+    });
+  });
+}
 
 for (const toggle of [false,true]) {
   test(`Lua uses native bindings for ${toggle ? 'toggle' : 'hold'} aim and crouch, and restores the original PM`,async()=>{

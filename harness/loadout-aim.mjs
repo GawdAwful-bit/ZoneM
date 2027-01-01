@@ -167,7 +167,7 @@ function mailbox(game) {
   return dir;
 }
 
-async function wait(label,poll,timeout,signal) {
+async function wait(label,poll,timeout,signal,diagnostic) {
   const deadline=performance.now()+timeout;
   while (performance.now()<deadline) {
     signal?.throwIfAborted();
@@ -175,7 +175,7 @@ async function wait(label,poll,timeout,signal) {
     if (result) return result;
     await delay(30,undefined,{ signal });
   }
-  throw Error('Timed out waiting for '+label);
+  throw Error('Timed out waiting for '+label+(diagnostic ? ' '+JSON.stringify(diagnostic()) : ''));
 }
 
 function drawMatches(row,clip) {
@@ -233,6 +233,8 @@ export async function exerciseLoadoutAim({ alpha, bravo, disposable, signal, tim
       const originalNative=alpha.native, originalScene=bravo.scene, originalState=bravo.state;
       let seenSeq=0, matchingAt, sampledAt;
       const accepted=[];
+      const observedGates=new Set();
+      let last;
       replica.stage(ordinal,phase.name);
       native.stage(ordinal,phase.name);
       result.stages[phase.name]=await wait('native and observed '+phase.name,()=>{
@@ -240,20 +242,31 @@ export async function exerciseLoadoutAim({ alpha, bravo, disposable, signal, tim
             (alpha.actor && alpha.actor.level!=='l01_escape') || (bravo.actor && bravo.actor.level!=='l01_escape'))
           throw Error('Aim probe lost its Cordon client sessions');
         const a=observed(native,'Alpha'), b=observed(replica,'Bravo');
-        if (a?.stage!==ordinal || b?.stage!==ordinal || a.kind!=='native' || b.seq<=seenSeq) return;
-        seenSeq=b.seq;
-        if (pm!==undefined && (a.pm!==pm || a.magazine!==magazine)) throw Error('Native PM identity or ammunition changed');
         const drawn=phase.name!=='stow';
         const inv=alpha.native?.inventory;
         const peer=bravo.scene?.peers?.find(row=>row.id===alpha.id);
         const pose=bravo.state?.players?.find(row=>row.id===alpha.id);
-        if (a.active!==(drawn ? a.pm : null) || a.aim!==phase.aimed || a.crouch!==phase.crouched ||
-            !inv || alpha.native===originalNative || bravo.scene===originalScene || bravo.state===originalState ||
-            inv.weapon!==(drawn ? 'wpn_pm' : '-') || Boolean(inv.aim)!==phase.aimed ||
-            (drawn && inv.loaded!==a.magazine) || inv.reload ||
-            !peer || peer.hp<=0 || peer.weapon!==(drawn ? 'wpn_pm' : undefined) || Boolean(peer.aim)!==phase.aimed ||
-            peer.reload || !pose || Boolean(pose.flags&1)!==phase.crouched ||
-            (drawn ? !drawMatches(b,phase.clip) : b.kind!=='absent')) {
+        const gates={
+          native:a?.stage===ordinal && a.kind==='native' && a.active===(drawn ? a.pm : null) &&
+            a.aim===phase.aimed && a.crouch===phase.crouched,
+          bridge:!!inv && alpha.native!==originalNative && inv.weapon===(drawn ? 'wpn_pm' : '-') &&
+            Boolean(inv.aim)===phase.aimed && (!drawn || inv.loaded===(a?.magazine ?? magazine)) && !inv.reload,
+          scene:!!peer && bravo.scene!==originalScene && peer.hp>0 && peer.weapon===(drawn ? 'wpn_pm' : undefined) &&
+            Boolean(peer.aim)===phase.aimed && !peer.reload,
+          stance:!!pose && bravo.state!==originalState && Boolean(pose.flags&1)===phase.crouched,
+          mesh:b?.stage===ordinal && (drawn ? drawMatches(b,phase.clip) : b.kind==='absent'),
+        };
+        const pending=Object.keys(gates).filter(gate=>!gates[gate]);
+        for (const gate of Object.keys(gates)) if (gates[gate]) observedGates.add(gate);
+        last={ pending, native:a && { stage:a.stage,active:a.active??null,pm:a.pm,aim:a.aim,crouch:a.crouch,
+          magazine:a.magazine }, bridge:inv && { seq:alpha.native.seq,weapon:inv.weapon,aim:!!inv.aim,
+          loaded:inv.loaded,reload:!!inv.reload }, scene:peer && { weapon:peer.weapon??'-',aim:!!peer.aim,
+          reload:!!peer.reload }, stance:pose?.flags, mesh:b && { stage:b.stage,kind:b.kind,clip:b.clip,
+          grip:b.grip,alignment:b.alignment } };
+        if (a?.stage!==ordinal || b?.stage!==ordinal || a.kind!=='native' || b.seq<=seenSeq) return;
+        seenSeq=b.seq;
+        if (pm!==undefined && (a.pm!==pm || a.magazine!==magazine)) throw Error('Native PM identity or ammunition changed');
+        if (pending.length) {
           accepted.length=0;
           matchingAt=sampledAt=undefined;
           return;
@@ -268,7 +281,7 @@ export async function exerciseLoadoutAim({ alpha, bravo, disposable, signal, tim
         if (accepted.length>12) accepted.shift();
         if (accepted.length>=3 && now-sampledAt>=100)
           return { native:a,replica:accepted,scene:{ weapon:peer.weapon ?? '-',aim:!!peer.aim,crouch:!!(pose.flags&1) } };
-      },timeoutMs,signal);
+      },timeoutMs,signal,()=>({ observed:[...observedGates],last }));
     }
     const { draw,aim,lower,'crouch-aim':crouch }=result.stages;
     result.pose=compareLoadoutAimPoses(draw.replica,aim.replica,lower.replica,crouch.replica);

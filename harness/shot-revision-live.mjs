@@ -29,8 +29,9 @@ function text(file) {
 
 // Always instrument a new private copy. Keep both installed games, their
 // profiles, and the build's ordinary script verification logic untouched.
-export function stageShotObserver({ disposable, source, server, report, evaluation = false }) {
+export function stageShotObserver({ disposable, source, server, report, evaluation = false, nativeHistory = false }) {
   if (disposable !== true) throw Error('Shot revision tracing requires an isolated playtest');
+  if (nativeHistory && !evaluation) throw Error('Native export history requires shot evaluation');
   const base = realpathSync(source);
   const game = join(base, 'Game');
   if (existsSync(join(game, 'appdata', 'zonem')) || existsSync(join(game, '.zonem-host.lock')))
@@ -42,7 +43,7 @@ export function stageShotObserver({ disposable, source, server, report, evaluati
   const payload = join(base, 'payload');
   const core = text(join(server, 'src/server.mjs'));
   const files = buildShotRevisionOverlays({ server: core, bridge: text(join(payload, 'client/bridge.mjs')),
-    lua: text(join(payload, 'client', lua)) });
+    lua: text(join(payload, 'client', lua)), nativeHistory });
   const dependencies = evaluation ? ['scene', 'simulation', 'zones'] : [];
   const originals = Object.fromEntries(dependencies.map(key => [key, text(join(server, 'src', key + '.mjs'))]));
   const patches = evaluation ? buildShotRevisionEvaluationOverlays({ server: files[0], ...originals }) : [files[0]];
@@ -69,7 +70,7 @@ export function stageShotObserver({ disposable, source, server, report, evaluati
       throw Error('The source game and launcher payload disagree');
     copyFileSync(join(scriptRoot, file), join(scripts, file), constants.COPYFILE_EXCL);
   }
-  const observer = createShotRevisionProbe({ disposable: true, playerId: 'alpha', evaluation });
+  const observer = createShotRevisionProbe({ disposable: true, playerId: 'alpha', evaluation, nativeHistory });
   return {
     out, observer,
     async evaluate() {

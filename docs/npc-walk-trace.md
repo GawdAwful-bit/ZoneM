@@ -62,3 +62,5 @@ The first capture at the northern exit had no walking tracks. A second run kept 
 All three tracks had zero measured time held at or behind the target and zero measured separation between body and carrier. The largest gap between samples was 177 ms. The 14.410 seconds of unobserved movement summed across the actors remain unknown. This sample cannot exclude shorter pauses, animation problems, other maps or stalls over a real internet connection.
 
 The trace sealed before the planned restart. Later the paired check timed out waiting for the downed player's zero health to reach the teammate. The overall trial failed.
+
+The [repeat with corrected protection cleanup](mixed-protection-release.md) passed all 79 checks. Three stalkers had 247 qualifying walking intervals in 715 samples each. Two tracks each recorded a 35 ms hold at the target. None held behind the target. Distinct input gap p95 was 349 ms and the largest sampling gap was 201 ms. The short holds and unobserved time still warrant testing outside the local relay.

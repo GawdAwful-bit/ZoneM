@@ -84,6 +84,7 @@ test('paired controller flow requires render, stock fire, two native commands an
       native: { inventory: { weapon: 'wpn_pm', loaded: 8, pm: { ready: true, loaded: 8 } } }, scene: { rows: [row()] } };
   });
   const pending = [], hits = [], deaths = [];
+  let displaced = false;
   let hp = 1, serial = 0, looted = false;
   const audit = observeLethalPairSimulation({
     shoot(pose, action, now, graph, contact) {
@@ -111,7 +112,13 @@ test('paired controller flow requires render, stock fire, two native commands an
         write(c.dir, 'weapon-test.txt', 'real fire confirmed by callback and magazine decrease');
       });
       else if (action === 'lootbody') pending.push({ type: 'inspect', c });
-      else assert.equal(action, 'aimnpc');
+      else {
+        assert.equal(action, 'aimnpc');
+        if (!displaced) {
+          displaced = true;
+          c.scene.rows[0].x += 0.25;
+        }
+      }
       return seq;
     } };
     write(c.dir, 'aid-hint.txt', 'Search body (F)');
@@ -158,6 +165,7 @@ test('paired controller flow requires render, stock fire, two native commands an
       stage: ({ phase }) => assert.equal(phase, 'shoot'), replicas: (c) => ({ local: 0, creatures: 0, online: 0, rows: c.scene.rows }),
       signal: AbortSignal.timeout(12000) });
     assert.equal(report.passed, true);
+    assert.equal(report.aimResets, 1);
     assert.deepEqual(report.burst.magazine.map(({ before, after }) => [before, after]), [[7, 6], [7, 6]]);
     assert.deepEqual(report.death.commands.map(({ result }) => result), ['hit', 'none']);
     assert.equal(report.loot.engineId, 77);

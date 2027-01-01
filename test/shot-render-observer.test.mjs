@@ -85,7 +85,7 @@ test('readback parsing rejects wrong generations, excess or duplicate data, and 
   assert.equal(parse([head.replace('200 210', '200 190'), root('target', 0)]), undefined);
   assert.equal(parse([head.replace('207 37', '207 39'), root('target', 0)]), undefined);
   assert.equal(parse([head, root('target', '9e999')]), undefined);
-  assert.equal(parse([head, root('target', 0), 'x'.repeat(65000)]), undefined);
+  assert.equal(parse([head, root('target', 0), 'x'.repeat(67000)]), undefined);
 });
 
 function enroll({ x = 0, omit = false, wrongToken = false, replay = false, migrated = false,
@@ -194,6 +194,7 @@ test('staging extends only the existing fresh disposable shooter copy', async t 
   const staged = stageShotRenderObserver(options);
   const text = path => readFileSync(path, 'utf8');
   assert.match(text(join(staged.out, 'Game', script)), /render_shot_probe.capture/);
+  assert.match(text(join(staged.out, 'Game', script)), /if written and closed then revision_probe.committed/);
   assert.equal(text(join(staged.out, 'Game', script)), text(join(staged.out, 'payload/client', script)));
   assert.equal(text(join(source, 'Game', script)), read('client/' + script));
   assert.equal(text(join(server, 'src/server.mjs')), read('src/server.mjs'));

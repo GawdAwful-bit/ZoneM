@@ -1,8 +1,9 @@
 -- Embedded only in a disposable client overlay. No game API or clock reads.
 local revision_probe=(function()
-    local prev, current, ordinal, broken
+    local prev, current, ordinal, broken, exports
     local function reset()
         prev,current,ordinal,broken=nil,nil,0,false
+        exports={}
     end
     reset()
     local function apply(data)
@@ -31,5 +32,21 @@ local revision_probe=(function()
             if action.revision_probe then lines[#lines+1]=action.revision_probe end
         end
     end
-    return {reset=reset,apply=apply,shot=shot,append=append}
+    local function receipt(row)
+        if not row then return '-' end
+        return string.format('%d:%d:%s',row.ordinal,row.rev,row.token)
+    end
+    local function committed(seq,actions)
+        local shots={}
+        for _,action in ipairs(actions) do
+            if action.action=='shot' then shots[#shots+1]=action.seq end
+        end
+        exports[#exports+1]=string.format('zrh %d %s %s %s',seq,broken and 'x' or receipt(prev),
+            broken and '-' or receipt(current),#shots==0 and '-' or table.concat(shots,','))
+        if #exports>8 then table.remove(exports,1) end
+    end
+    local function history(lines)
+        for _,line in ipairs(exports) do lines[#lines+1]=line end
+    end
+    return {reset=reset,apply=apply,shot=shot,append=append,committed=committed,history=history}
 end)()

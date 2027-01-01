@@ -172,11 +172,28 @@ export async function runLethalPair({ disposable, clients, plan, geometry, stage
   }
   const other = (c) => clients.find((peer) => peer !== c);
   const peerView = (c) => other(c).scene?.peers.find(({ id }) => id === c.id);
+  let aimed;
+  const targetPose = c => {
+    const p = row(c);
+    return p?.hp > 0 ? { x:p.x, y:p.y, z:p.z } : null;
+  };
+  const onTarget = shooters => shooters.every((c,i) => {
+    const p = targetPose(c);
+    return p && aimed?.[i] && distance(p, aimed[i]) <= 0.10;
+  });
   async function aim(shooters) {
     for (const c of shooters) writeFileSync(join(c.dir, 'aim.txt'), target.id);
-    const orders = shooters.map((c) => c.bridge.issue('aimnpc'));
-    await wait('both requested aim commands to run', () => shooters.every((c, i) => c.actor?.command === orders[i]));
-    await sleep(120, undefined, { signal });
+    // The stock NPC can step away between the aim command and the trigger.
+    // Reacquire before firing only. Never retry or discard a fired shot.
+    for (let attempt = 0; attempt < 8; attempt++) {
+      aimed = shooters.map(targetPose);
+      const orders = shooters.map((c) => c.bridge.issue('aimnpc'));
+      await wait('requested aim commands to run', () => shooters.every((c, i) => c.actor?.command === orders[i]));
+      await sleep(120, undefined, { signal });
+      if (onTarget(shooters)) return;
+      report.aimResets = (report.aimResets ?? 0) + 1;
+    }
+    throw Error('The intended NPC moved out of the calibration aim before the trigger');
   }
   async function fire(shooters) {
     const before = shooters.map((c) => {
@@ -187,6 +204,7 @@ export async function runLethalPair({ disposable, clients, plan, geometry, stage
       rmSync(join(c.dir, 'weapon-test.txt'), { force: true });
       return { loaded, accepted };
     });
+    assert.ok(onTarget(shooters), 'NPC moved beyond the checked aim before the trigger');
     const mark = audit.cursor();
     const issued = shooters.map((c) => ({ at: performance.now(), order: c.bridge.issue('testweapon') }));
     const admissions = await wait('each pistol callback, one magazine debit, and accepted peer shot count', () => {
@@ -196,7 +214,10 @@ export async function runLethalPair({ disposable, clients, plan, geometry, stage
         return callback;
       });
       const actions = audit.after(mark).filter((event) => event.type === 'shot');
-      assert.ok(actions.length <= shooters.length && actions.every((event) => event.target === target.id), 'Unexpected server shot target or count');
+      if (actions.length > shooters.length || actions.some(event => event.target !== target.id)) {
+        report.unexpectedShot = { aimed, current: shooters.map(targetPose), admissions: actions };
+        throw Error('Unexpected server shot target or count');
+      }
       if (actions.length !== shooters.length) return;
       return shooters.every((c, i) => callbacks[i] && c.actor?.command === issued[i].order && c.native.inventory.weapon === pm &&
           c.native.inventory.loaded === before[i].loaded - 1 && c.native.inventory.pm.loaded === before[i].loaded - 1 &&
@@ -244,22 +265,27 @@ export async function runLethalPair({ disposable, clients, plan, geometry, stage
     // Let the calibration pistol return to idle and wait for both input
     // loops together. Do not change either game's cadence or the server clock.
     await sleep(350, undefined, { signal });
-    await aim(clients);
-    if (clients.some(c => c.actorAt !== undefined)) {
-      await wait('overlapping player input windows', () => {
-        const now=performance.now();
-        const ages=clients.map(c=>now-c.actorAt);
-        if (!ages.every(age=>age>=0 && age<65)) return false;
-        report.actorSampleAgesMs=ages;
-        return true;
-      });
+    let armed;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await aim(clients);
+      armed = observe();
+      assert.ok(lethal(armed) && armed.hits.length === before.hits.length, 'NPC left the calibrated lethal window');
+      await wait('both renderers to receive calibrated NPC health', () => clients.every((c) =>
+        row(c)?.hp > 0 && Math.abs(row(c).hp - armed.hp) <= 0.01 && rendered(c)?.hp > 0));
+      if (clients.some(c => c.actorAt !== undefined)) {
+        await wait('overlapping player input windows', () => {
+          const now=performance.now();
+          const ages=clients.map(c=>now-c.actorAt);
+          if (!ages.every(age=>age>=0 && age<65)) return false;
+          report.actorSampleAgesMs=ages;
+          return true;
+        });
+      }
+      armed = await wait('fresh native lethal-window evidence', observe);
+      assert.ok(lethal(armed) && armed.hits.length === before.hits.length, 'Native health changed before the contested burst');
+      if (onTarget(clients)) break;
+      report.aimResets = (report.aimResets ?? 0) + 1;
     }
-    let armed = observe();
-    assert.ok(lethal(armed) && armed.hits.length === before.hits.length, 'NPC left the calibrated lethal window');
-    await wait('both renderers to receive calibrated NPC health', () => clients.every((c) =>
-      row(c)?.hp > 0 && Math.abs(row(c).hp - armed.hp) <= 0.01 && rendered(c)?.hp > 0));
-    armed = await wait('fresh native lethal-window evidence', observe);
-    assert.ok(lethal(armed) && armed.hits.length === before.hits.length, 'Native health changed before the contested burst');
     mailbox.poll();
     const previous = mailbox.operations().at(-1)?.sequence ?? 0;
     const shot = await fire(clients);

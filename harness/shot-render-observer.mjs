@@ -2,12 +2,12 @@ import { lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { trace } from '../src/simulation.mjs';
 import { stageShotObserver } from './shot-revision-live.mjs';
-import { shotRevisionEvidenceContext } from './shot-revision-probe.mjs';
+import { nativeHistoryBytes, shotRevisionEvidenceContext } from './shot-revision-probe.mjs';
 
 const maxRoots = 112;
 const maxActions = 5;
 const maxSideband = 60000;
-const maxNativeExport = 4608 + maxSideband;
+const maxNativeExport = 4608 + nativeHistoryBytes + maxSideband;
 const positive = n => Number.isSafeInteger(n) && n > 0 && n <= 2147483647;
 const timeValue = n => Number.isSafeInteger(n) && n >= 0 && n <= 4294967295;
 const digits = /^\d{1,10}$/;
@@ -158,6 +158,10 @@ export function observeShotRender(base) {
     compare(sampled) {
       return {
         model: 'native-attachment-root-at-weapon-callback',
+        callbacks: Array.from(observations, ([key, observation]) => {
+          const [epoch, seq] = key.split(':').map(Number);
+          return { epoch, seq, ...(observation.sample ? { observedRoots: observation.sample.roots.size } : { reason: observation.reason }) };
+        }),
         results: base.evaluationEvidence().map(evidence => compareReadback(evidence, observations, sampled.results)),
       };
     },
@@ -223,7 +227,7 @@ function readPrivateScript(path) {
 
 export function stageShotRenderObserver(options) {
   if (options?.disposable !== true || options.evaluation !== true) throw Error('Expected a disposable shot evaluation trial');
-  const trial = stageShotObserver(options);
+  const trial = stageShotObserver({ ...options, nativeHistory: true });
   const lua = 'gamedata/scripts/zonem.script';
   const payload = join(trial.out, 'payload/client', lua), installed = join(trial.out, 'Game', lua);
   const original = readPrivateScript(payload), gameScript = readPrivateScript(installed);

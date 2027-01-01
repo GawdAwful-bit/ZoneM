@@ -1025,6 +1025,11 @@ try {
     }
     await check('both native clients see only each other after synthetic clients leave',()=>
       host.server.stats().online===2 && both() && clients.every(c=>c.render?.objects.length===1));
+    if (values['mixed-protect']) {
+      const {createMixedProtectionRelease}=await import('./mixed-protection-release.mjs');
+      await check('both native clients acknowledged mixed protection off',
+        createMixedProtectionRelease({disposable:true,server:host.server,humans:clients}),15000);
+    }
   }
   if (hostileKnockout) {
     const {armHostileKnockout,createHostileKnockoutWitness}=await import('./hostile-knockout.mjs');
@@ -2106,7 +2111,7 @@ try {
         if (!result.shotRevisionEvaluation.results.length) throw Error('No verified server contact comparison');
         if (values['shot-render']) {
           const {results,renderReadback}=result.shotRevisionEvaluation;
-          const target=result.lethalPair?.loot?.claim?.target;
+          const target=result.lethalPair?.target;
           const contacts=renderReadback.results.filter(row=>target && results.some(sample=>
             sample.epoch===row.epoch && sample.seq===row.seq && sample.originalTarget===target));
           if (!contacts.length || contacts.some(row=>row.comparison!=='agree'))

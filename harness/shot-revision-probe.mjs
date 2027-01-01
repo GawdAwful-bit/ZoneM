@@ -9,6 +9,8 @@ const maxEvidenceAge = 650;
 const maxFireWindow = 350;
 const maxEvaluations = 8;
 const maxDiagnosticGenerations = 8;
+const maxNativeHistory = 8;
+export const nativeHistoryBytes = 1536;
 const tokenPattern = /^[a-f0-9]{32}$/;
 const positive = (n) => Number.isSafeInteger(n) && n > 0 && n <= 2147483647;
 const paths = ['src/server.mjs', 'client/bridge.mjs', 'client/gamedata/scripts/zonem.script'];
@@ -25,7 +27,7 @@ function replaceOne(source, before, after) {
   return source.slice(0, at) + after + source.slice(at + before.length);
 }
 
-export function buildShotRevisionOverlays({ server, bridge, lua }) {
+export function buildShotRevisionOverlays({ server, bridge, lua, nativeHistory = false }) {
   const helper = readFileSync(new URL('./shot-revision-probe.script', import.meta.url), 'utf8');
   const edits = [
     ['  zones, rotation, adminItems, stashPlacement, training,', '  zones, rotation, adminItems, stashPlacement, training, shotRevisionProbe,'],
@@ -73,6 +75,14 @@ export function buildShotRevisionOverlays({ server, bridge, lua }) {
                 if not seq then return end
                 scene_actions[#scene_actions].revision_probe=revision_probe.shot(seq)`],
   ];
+  if (nativeHistory) luaEdits.push([
+    "        revision_probe.append(lines,scene_actions)\n        f:write(table.concat(lines,'\\n')..'\\nEND\\n'); f:close()",
+    `        revision_probe.append(lines,scene_actions)
+        revision_probe.history(lines)
+        local written=f:write(table.concat(lines,'\\n')..'\\nEND\\n')
+        local closed=f:close()
+        if written and closed then revision_probe.committed(scene_seq,scene_actions) end`,
+  ]);
   const apply = (source, list) => list.reduce((text, [before, after]) => replaceOne(text, before, after), source.replaceAll('\r\n', '\n'));
   return [apply(server, edits), apply(bridge, bridgeEdits), apply(lua, luaEdits)];
 }
@@ -160,6 +170,44 @@ function parseRecords(text, sequence, generation) {
   return { applied, shots };
 }
 
+const stripHistory = text => text.replace(/^zrh(?: [^\n]*)?\n/gm, '');
+const validNumber = n => /^\d{1,10}$/.test(n ?? '') && positive(Number(n));
+
+function historyReceipt(text) {
+  const [ordinal, rev, token, ...extra] = text.split(':');
+  if (validNumber(ordinal) && validNumber(rev) && tokenPattern.test(token ?? '') && !extra.length)
+    return { ordinal: +ordinal, rev: +rev, token };
+}
+
+function readNativeHistory(text, seq) {
+  const exports = new Map();
+  let previous = 0, size = 0;
+  for (const line of text.split('\n')) {
+    if (!/^zrh(?: |$)/.test(line)) continue;
+    size += line.length + 1;
+    const [, native, first, last, actions, ...extra] = line.split(' ');
+    if (extra.length || !validNumber(native) || +native <= previous || +native >= seq ||
+        exports.size === maxNativeHistory || size > nativeHistoryBytes || actions === undefined) return;
+    const broken = first === 'x' && last === '-';
+    const applied = [];
+    if (!broken) {
+      for (const field of [first, last]) {
+        if (field === '-') continue;
+        const row = historyReceipt(field);
+        if (!row) return;
+        applied.push(row);
+      }
+      if ((applied.length === 1 && (first !== '-' || applied[0].ordinal !== 1)) ||
+          (applied.length === 2 && (applied[1].ordinal !== applied[0].ordinal + 1 || applied[1].rev <= applied[0].rev))) return;
+    }
+    const shots = actions === '-' ? [] : actions.split(',');
+    if (shots.length > maxActions || !shots.every((n, i) => validNumber(n) && (i === 0 || +n > +shots[i - 1]))) return;
+    previous = +native;
+    exports.set(previous, { applied, broken, shots: shots.map(Number) });
+  }
+  return exports;
+}
+
 function wireShot(action) {
   if (action?.type !== 'shot' || !positive(action.seq) || typeof action.id !== 'string' || !Number.isSafeInteger(action.count) ||
       !Array.isArray(action.ray) || action.ray.length !== 6 || !action.ray.every(Number.isFinite)) return;
@@ -182,8 +230,9 @@ function evaluationRows(rows, authority, lifetimes) {
 
 // Both adapters are instantiated by the same trusted local controller. Only
 // the scene receipt crosses the network. Native readback stays process-local.
-export function createShotRevisionProbe({ disposable, playerId, evaluation = false, clock = () => performance.now() } = {}) {
+export function createShotRevisionProbe({ disposable, playerId, evaluation = false, nativeHistory = false, clock = () => performance.now() } = {}) {
   if (disposable !== true || !/^[a-zA-Z0-9_-]{1,40}$/.test(playerId ?? '')) throw Error('Use an explicit disposable revision-probe character');
+  if (nativeHistory && !evaluation) throw Error('Native export history requires shot evaluation');
   let scope, local, epoch = 0, generationNumber = 0;
   const findings = [];
   const evaluations = [];
@@ -215,6 +264,69 @@ export function createShotRevisionProbe({ disposable, playerId, evaluation = fal
   }
   function breakChain(ctx, reason, detail) {
     ctx.diagnostic.firstApplicationFailure ??= { reason, ...detail };
+  }
+  function verifyApplications(ctx, applied, at) {
+    for (const row of applied) {
+      if (ctx.diagnostic.firstApplicationFailure) break;
+      const old = ctx.applied.get(row.ordinal);
+      if (old) {
+        if (old.rev !== row.rev || old.token !== row.token)
+          breakChain(ctx, 'applied-receipt-changed', { ordinal: row.ordinal, revision: row.rev });
+        continue;
+      }
+      const entry = ctx.published.get(row.rev);
+      // The first real ordinal anchors the renderer; later applications require the next publication.
+      const nextPublication = ctx.ordinal ? ctx.lastAppliedPublication + 1 : undefined;
+      const failure = !entry ? 'unpublished-application' : entry.token !== row.token ? 'invalid-application-receipt' :
+        row.ordinal !== ctx.ordinal + 1 ? 'application-ordinal-gap' : entry.publishedAt > at ? 'application-before-publication' :
+        nextPublication !== undefined && entry.publication !== nextPublication ? 'published-revision-not-applied' : undefined;
+      if (failure) {
+        // An authenticated scene write can be replaced before Lua samples it.
+        if (evaluation && failure === 'published-revision-not-applied' && entry.publication > nextPublication) {
+          ctx.afterSkipped = row.ordinal;
+          ctx.diagnostic.supersededPublications = (ctx.diagnostic.supersededPublications ?? 0) +
+            entry.publication - nextPublication;
+        } else {
+          breakChain(ctx, failure, { ordinal: row.ordinal, revision: row.rev, expectedPublication: nextPublication });
+          break;
+        }
+      }
+      if (!ctx.ordinal) {
+        ctx.diagnostic.anchor = { revision: row.rev, publication: entry.publication, skippedPublications: entry.publication - 1 };
+      }
+      ctx.applied.set(row.ordinal, { ...entry, seenAt: at });
+      ctx.ordinal = row.ordinal;
+      ctx.lastAppliedPublication = entry.publication;
+      ctx.diagnostic.applications++;
+      trim(ctx.applied);
+    }
+    if (ctx.ordinal && applied.at(-1)?.ordinal !== ctx.ordinal)
+      breakChain(ctx, 'missing-latest-application', { expected: ctx.ordinal });
+  }
+  function recoverNativeGap(ctx, text, sequence, at) {
+    const count = sequence - ctx.native - 1;
+    if (!nativeHistory || ctx.diagnostic.firstApplicationFailure || !scope || ctx.scope !== scope ||
+        count < 1 || count > maxNativeHistory || text.length > 4608 + nativeHistoryBytes) return false;
+    const history = readNativeHistory(text, sequence);
+    if (!history) return false;
+    const needed = Array.from({ length: count }, (_, i) => history.get(ctx.native + i + 1));
+    if (needed.some(row => !row)) return false;
+    for (const row of needed) {
+      if (row.broken) {
+        breakChain(ctx, 'native-application-reset');
+        return false;
+      }
+      verifyApplications(ctx, row.applied, at);
+      if (ctx.diagnostic.firstApplicationFailure) return false;
+      for (const shot of row.shots) {
+        if (shot > ctx.lastNativeShot && shot > (ctx.missedShotThrough ?? 0)) ctx.missedShotThrough = shot;
+      }
+    }
+    // Rebuilt rows prove continuity only. Both shot endpoints must be seen directly after the gap.
+    ctx.afterRecovered = ctx.ordinal;
+    ctx.diagnostic.recoveredNativeExports = (ctx.diagnostic.recoveredNativeExports ?? 0) + count;
+    ctx.diagnostic.lastRecoveredExport = sequence - 1;
+    return true;
   }
   function saveEvaluation(action, pending, at, rows, authority) {
     const capture = pending.capture;
@@ -302,7 +414,7 @@ export function createShotRevisionProbe({ disposable, playerId, evaluation = fal
   };
   const client = {
     stamp: clock,
-    strip: (text) => text.replace(/^(?:zra [^\n]*|zrs [^\n]*|zrx)\n/gm, ''),
+    strip: (text) => (nativeHistory ? stripHistory(text) : text).replace(/^(?:zra [^\n]*|zrs [^\n]*|zrx)\n/gm, ''),
     received(scene, key) {
       const ctx = generation(key);
       if (!ctx) return;
@@ -348,11 +460,13 @@ export function createShotRevisionProbe({ disposable, playerId, evaluation = fal
       if (!Number.isFinite(startedAt) || !Number.isFinite(at) || at < startedAt || startedAt < (ctx.previousRead ?? -Infinity)) {
         breakChain(ctx, 'invalid-read-clock'); return;
       }
-      const record = parseRecords(text, message.seq, key);
+      const stockText = nativeHistory && typeof text === 'string' ? stripHistory(text) : text;
+      const record = parseRecords(stockText, message.seq, key);
       const lastRead = ctx.previousRead;
       ctx.previousRead = startedAt;
       if (message.seq === ctx.native) return;
-      if (message.seq !== ctx.native + 1) breakChain(ctx, 'native-export-sequence-gap', { expected: ctx.native + 1, observed: message.seq });
+      if (message.seq !== ctx.native + 1 && (!record || !recoverNativeGap(ctx, text, message.seq, at)))
+        breakChain(ctx, 'native-export-sequence-gap', { expected: ctx.native + 1, observed: message.seq });
       if (!record) {
         const reset = typeof text === 'string' && text.includes('\nzrx\n');
         breakChain(ctx, reset ? 'native-application-reset' : 'malformed-native-sideband', { nativeSequence: message.seq });
@@ -371,43 +485,7 @@ export function createShotRevisionProbe({ disposable, playerId, evaluation = fal
       }
       if (!ctx.scope || ctx.scope !== scope) return;
       const previousReportOrdinal = ctx.ordinal;
-      for (const row of record?.applied ?? []) {
-        if (ctx.diagnostic.firstApplicationFailure) break;
-        const old = ctx.applied.get(row.ordinal);
-        if (old) {
-          if (old.rev !== row.rev || old.token !== row.token) breakChain(ctx, 'applied-receipt-changed', { ordinal: row.ordinal, revision: row.rev });
-          continue;
-        }
-        const entry = ctx.published.get(row.rev);
-        // Lua's ordinal one proves no earlier receipt reached this fresh
-        // renderer scope. Only later applications require the next publication.
-        const nextPublication = ctx.ordinal ? ctx.lastAppliedPublication + 1 : undefined;
-        const failure = !entry ? 'unpublished-application' : entry.token !== row.token ? 'invalid-application-receipt' :
-          row.ordinal !== ctx.ordinal + 1 ? 'application-ordinal-gap' : entry.publishedAt > at ? 'application-before-publication' :
-            nextPublication !== undefined && entry.publication !== nextPublication ? 'published-revision-not-applied' : undefined;
-        if (failure) {
-          // The mailbox is a single replaceable file. A newer authenticated
-          // snapshot may supersede a write before Lua samples it. This never
-          // repairs an export gap, changed receipt or lost application ordinal.
-          if (evaluation && failure === 'published-revision-not-applied' && entry.publication > nextPublication) {
-            ctx.afterSkipped = row.ordinal;
-            ctx.diagnostic.supersededPublications = (ctx.diagnostic.supersededPublications ?? 0) +
-              entry.publication - nextPublication;
-          } else {
-            breakChain(ctx, failure, { ordinal: row.ordinal, revision: row.rev, expectedPublication: nextPublication });
-            break;
-          }
-        }
-        if (!ctx.ordinal) {
-          ctx.diagnostic.anchor = { revision: row.rev, publication: entry.publication, skippedPublications: entry.publication - 1 };
-        }
-        ctx.applied.set(row.ordinal, { ...entry, seenAt: at });
-        ctx.ordinal = row.ordinal;
-        ctx.lastAppliedPublication = entry.publication;
-        ctx.diagnostic.applications++;
-        trim(ctx.applied);
-      }
-      if (ctx.ordinal && record?.applied.at(-1)?.ordinal !== ctx.ordinal) breakChain(ctx, 'missing-latest-application', { expected: ctx.ordinal });
+      verifyApplications(ctx, record?.applied ?? [], at);
       for (const { action, wire } of actions) {
         if (ctx.pending.has(action.seq) || action.seq <= scope.lastShot) continue;
         const [previous, latest] = record?.shots.get(action.seq) ?? [];
@@ -415,6 +493,8 @@ export function createShotRevisionProbe({ disposable, playerId, evaluation = fal
         // Do not evaluate the gap or use the first following application as
         // either endpoint. Wait for two further consecutive publications.
         const reason = ctx.diagnostic.firstApplicationFailure ? 'incomplete-application-chain' :
+          action.seq <= (ctx.missedShotThrough ?? 0) ? 'shot-first-export-not-observed' :
+          ctx.afterRecovered && previous <= ctx.afterRecovered ? 'recovered-native-export-window' :
           ctx.afterSkipped && previous <= ctx.afterSkipped ? 'superseded-publication-window' :
           !first || !last || latest !== previous + 1 ||
           latest > ctx.ordinal || latest < previousReportOrdinal ? 'missing-applied-pair' : at - last.publishedAt > maxFireWindow ||
