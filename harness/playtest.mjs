@@ -47,6 +47,7 @@ const { values } = parseArgs({
     loadout: {type:'boolean',default:false},
     'loadout-l85': {type:'boolean',default:false},
     'loadout-shotgun': {type:'boolean',default:false},
+    'loadout-aim': {type:'boolean',default:false},
     pacing: {type:'boolean',default:false},
     background: {type:'boolean',default:false},
     'mixed-restart': {type:'boolean',default:false},
@@ -73,6 +74,7 @@ const { values } = parseArgs({
     'shot-revisions': { type: 'boolean', default: false },
     'shot-evaluation': { type: 'boolean', default: false },
     'lethal-actor': { type:'boolean', default:false },
+    'hostile-knockout': { type:'boolean', default:false },
     'shot-squads': { type: 'boolean', default: false },
     worker: { type: 'string' },
     darkscape: { type: 'string' },
@@ -94,6 +96,8 @@ const { values } = parseArgs({
 });
 if (!values.alpha || !values.bravo || !values.server)
   throw Error('Provide --alpha, --bravo and --server package directories.');
+const hostileKnockout=values['hostile-knockout'] && await import('./hostile-knockout-live.mjs');
+hostileKnockout && hostileKnockout.validateHostileKnockoutOptions(values);
 const creatureFx = values[creatureHitFxFlag];
 if (creatureFx) validateCreatureHitFxOptions(values);
 const pairedRoute = values.darkscape !== undefined || values['portal-dir'] !== undefined;
@@ -174,8 +178,9 @@ if(values.loadout && (!values.native || values.internet || values.garbage || val
     values.mixed || values.pacing || values.stash || stashPair || stashUse || values.combat || values.patrols || values.duplicate))
   throw Error('Use --loadout in a disposable private native Cordon game without combat or other inventory trials');
 const shotgunLoadout = values['loadout-shotgun'];
-if (shotgunLoadout || values['loadout-l85']) {
-  const probe = shotgunLoadout ? 'loadout-shotgun' : 'loadout-l85';
+const aimProbe = values['loadout-aim'] && await import('./loadout-aim.mjs');
+if (aimProbe || shotgunLoadout || values['loadout-l85']) {
+  const probe = aimProbe ? 'loadout-aim' : shotgunLoadout ? 'loadout-shotgun' : 'loadout-l85';
   const allowed = new Set(['alpha','bravo','server','worker','native','background',probe]);
   if (!values.native || !values.worker || Object.entries(values).some(([name,value])=>value && !allowed.has(name)))
     throw Error('Use --'+probe+' alone with two disposable private --native Cordon clients and --worker');
@@ -223,6 +228,14 @@ const clients = ['alpha', 'bravo'].map((id) => ({
 }));
 if (clients[0].path === clients[1].path) throw Error('Use separate test installations');
 const load = (file) => import(pathToFileURL(file).href);
+let hostileStage;
+if (hostileKnockout) {
+  mkdirSync(report,{recursive:true});
+  hostileStage=hostileKnockout.stageHostileKnockout({
+    disposable:true,alpha:clients[0].path,bravo:clients[1].path,worker:values.worker,report,
+  });
+  clients.forEach((c,i)=>{c.path=hostileStage.paths[i]});
+}
 let lethalActor;
 if (values['lethal-actor']) {
   mkdirSync(report,{recursive:true});
@@ -318,7 +331,7 @@ const { signal } = control;
 const cancel = () => control.abort(Error('Test interrupted'));
 process.on('SIGINT', cancel);
 process.on('SIGTERM', cancel);
-const deadline = setTimeout(() => control.abort(Error('Playtest timed out')), mixed ? mixedSeconds*1000+(values.garbage?850000:420000) : values.gear ? 610000 : values.rejoin || values.simultaneous || pairedRoute ? 450000 : 300000);
+const deadline = setTimeout(() => control.abort(Error('Playtest timed out')), mixed ? mixedSeconds*1000+(values.garbage?850000:420000) : values.gear ? 610000 : values.rejoin || values.simultaneous || pairedRoute || hostileKnockout ? 450000 : 300000);
 const checks = [];
 const sample = () =>
   clients.map(({ id, pid, actor, render, welcomes, gaits, native, scene, replica }) => ({
@@ -361,13 +374,98 @@ let compactWatch;
 let host, worker, simulation, motionTimer, relay, storyWorld, removeStashWorker;
 let crashHost,crashWorkerRoots;
 let lethalTools, lethalAudit, managedPair;
+let hostilePlan, hostileGraph, hostileWitness, hostileMarker;
+let hostileFire=false;
+const hostilePoses=new Map();
 let stashNetwork, routeTrial;
 const stashPlacement=stashUse && stashUseTools.privateStashUsePolicy(clients.map(c=>c.id),()=>stashNetwork,{take:stashTake});
 const startPlaytestHost=()=>run(root,{simulation,...(stashUse && {stashPlacement}),
   ...(shotObserver && { shotRevisionProbe: shotObserver.observer.server })});
+const hasAidKit=()=>Object.values(a.native.inventory.kits??{}).some(n=>n>0);
+async function giveAidFixture() {
+  // A disposable starting character has no medkit. Supply the stock test fixture.
+  await issue(a,'testkit');
+  await check('test actor carries an actual medkit',hasAidKit,5000);
+  const {DatabaseSync}=await import('node:sqlite');
+  const {openMedical}=await import('../src/medical.mjs');
+  const db=new DatabaseSync(join(root,'data/world.sqlite'),{timeout:3000});
+  try {
+    if(a.native.inventory.kits.medkit!==2)throw Error('Unexpected fixture dose count');
+    openMedical(db).grant(a.welcome.characterId,'medkit',2,'paired-harness-kit');
+  } finally {db.close()}
+}
+async function exercisePlayerAid() {
+  // The JS callback precedes the next mailbox publish and Lua sample.
+  const beforeRevive = a.native.seq;
+  await check('rescuer has consumed the downed state', () => a.native.seq > beforeRevive + 1);
+  await sleep(2400);
+  writeFileSync(join(a.dir,'aid-target.txt'),b.id);
+  await issue(a,'aimally');
+  await check('rescuer aims at the named wounded skeleton',()=>{
+    const read = name => {
+      try { return readFileSync(join(a.dir,name),'utf8').slice(0,512); }
+      catch (e) { if (e.code !== 'ENOENT') throw e; }
+    };
+    const status = read('aid-test.txt');
+    if (!result.aidAim || result.aidAim.status !== status) {
+      result.aidAim = { status, hint:read('aid-hint.txt'), animation:read('animations.txt') };
+      console.log('Native aid target',JSON.stringify(result.aidAim));
+    }
+    return status?.startsWith('aim '+b.id+' ');
+  },5000);
+  await sleep(350);
+  const readHint=()=>existsSync(join(a.dir,'aid-hint.txt'))?readFileSync(join(a.dir,'aid-hint.txt'),'utf8'):'';
+  if(!hasAidKit()){
+    await check('in-range HUD names the wounded player and reports missing medkit',()=>readHint().includes('required to help '+(b.label??b.id)),3500);
+    await issue(a,'revive');
+    await check('wounded assistance offers no free treatment without a kit',()=>{
+      const status=readFileSync(join(a.dir,'aid-test.txt'),'utf8');
+      result.aid=status;
+      return status==='no medkit' && b.scene.down;
+    },3500);
+    await giveAidFixture();
+  }
+  await check('aid prompt names the target and shows the bound Use key',()=>{
+    result.aidHint=readHint();
+    return result.aidHint.startsWith('Give first aid to '+(b.label??b.id)+' (');
+  },4000);
+  await issue(a,'turn');
+  await check('looking away clears the first aid prompt',()=>readHint()==='hidden',2500);
+  await issue(a,'aimally');
+  await check('aiming back restores only the chosen player prompt',()=>readHint()===result.aidHint,2500);
+  const shotAt=Date.now();
+  await issue(a,'screenshot');
+  await check('record the in-range first aid hint',()=>{
+    const file=readdirSync(a.shots).find(f=>/\.jpg$/i.test(f) && statSync(join(a.shots,f)).mtimeMs>=shotAt);
+    if(!file)return false;
+    copyFileSync(join(a.shots,file),join(report,'aid.jpg'));
+    return true;
+  });
+  await issue(a, 'revive');
+  await check('stock wounded dialogue consumed one medkit use for the chosen player',()=>{
+    const value=readFileSync(join(a.dir,'aid-test.txt'),'utf8');
+    result.aid=value;
+    const [status,id,section,before,after]=value.split(' ');
+    return status==='spent' && id===b.id && section.startsWith('medkit') && +before-1===+after;
+  },7000);
+  await check(
+    'revive restores actual actor health',
+    () =>
+      !b.scene.down &&
+      b.native.inventory.hp > 0.95 &&
+      a.scene.peers.some((p) => p.id === b.id && p.hp > 0.3),
+  );
+}
 const initialPositions = new Map();
-const bodies = () =>
-  readFileSync(join(worker.dir, 'population-out.txt'), 'utf8')
+const bodies = (complete=false) => {
+  let raw;
+  try { raw=readFileSync(join(worker.dir, 'population-out.txt'), 'utf8'); }
+  catch (err) {
+    if (complete && ['ENOENT','EBUSY','EPERM'].includes(err.code)) return [];
+    throw err;
+  }
+  if (complete && !raw.endsWith('\nEND\n')) return [];
+  return raw
     .split('\n')
     .filter((l) => l.startsWith('n '))
     .map((l) => {
@@ -375,6 +473,7 @@ const bodies = () =>
       return { id, x: +x, y: +y, z: +z, yaw: +yaw, hp: +hp, kind, section, ...(creatureFx && {model}),
         attack:Number(events?.split(':')[1])||0, engaged:!!enemy && enemy!=='-', held:/:wpn_[a-z0-9_]+(?: |$)/i.test(l) };
     });
+};
 
 const separation = (p, q) => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z);
 
@@ -501,7 +600,7 @@ try {
     const { database } = loadConfig(root);
     mkdirSync(dirname(database), {recursive:true});
     storyWorld = openStoryWorld(database,{squadTracking:shotSquads});
-    let workerGame = values.worker;
+    let workerGame = hostileStage?.worker ?? values.worker;
     if (values.patrols) {
       const { provisionWorker } = await load(join(values.server,'worker.mjs'));
       const { copyFixture } = await import('./native-duel.mjs');
@@ -521,13 +620,23 @@ try {
       lethalTools.stageLethalPairObserver(workerGame,{disposable:true});
     }
     worker = await startWorker(workerGame,{persist:!!(values.patrols || stashPair || stashUse || shotSquads),
-      squadTracking:shotSquads,squadEnrollment:shotSquads,spawnPath:values.spawn,peerVision:lethalPair || !!values['peer-light']});
+      squadTracking:shotSquads,squadEnrollment:shotSquads,spawnPath:values.spawn,peerVision:lethalPair || !!values['peer-light'] || !!hostileKnockout});
     if (shotSquads) {
       const {squadBinding}=storyWorld.forWorker('l01_escape',workerGame,worker.squadEpoch,worker.squadEnrollment);
       managedPair=lethalTools.observeManagedLethalPair(squadBinding);
     }
-    simulation = connectSimulation(worker.dir,'l01_escape',{npcCombat:lethalPair || values.incoming || creatureFx,
+    simulation = connectSimulation(worker.dir,'l01_escape',{npcCombat:lethalPair || values.incoming || creatureFx || !!hostileKnockout,
       ...(managedPair ? {squadBinding:managedPair.squadBinding} : {registry:storyWorld.registry})});
+    if (hostileKnockout) {
+      const defend=simulation.defend;
+      simulation.defend=(pose,...args)=>{
+        if (pose.id!==a.id && pose.id!==b.id) throw Error('Unexpected player in the private hostile trial');
+        hostilePoses.set(pose.id,{...pose});
+        if (!hostileWitness) return;
+        hostileWitness.acceptPose(pose);
+        return defend(pose,...args);
+      };
+    }
     if (lethalPair) {
       lethalAudit=lethalTools.observeLethalPairSimulation(simulation);
       simulation=lethalAudit.simulation;
@@ -590,6 +699,29 @@ try {
     const db=new DatabaseSync(database);
     try { travelPlan=checkpointMixedTravel(openWorld(db),mixed); }
     finally { db.close(); }
+  }
+  if (hostileKnockout) {
+    const {loadGeometry}=await import('../src/geometry.mjs');
+    const {DatabaseSync}=await import('node:sqlite');
+    const {openWorld}=await load(join(root,'src/persistence.mjs'));
+    const {database}=loadConfig(root);
+    hostileGraph=loadGeometry(values.geometry);
+    let nextPlan=0;
+    await check('stock armed bandit and two measured Cordon cells with cover for the rescuer',()=>{
+      if (worker.child.exitCode!==null) throw Error('Worker exited before the encounter was planned');
+      if (performance.now()<nextPlan) return false;
+      nextPlan=performance.now()+900;
+      hostilePlan=hostileKnockout.planHostileKnockout(bodies(true),hostileGraph);
+      return !!hostilePlan;
+    },26000);
+    result.hostileKnockout={plan:hostilePlan};
+    const db=new DatabaseSync(database);
+    try {
+      const world=openWorld(db);
+      world.checkpoint([[a,hostilePlan.helper],[b,hostilePlan.victim]].map(([c,pose])=>({
+        characterId:world.character(c.id).id,pose:{...pose,id:c.id},
+      })));
+    } finally { db.close(); }
   }
   host = crashHost ? {server:await crashHost.start(),stop:crashHost.close} : await startPlaytestHost();
   if (values.lag) {
@@ -689,6 +821,7 @@ try {
       const { stageL85Live } = await import('./loadout-live-l85.mjs');
       c.removeLoadout = stageL85Live(join(c.path, 'Game'), { disposable: true });
     }
+    if (aimProbe) c.removeLoadout=aimProbe.stageLoadoutAim(join(c.path,'Game'),{disposable:true});
     if(values.loadout || shotgunLoadout) {
       const {stageLoadoutLive}=await import('./loadout-live.mjs');
       c.removeLoadout=stageLoadoutLive(join(c.path,'Game'),{disposable:true,shotgun:shotgunLoadout});
@@ -713,6 +846,8 @@ try {
           writeFileSync(join(dir, 'test.flag'), creatureFx ? creatureHitFxFlag : '', { flag: 'wx' });
         },
         onEvent(m) {
+          if (hostileKnockout && m.type==='native' && m.actions?.some(action=>action.type==='shot')) hostileFire=true;
+          hostileWitness?.observe(c.id,m);
           routeTrial?.onEvent(c.id,m);
           c.stashObserved?.onEvent(m);
           c.claimObserver?.onEvent(m);
@@ -771,7 +906,14 @@ try {
     }
     c.task=c.launch();
   }
-  if (pairedRoute) {
+  if (hostileKnockout) {
+    await check('both private games load their measured Cordon encounter positions',()=>
+      a.pid && b.pid && a.pid!==b.pid && [[a,hostilePlan.helper],[b,hostilePlan.victim]].every(([c,pose])=>
+        c.welcome?.restored && c.welcome.manifest.geometry && c.actor?.level===pose.level &&
+        c.actor && separation(c.actor,pose)<0.7 && c.native?.inventory.hp>0.95 &&
+        c.scene?.peers.some(peer=>peer.id===(c===a?b:a).id && peer.hp>0.95) &&
+        hostilePoses.get(c.id) && separation(hostilePoses.get(c.id),pose)<0.7),135000);
+  } else if (pairedRoute) {
     await check('two distinct games join the same Cordon approach',()=>a.pid && b.pid && a.pid!==b.pid &&
       a.actor?.level==='l01_escape' && b.actor?.level==='l01_escape' && both(),150000);
   } else if (values.returning) {
@@ -878,7 +1020,57 @@ try {
     await check('both native clients see only each other after synthetic clients leave',()=>
       host.server.stats().online===2 && both() && clients.every(c=>c.render?.objects.length===1));
   }
-  if (pairedRoute) {
+  if (hostileKnockout) {
+    const {armHostileKnockout,createHostileKnockoutWitness}=await import('./hostile-knockout.mjs');
+    // Prepare the same stock fixture as the regular aid probe, before exposure
+    // so a player does not have to wait through setup while already wounded.
+    if (!hasAidKit()) await giveAidFixture();
+    const proof=result.hostileKnockout;
+    const sessions=clients.map(c=>({welcome:c.welcome,retries:c.retries}));
+    await check('disposable recipient has an armed observer in its current scene generation',()=>{
+      try {
+        hostileMarker=armHostileKnockout({disposable:true,mailbox:b.dir,report,nonce:hostileStage.nonce});
+        return true;
+      } catch (err) {
+        if (err.code!=='HOSTILE_MAILBOX_NOT_READY') throw err;
+        return false;
+      }
+    },6000);
+    let liveSource;
+    await check('selected bandit still has a clear victim lane and the rescuer has cover',()=>{
+      if (clients.some((c,i)=>c.welcome!==sessions[i].welcome || c.retries!==sessions[i].retries))
+        throw Error('Client session changed while arming the hostile trial');
+      const current=bodies(true).find(row=>row.id===hostilePlan.source.id && row.section===hostilePlan.source.section && row.hp>0.9 && row.held);
+      const victim=hostilePoses.get(b.id), helper=hostilePoses.get(a.id);
+      if (current && hostileKnockout.validHostilePositions(current,victim,helper,hostileGraph) &&
+          clients.every(c=>c.scene?.rows.some(row=>row.id===current.id && row.hp>0))) liveSource=current;
+      return !!liveSource;
+    },22000);
+    if (hostileFire) throw Error('Player fire observed before hostile exposure');
+    const victim=hostilePoses.get(b.id), helper=hostilePoses.get(a.id);
+    proof.exposure={source:liveSource,victim,helper};
+    hostileWitness=createHostileKnockoutWitness({
+      disposable:true,generation:hostileMarker.generation,recipient:b.id,rescuer:a.id,
+      source:liveSource,pose:victim,rescuerPose:helper,
+    });
+    await check('selected worker strike caused a native knockout while both clients held fire',()=>{
+      if (worker.child.exitCode!==null) throw Error('Worker exited during hostile exposure');
+      hostileWitness.sampleWorker(worker.dir);
+      proof.evidence=hostileWitness.diagnostics();
+      proof.knockout=hostileWitness.verifyKnockout(hostileMarker.read());
+      return !!proof.knockout;
+    },95000);
+    await exercisePlayerAid();
+    await check('worker strike recipient revived with one acknowledged use of a stock medkit',()=>{
+      proof.aid=hostileWitness.verifyAid();
+      return !!proof.aid;
+    },6000);
+    proof.evidence=hostileWitness.diagnostics();
+    hostileMarker.close();
+    hostileMarker=undefined;
+    // End the observation on success before the intentional client departures.
+    hostileWitness=undefined;
+  } else if (pairedRoute) {
     result.pairedRoute=await routeTrial.run({signal,onState:({phase,transfers})=>console.log('Paired stock route',phase,transfers)});
     await check('both games return to Cordon on their original sessions',()=>both() &&
       clients.every(c=>c.welcomes===1 && c.actor.level==='l01_escape' && c.arrival?.accepted));
@@ -1096,6 +1288,13 @@ try {
       await check('Predator body kept the MP-133 grip and a crouched reload stopped on stow',()=>!!result.loadoutShotgun.interrupted);
       await check('shotgun, ammunition and both outfit fixtures were cleaned up',()=>!!result.loadoutShotgun.cleanup);
     }
+    if (aimProbe) {
+      await check('both native peers visible for PM aim verification',both);
+      await check('starter PM and observer scene are ready',()=>a.native?.inventory?.pm?.ready && b.scene && b.state);
+      result.loadoutAim=await aimProbe.exerciseLoadoutAim({alpha:a,bravo:b,disposable:true,signal});
+      await check('standing and crouched aim, lower, stow and cleanup verified',()=>
+        !!result.loadoutAim.pose && result.loadoutAim.cleanup===true);
+    }
     if(mixed) await exerciseMixed();
     if(values.pacing && !mixed) await sleep(20000);
     await sleep(1500);
@@ -1216,76 +1415,7 @@ try {
           b.native.inventory.hp < 0.1 &&
           a.scene.peers.some((p) => p.id === b.id && p.hp === 0),
       );
-      // The JS callback precedes the next mailbox publish and Lua sample.
-      const beforeRevive = a.native.seq;
-      await check('rescuer has consumed the downed state', () => a.native.seq > beforeRevive + 1);
-      await sleep(2400);
-      writeFileSync(join(a.dir,'aid-target.txt'),b.id);
-      await issue(a,'aimally');
-      await check('rescuer aims at the named wounded skeleton',()=>{
-        const read = name => {
-          try { return readFileSync(join(a.dir,name),'utf8').slice(0,512); }
-          catch (e) { if (e.code !== 'ENOENT') throw e; }
-        };
-        const status = read('aid-test.txt');
-        if (!result.aidAim || result.aidAim.status !== status) {
-          result.aidAim = { status, hint:read('aid-hint.txt'), animation:read('animations.txt') };
-          console.log('Native aid target',JSON.stringify(result.aidAim));
-        }
-        return status?.startsWith('aim '+b.id+' ');
-      },5000);
-      await sleep(350);
-      const readHint=()=>existsSync(join(a.dir,'aid-hint.txt'))?readFileSync(join(a.dir,'aid-hint.txt'),'utf8'):'';
-      const hasKit=()=>Object.values(a.native.inventory.kits??{}).some(n=>n>0);
-      if(!hasKit()){
-        await check('in-range HUD names the wounded player and reports missing medkit',()=>readHint().includes('required to help '+(b.label??b.id)),3500);
-        await issue(a,'revive');
-        await check('wounded assistance offers no free treatment without a kit',()=>{
-          const status=readFileSync(join(a.dir,'aid-test.txt'),'utf8');
-          result.aid=status;
-          return status==='no medkit' && b.scene.down;
-        },3500);
-        // A disposable starting character has no medkit. Supply the stock test fixture.
-        await issue(a,'testkit');
-        await check('test actor carries an actual medkit',hasKit,5000);
-        const {DatabaseSync}=await import('node:sqlite');
-        const {openMedical}=await import('../src/medical.mjs');
-        const db=new DatabaseSync(join(root,'data/world.sqlite'),{timeout:3000});
-        try {
-          if(a.native.inventory.kits.medkit!==2)throw Error('Unexpected fixture dose count');
-          openMedical(db).grant(a.welcome.characterId,'medkit',2,'paired-harness-kit');
-        } finally {db.close()}
-      }
-      await check('aid prompt names the target and shows the bound Use key',()=>{
-        result.aidHint=readHint();
-        return result.aidHint.startsWith('Give first aid to '+(b.label??b.id)+' (');
-      },4000);
-      await issue(a,'turn');
-      await check('looking away clears the first aid prompt',()=>readHint()==='hidden',2500);
-      await issue(a,'aimally');
-      await check('aiming back restores only the chosen player prompt',()=>readHint()===result.aidHint,2500);
-      const shotAt=Date.now();
-      await issue(a,'screenshot');
-      await check('record the in-range first aid hint',()=>{
-        const file=readdirSync(a.shots).find(f=>/\.jpg$/i.test(f) && statSync(join(a.shots,f)).mtimeMs>=shotAt);
-        if(!file)return false;
-        copyFileSync(join(a.shots,file),join(report,'aid.jpg'));
-        return true;
-      });
-      await issue(a, 'revive');
-      await check('stock wounded dialogue consumed one medkit use for the chosen player',()=>{
-        const value=readFileSync(join(a.dir,'aid-test.txt'),'utf8');
-        result.aid=value;
-        const [status,id,section,before,after]=value.split(' ');
-        return status==='spent' && id===b.id && section.startsWith('medkit') && +before-1===+after;
-      },7000);
-      await check(
-        'revive restores actual actor health',
-        () =>
-          !b.scene.down &&
-          b.native.inventory.hp > 0.95 &&
-          a.scene.peers.some((p) => p.id === b.id && p.hp > 0.3),
-      );
+      await exercisePlayerAid();
       const original = a.native.inventory.reserve,
         other = b.native.inventory.reserve;
       await issue(a, 'dropammo');
@@ -1916,6 +2046,14 @@ try {
   console.error(result.error);
   process.exitCode = 1;
 } finally {
+  if (hostileWitness && result.hostileKnockout) result.hostileKnockout.evidence=hostileWitness.diagnostics();
+  try { hostileMarker?.close(); }
+  catch (err) {
+    result.ok=false;
+    result.hostileKnockoutCleanupError=err.message;
+    console.error(err.message);
+    process.exitCode=1;
+  }
   if (shotObserver) result.shotRevisions = shotObserver.observer.results();
   compactWatch?.close();
   clearTimeout(deadline);
@@ -2011,6 +2149,7 @@ try {
         'aim.txt',
         ...(creatureFx ? [creatureHitFxFile] : []),
         'weapon-test.txt',
+        ...(hostileKnockout ? ['hostile-knockout.txt','hostile-knockout.txt.tmp'] : []),
         'sky-target.txt',
         'sky.txt',
       ]) {
