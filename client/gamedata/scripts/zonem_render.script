@@ -724,12 +724,20 @@ local function motion_window(t, dt, walking)
     return window
 end
 local mutant_cycles = {idle="stand_idle_0", walk="stand_walk_fwd_0", run="stand_run_0"}
--- The stock dog, flesh and pseudodog OMFs share these cycles; the
--- mutant_boar OMF names its run differently. Unmapped species keep their
--- model's default pose.
+-- Shared cycles verified against every allowlisted model by the offline
+-- OGF/OMF audit. Giants share only a walk and idle across variants.
+local forward_cycles = {idle="stand_idle_0", walk="stand_walk_fwd_0", run="stand_run_fwd_0"}
+local chimera_cycles = {idle="stand_idle_0", walk="stand_walk_0", run="stand_run_fwd_0"}
 local mutant_family_cycles = {
-    dog=mutant_cycles, flesh=mutant_cycles, pseudodog=mutant_cycles,
-    mutant_boar={idle="stand_idle_0", walk="stand_walk_fwd_0", run="stand_run_fwd_0"}
+    bibliotekar=mutant_cycles, borya=mutant_cycles, burer=forward_cycles,
+    cat=forward_cycles, chimera=chimera_cycles, controller=forward_cycles,
+    crow={idle="fly_idle",walk="fly_fwd",run="fly_fwd"},
+    dog=mutant_cycles, flesh=mutant_cycles, fracture=mutant_cycles,
+    karlik=mutant_cycles, krovosos=mutant_cycles, lurker=chimera_cycles,
+    mutant_boar=forward_cycles, poltergeist=forward_cycles, pseudodog=mutant_cycles,
+    psevdogigant={idle="stand_idle_0",walk="stand_walk_fwd_0",run="stand_walk_fwd_0"},
+    psysucker=mutant_cycles, rat=mutant_cycles, rotan=mutant_cycles, snork=mutant_cycles,
+    tushkano=mutant_cycles, up_monsters=mutant_cycles, zombi=mutant_cycles, zombie=mutant_cycles
 }
 
 local function population_key(id) return "zonem_population_" .. id end
@@ -877,17 +885,18 @@ local function blind_dog(t)
 end
 
 local function population_motion(object, t, gait, now)
-    if t.dead and blind_dog(t) then
+    if t.dead and t.kind=='m' then
+        local pose = t.path:find([[monsters\crow\]],1,true) and 'death_idle' or 'death_init'
         -- death_init is the stock ragdoll handoff pose. Hold it after
         -- the impact instead of returning the settled replica to idle.
-        if t.clip ~= 'death_init' then
+        if t.clip ~= pose then
             local body = object:get_attachment("body")
             if body then
-                local ok,duration=pcall(body.play_motion,body,'death_init',false,1,finish_in_frame)
+                local ok,duration=pcall(body.play_motion,body,pose,false,1,finish_in_frame)
                 if ok then
-                    t.clip,t.gait,t.motion_end='death_init',nil,nil
+                    t.clip,t.gait,t.motion_end=pose,nil,nil
                     if t.reaction and t.reaction.kind=='death' then
-                        t.reaction.clip='death_init'
+                        t.reaction.clip=pose
                         t.reaction.length=duration or 0
                     end
                 end
@@ -989,10 +998,11 @@ local function update_population(object, t, p, now)
         if transition and dead and dt>=0 and horizontal+dy*dy<=snap_distance_squared then
             local dog=blind_dog(t)
             local struck=dog and hit
-            local clip=t.kind=='s' and 'norm_death_0' or struck and 'critical_hit_torso_0' or 'death_init'
+            local clip=t.kind=='s' and 'norm_death_0' or struck and 'critical_hit_torso_0'
+                or t.path:find([[monsters\crow\]],1,true) and 'death' or 'death_init'
             local ok,duration=pcall(function() return body:play_motion(clip,false,1,finish_in_frame) end)
             if ok and type(duration)=='number' and duration>0 then
-                if dog then t.clip=clip end
+                if t.kind=='m' then t.clip=clip end
                 t.dying=now+math.min(duration,struck and 380 or 1500)
                 t.fall_start=now
                 t.reaction={kind='death',serial=p.impact or 0,clip=clip,length=duration,base=head_height(body),peak=0,samples=0}

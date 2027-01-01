@@ -98,3 +98,11 @@ The two-client hidden-worker run with a stock tushkano_normal killed the target 
 ### Native reload
 
 Add `--held --firing --reload --rejoin --death` to the paired native scenario. A live 9×18 PM reload increased the magazine from seven to eight with one fewer compatible reserve round. The remote hand moved about 61 cm during the stock reload and resumed the idle cycle. The rejoin stage closes one game and requires its replacement to recover the same inventory from the server and see the same corpse without replaying its death. No ammunition was created for the test. Reload observation is based on the active item's native state, with local stock clip selection. It does not reproduce per-shell timing.
+
+## Mutant movement audit
+
+Run `node harness/mutant-cycles.mjs PATH_TO_PRIVATE_MESHES/monsters` with unpacked stock 1.5.3 models and motion libraries. The harness executes the client Lua tables and reads the motion names in the actual model or its referenced library. It rejects missing cycles, unsupported paths and malformed motion indexes. Keep these assets outside the repository.
+
+The audit verified idle, walk, run and terminal poses for all 120 models in 25 allowlisted directories. A shared walk covers giant variants without a common run. Crows have separate flight and death cycles. The renderer previously mapped four directories. Tests exercise walk, run and death on five additional models and verify the body never returns to a walking or idle pose after death. This checks clip selection. It does not establish stride speed, native hit feedback or screen appearance on every variant.
+
+CoP uses the monster animation controller's LL_PlayCycle in xrGame/ai/monsters/control_animation.cpp. xrRazom checks the mirror's control and current motion before and after a turn in xrr_mirror_apply.cpp. A ZoneM render attachment has no AI animation controller. It uses native play_motion with the existing movement thresholds and verified stock names. Monolith's Fmesh.h, SkeletonAnimated.cpp and SkeletonMotions.cpp define the embedded chunk 14, legacy motion reference 19, counted reference 24 and the numbered motion records. The audit reads those records instead of scanning for incidental text in mesh data.

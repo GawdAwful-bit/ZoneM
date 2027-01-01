@@ -175,3 +175,28 @@ test('mutant attack and death transitions only play for fresh host events',()=>w
   assert(objects.zonem_population_dog.bank==90 and #objects.zonem_population_dog.body.motions==1)
   clear()
 `));
+
+test('mutant locomotion selects stock model-specific cycles and never idles on a corpse',()=>withReplicas(String.raw`
+  for _,variant in ipairs({
+    {[[monsters\cat\cat_normal]],'stand_walk_fwd_0','stand_run_fwd_0'},
+    {[[monsters\chimera\chimera]],'stand_walk_0','stand_run_fwd_0'},
+    {[[monsters\snork\snork]],'stand_walk_fwd_0','stand_run_0'},
+    {[[monsters\tushkano\tushkano]],'stand_walk_fwd_0','stand_run_0'},
+    {[[monsters\psevdogigant\psevdogigant]],'stand_walk_fwd_0','stand_walk_fwd_0'}
+  }) do
+    local model=variant[1]
+    mesh_types[model..'.ogf']=3
+    local function sample(x,hp) return {row('target',x,2,0,hp,'m',model)} end
+    accept_population(sample(0,1),0)
+    local clips=objects.zonem_population_target.body.motions
+    assert(clips[#clips]=='stand_idle_0',model)
+    accept_population(sample(0.2,1),200)
+    assert(clips[#clips]==variant[2],model)
+    accept_population(sample(1.2,1),400)
+    assert(clips[#clips]==variant[3],model)
+    accept_population(sample(1.2,0),500)
+    frame(2200)
+    assert(clips[#clips]=='death_init',model)
+    clear()
+  end
+`));
