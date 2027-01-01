@@ -243,9 +243,9 @@ test(
     assert.equal(setup.status, 0, 'setup.bat did not complete');
     const check = spawnSync('powershell.exe',
       ['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File','allow-port.ps1','-CheckConfig'],
-      {cwd:output,encoding:'utf8',timeout:15000,windowsHide:true});
+      {cwd:output,encoding:'utf8',timeout:30000,windowsHide:true});
     if(check.error)throw check.error;
-    assert.equal(check.status,0,'firewall helper rejected generated settings');
+    assert.equal(check.status,0,check.stderr || 'firewall helper rejected generated settings');
     assert.equal(check.stdout.trim(),'25371');
     assert.ok(setup.stdout.includes('Player invites:'));
     assert.ok(setup.stdout.includes('Mode: network-only.'));

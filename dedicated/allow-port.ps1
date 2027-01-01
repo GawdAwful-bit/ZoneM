@@ -19,7 +19,8 @@ function Get-ConfiguredPort {
     }
 
     $allowed = @('name', 'host', 'port', 'maxPlayers', 'enabledModules', 'accounts', 'database', 'log', 'tlsCert', 'tlsKey', 'public', 'allowProfiles', 'directory', 'description', 'tags', 'region', 'passwordFile',
-        'tickRate', 'visibilityRadius', 'maxVisible', 'persistCharacters', 'operatorReports', 'bannedFile', 'geometryDir', 'garbageGeometryDir', 'playerClearance', 'portalDir', 'packManifest', 'simulationGame', 'garbageGame', 'mapRotation', 'additionalMaps', 'workerRoot', 'maxZoneWorkers', 'agropromGame', 'darkscapeGame', 'agropromGeometryDir', 'darkscapeGeometryDir', 'localAdmin', 'persistSimulation', 'snapshotSeconds', 'npcCombat', 'npcTargetLimit', 'nativeCheckpoints')
+        'tickRate', 'visibilityRadius', 'maxVisible', 'persistCharacters', 'operatorReports', 'bannedFile', 'geometryDir', 'garbageGeometryDir', 'playerClearance', 'portalDir', 'packManifest', 'simulationGame', 'garbageGame', 'mapRotation', 'additionalMaps', 'workerRoot', 'maxZoneWorkers', 'agropromGame', 'darkscapeGame', 'agropromGeometryDir', 'darkscapeGeometryDir', 'localAdmin', 'persistSimulation', 'snapshotSeconds', 'npcCombat', 'npcTargetLimit', 'nativeCheckpoints',
+        'workerClock', 'squadTracking', 'squadEnrollment', 'nativeLootReceipts')
     $settings = [System.Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
     $utf8 = [System.Text.UTF8Encoding]::new($false, $true)
     try {

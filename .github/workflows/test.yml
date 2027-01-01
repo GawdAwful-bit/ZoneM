@@ -8,7 +8,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
@@ -20,7 +20,8 @@ jobs:
       - if: runner.os != 'Windows'
         run: npm test
       - if: runner.os == 'Windows'
-        run: node --test --test-concurrency=2 test/*.test.mjs
+        # Keep the two TLS shot admissions isolated from process-heavy Windows fixtures.
+        run: node --test --test-concurrency=1 test/*.test.mjs
       - if: runner.os == 'Windows'
         run: dotnet build launcher/ui/ZoneM.csproj -c Release
       - run: node harness/load.mjs --players 64 --seconds 3 --scenario distributed
