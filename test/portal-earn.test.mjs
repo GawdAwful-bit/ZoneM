@@ -1,0 +1,119 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { test } from 'node:test';
+import { Lua } from 'wasmoon-lua5.1';
+import { parseEarnReceipt, renderTradeDriver } from '../harness/portal-earn.mjs';
+import { readEarnStock, renderTradeDialogue } from '../harness/portal-earn-plan.mjs';
+
+const tag = 'd'.repeat(32);
+
+test('stock starter comparison includes condition loss and leaves the trader dialogue gates intact',
+  { skip: !existsSync('.local/unpacker/config/configs/gameplay/dialogs.xml') }, () => {
+    const stock = readEarnStock('.local/unpacker');
+    assert.equal(stock.report.worker.optimisticSpecifiedKitWithAmmo, 2572);
+    assert.equal(stock.report.worker.reachesFare, false);
+    assert.equal(stock.report.ordinary.selectedPoints, stock.report.ordinary.pointBudget);
+    assert.deepEqual([stock.report.ordinary.weaponsAt75PercentPlusCash, stock.report.ordinary.weaponsAt85PercentPlusCash], [6690, 8286]);
+    assert.equal(renderTradeDialogue(stock.dialogue).toString('latin1').replace(' priority="2000000000"', '')
+      .replace('<script_text>zonem_portal_earn.trade_caption</script_text>', ''), stock.dialogue.toString('latin1'));
+    assert.throws(() => renderTradeDialogue(Buffer.from('<xml/>')), /pinned stock/);
+  });
+
+test('sale receipts require the exact balances, scope, authorized items, and visited endpoint', () => {
+  const sale = `${tag} sold 0 82 1000 7500 8500 1 2\n20 wpn_svt40\n21 wpn_pm\n`;
+  assert.deepEqual(parseEarnReceipt(sale, tag, true).items.map(row => row.id), [20, 21]);
+  assert.throws(() => parseEarnReceipt(sale, tag, false), /Invalid/);
+  for (const bad of [sale.replace('8500', '8499'), sale.replace('8500 1', '8500 0'), sale.replace('21 wpn_pm', '20 wpn_pm'),
+    sale.replace('wpn_pm', 'device_pda_1'), sale.replace(tag, 'c'.repeat(32))]) {
+    assert.throws(() => parseEarnReceipt(bad, tag, true), /Invalid/);
+  }
+  assert.throws(() => renderTradeDriver(tag, true, ['wpn_pm', 'wpn_pm']), /scope/);
+});
+
+for (const mode of ['quote', 'sold', 'shortfall', 'no-visit', 'debt', 'blocked-item', 'wrong-owner']) {
+  test(`uses the scoped stock trade menu with ${mode}`, async () => {
+    const lua = await Lua.create();
+    try {
+      lua.ctx.source = renderTradeDriver(tag, mode !== 'quote');
+      lua.ctx.tag = tag;
+      lua.ctx.mode = mode;
+      await lua.doString(String.raw`
+        local files, tick = {arm=tag..'\n'}, nil
+        local cash, trader_cash, talking, shown, sale_calls, button_checks = 1000, 10000, false, false, 0, 0
+        local actor, npc, gui
+        function getFS() return {update_path=function(_,_,leaf) return leaf:match('portal%-earn%-(.*)%.txt') end} end
+        function io.open(name, access)
+          if access=='rb' and not files[name] then return end
+          return {read=function() return files[name] end, write=function(_,data) files[name]=data; return true end, close=function() return true end}
+        end
+        function device() return {precache_frame=0} end
+        function time_global() return 100 end
+        function RegisterScriptCallback(_, callback) tick=callback end
+        function character_community() return 'actor_stalker' end
+        function has_alife_info(info) return info=='start_equippment_handled' end
+        function get_story_object(id) assert(id=='esc_2_12_stalker_trader'); return npc end
+        mlr_utils={load_var=function() return 'stalker' end}
+        alife_storage_manager={get_state=function() return {} end}
+        txr_routes={is_map_discovered=function() return mode~='no-visit' end,is_route_discovered=function() return false end}
+        game={top_input_receiver=function() return talking or shown end}
+        DIK_keys={DIK_1=2,DIK_ESCAPE=1}
+        actor={id=function() return 0 end,alive=function() return true end,money=function() return cash end,
+          position=function() return {distance_to=function() return 2 end} end,get_current_holder=function() return nil end,
+          get_talking_npc=function() if talking then return npc end end,is_talking=function() return talking end,
+          run_talk_dialog=function(_,who) assert(who==npc); talking=true; assert(trade_caption(nil,'dm_init_trader','0')=='st_trader_dialog_init') end}
+        npc={id=function() return 82 end,alive=function() return true end,money=function() return trader_cash end,
+          position=actor.position,is_talk_enabled=function() return true end,is_talking=function() return false end}
+        db={actor=actor}
+        local function item(id,name,cost)
+          return {id=function() return id end,section=function() return name end,cost=cost,owner=actor}
+        end
+        local objects={[20]=item(20,'wpn_svt40',mode=='shortfall' and 3000 or 6000),[21]=item(21,'wpn_pm',1500),
+          [22]=item(22,'device_pda_1',10000)}
+        utils_item={in_actor_inv=function(obj) return obj.owner==actor end,
+          in_npc_inv=function(who,obj) return obj.owner==who end,get_item_cost=function(obj) return obj.cost end}
+        local bag={indx_id={[20]=1,[21]=2,[22]=3},trade_profile={},IsTradable=function() return true end}
+        local offer={indx_id={},cell={},GetCellCost=function(_,cell) return cell.cost end}
+        local stock={On_Item_Exchange=function(_,from,to,obj)
+          assert(from==actor and to==npc and obj.owner==actor); if mode~='wrong-owner' then obj.owner=to end
+        end}
+        ui_inventory={UIInventory=stock,is_enabled=function() return true end}
+        gui=setmetatable({mode='trade', CC={actor_trade_bag=bag,actor_trade=offer},IsShown=function() return shown end,
+          GetPartner=function() return npc end,Close=function() shown=false end,
+          player_trade_sell={IsEnabled=function() button_checks=button_checks+1; return button_checks>1 end},
+          Cond_Move=function(_,obj,from,_,to) assert(from=='actor_trade_bag' and to=='actor_trade'); return mode~='blocked-item' end,
+          Action_Move=function(_,obj,from)
+            assert(from=='actor_trade_bag' and obj.owner==actor)
+            local id=obj:id(); bag.indx_id[id]=nil; offer.indx_id[id]=id; offer.cell[id]=obj
+          end,
+          TMode_Sell=function(self)
+            assert(shown); sale_calls=sale_calls+1
+            for id,obj in pairs(offer.cell) do
+              assert(id~=22); self:On_Item_Exchange(actor,npc,obj)
+              cash=cash+obj.cost; trader_cash=trader_cash-obj.cost
+            end
+          end},{__index=stock})
+        ui_inventory.GUI=gui
+        dialogs_mlr={check_no_debt=function() return mode~='debt' end}
+        dialogs={npc_is_trader=function(first,second)
+          assert(first==npc and second==actor and talking); talking=false; shown=true
+        end}
+        level={name=function() return 'l01_escape' end,object_by_id=function(id) return objects[id] end,
+          release_action=function() end,press_action=function(key)
+            assert(talking and key==2)
+            if dialogs_mlr.check_no_debt(npc,actor,'dm_init_trader','0','1') then dialogs.npc_is_trader(npc,actor,'dm_init_trader','1') end
+          end}
+        assert(loadstring(source))(); on_game_start()
+        for i=1,10 do tick() end
+        if mode=='sold' then
+          assert(sale_calls==1 and cash==8500 and not shown and files.proof:find(' sold 0 82 1000 7500 8500 1 2\n',1,true))
+        elseif mode=='quote' or mode=='shortfall' then
+          assert(sale_calls==0 and cash==1000 and not shown and files.proof:find(' '..mode..' ',1,true))
+        elseif mode=='wrong-owner' then
+          assert(sale_calls==1 and not files.proof)
+        else
+          assert(sale_calls==0 and cash==1000 and not files.proof and files.error)
+        end
+      `);
+    } finally { lua.global.close(); }
+  });
+}

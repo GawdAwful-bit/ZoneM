@@ -184,6 +184,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Catalogue [stock travel requirements](docs/portal-prerequisite.md) for 124 cross-map native changers and 101 scripted sections. The 32-leg recorded tour covers 30 distinct changers. Paid, faction and story prerequisites need separate native proof.
 - [x] Add a [two-squad cold recovery test](docs/squad-cohort-live.md) and check [managed backup and restore](docs/managed-squad-checkpoint-backup.md) across completed and interrupted ownership transfers. Offline checks passed. Native two-squad verification is pending.
 - [x] Stage the [stock Marsh–Agroprom purchase rehearsal](docs/portal-purchase.md). Require the normal 8,000 RU fare, both discoveries, and four native crossings. Live proof requires a progressed private worker.
+- [x] Add a [stock trade rehearsal](docs/portal-earn.md) for the Marsh–Agroprom fare. The ordinary worker kit cannot cover the cost. Only a verified native trade quote can qualify a progressed checkpoint.
 - [ ] Unify the underlying ALife worlds before relying on cross-map NPC identity, squad migration, story state or durable corpses. Verify native trigger contact on remaining routes, quest gates and paired travel beyond the enabled routes.
 - [x] Trace the pinned engine startup and [check native build prerequisites and graphics imports](docs/engine.md).
 - [x] Compile a [pinned Monolith DX11 baseline and measure live graphics dependencies](docs/native-engine.md).
@@ -245,6 +246,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Match [seven shotgun ammo box limits](docs/inventory.md#stock-shotgun-box-round-limits) to stock 1.5.3. Reject invalid grants without consuming the receipt, and verify a partial box after reconnect.
 - [x] Check all [101 eligible stock ammo sections](docs/inventory.md#stock-ammo-box-round-limits) against inherited Anomaly box sizes. Verify that overfilled grants roll back with their receipts and that partial boxes keep their round counts.
 - [x] Extend the [ordinary stock food use gate and two-client test](docs/consume-live.md) to 14 verified single-use sections. Require a stock use callback, acknowledged lot and exact debit per section. The new sequential native run is pending.
+- [x] Add an isolated [three-portion MRE test](docs/food-portions.md) with server debits and stock callbacks. The pilot requires a single owned item. Cold native restoration, splitting and merging need independent verification.
 - [ ] Reconcile use, loss and consumption of all native gear against server ownership. Keep personal game saves out of the multiplayer lifecycle.
 - [x] Inspect real corpse contents and contest one selected stock item in two games with a single acknowledged receipt. [Loot checks](docs/loot.md)
 - [x] Share the stock panel across corpse types, show the bound Search body prompt and stabilize small corpse movements for viewers and loot checks. [Evidence and limits](docs/loot.md#search-prompt-and-corpse-position)
