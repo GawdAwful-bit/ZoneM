@@ -3,7 +3,9 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { Lua } from 'wasmoon-lua5.1';
 import { instrumentControllers, stageShotObserver } from '../harness/shot-revision-live.mjs';
+import { buildShotRevisionOverlays } from '../harness/shot-revision-probe.mjs';
 
 test('shot timing instrumentation only touches the fresh observer and report controller copies', t => {
   const base = mkdtempSync(join(realpathSync(tmpdir()), 'zonem-revisions-'));
@@ -56,4 +58,48 @@ test('shot timing instrumentation only touches the fresh observer and report con
   assert.match(text(join(staged,'src/scene.mjs')), /observeShot/);
   assert.match(text(join(staged,'src/simulation.mjs')), /shotRevisionAuthority/);
   assert.match(text(file), /shotRevisionAuthority/);
+});
+
+test('the shot overlay preserves wounded peer dispatch in mixed native scene rows', async () => {
+  const read = name => readFileSync(new URL('../' + name, import.meta.url), 'utf8');
+  const source = read('client/gamedata/scripts/zonem.script');
+  const [, , staged] = buildShotRevisionOverlays({ lua: source, server: read('src/server.mjs'), bridge: read('client/bridge.mjs') });
+  const dispatch = (lua) => {
+    const start = lua.indexOf('    local sound_poses=shot_sound_positions()');
+    const end = lua.indexOf('    if treatment then aid.spend(treatment) end', start);
+    assert.ok(start >= 0 && end > start);
+    return lua.slice(start, end);
+  };
+  const stock = dispatch(source);
+  const overlay = dispatch(staged);
+  assert.equal(overlay.replaceAll('\r\n', '\n'), stock.replaceAll('\r\n', '\n'));
+  const foodOnly = stock.replace("data:gmatch('[^\\n]+')", "data:gmatch('\\n(u [^\\n]+)')");
+  assert.notEqual(foodOnly, stock);
+  const lua = await Lua.create();
+  try {
+    for (const [fragment, expected] of [[stock, 'bravo:true/bravo:false'], [overlay, 'bravo:true/bravo:false'], [foodOnly, '/']]) {
+      lua.ctx.dispatch = fragment;
+      const result = await lua.doString(String.raw`
+        local apply = assert(loadstring([[
+          return function(data)
+            local events, ally_hp, now = {}, {}, 42
+            local function shot_sound_positions() return {} end
+            local function native_sound() end
+            local number=tonumber
+            local zonem_render = { wounded=function(id,down)
+              events[#events+1] = id..':'..tostring(down)
+            end }
+        ]]..dispatch..[[
+            return table.concat(events, ',')
+          end
+        ]]))()
+        local header = 'fixture 0 0 0 0\nu medkit '..string.rep('a',32)..'\n'
+        local ending = '\nzr 1 '..string.rep('b',32)..'\nEND\n'
+        return apply(header..'p bravo 0 0 - 0 0 -'..ending)..'/'..apply(header..'p bravo 0.35 0 - 0 0 -'..ending)
+      `);
+      assert.equal(result, expected);
+    }
+  } finally {
+    lua.global.close();
+  }
 });
