@@ -1,0 +1,77 @@
+-- Read-only witness for a disposable worker. Stock callbacks retain their behavior.
+local source, section, proxy, name, last, serial = nil, nil, nil, nil, nil, 0
+local shots = {}
+
+local function path(file)
+    return getFS():update_path('$app_data_root$', 'zonem/gunman-range-' .. file .. '.txt')
+end
+
+local function watched()
+    local npc = source and level.object_by_id(source)
+    if npc and npc:alive() and npc:section() == section and npc:name() == name then return npc end
+end
+
+local function enemy(npc)
+    local selected = npc.get_enemy and npc:get_enemy()
+    return selected or (npc.best_enemy and npc:best_enemy())
+end
+
+local function on_bullet(bullet)
+    if not source or type(bullet) ~= 'table' or bullet.parent_id ~= source or
+        type(bullet.weapon_id) ~= 'number' or bullet.weapon_id >= 65535 then return end
+    local npc, target = watched(), level.object_by_id(proxy)
+    local weapon = level.object_by_id(bullet.weapon_id)
+    if not npc or not target or not weapon or not bullet.position or not bullet.direction then return end
+    local owner = weapon:parent()
+    if not owner or owner:id() ~= source then return end
+    local p, q, d = bullet.position, target:position(), bullet.direction
+    local x, y, z = q.x-p.x, q.y+1.25-p.y, q.z-p.z
+    local length = math.sqrt(x*x+y*y+z*z)
+    local norm = math.sqrt(d.x*d.x+d.y*d.y+d.z*d.z)
+    if length < 0.1 or norm < 0.95 or norm > 1.05 then return end
+    local selected = enemy(npc)
+    local shooter = npc:position()
+    local distance = shooter:distance_to(q)
+    serial = serial + 1
+    shots[#shots+1] = string.format('s %d %d %.6f %.6f %.6f %d %s', serial, time_global(), distance,
+        shooter:distance_to(device().cam_pos),
+        math.max(-1, math.min(1, (x*d.x+y*d.y+z*d.z)/(length*norm))),
+        selected and selected:id()==proxy and 1 or 0, weapon:section())
+    if #shots > 32 then table.remove(shots, 1) end
+end
+
+local function update()
+    if not db or not db.actor or level.name() ~= 'l01_escape' then return end
+    local now = time_global()
+    if last and now >= last and now-last < 200 then return end
+    last = now
+    if not source then
+        local file = io.open(path('watch'), 'rb')
+        if not file then return end
+        local text = file:read(181)
+        file:close()
+        local a, s, b
+        if text then a, s, b = text:match('^(%d+) ([%w_.%-]+) (%d+)\n$') end
+        a, b = tonumber(a), tonumber(b)
+        if not a or not b or a == b or a >= 65535 or b >= 65535 or a == db.actor:id() or b == db.actor:id() then return end
+        local npc = level.object_by_id(a)
+        if not npc or not npc:alive() or npc:section() ~= s then return end
+        source, section, proxy, name = a, s, b, npc:name()
+    end
+    local npc, target = watched(), level.object_by_id(proxy)
+    if not npc or not target then return end
+    local p, q, camera = npc:position(), target:position(), device().cam_pos
+    local selected = enemy(npc)
+    local visible = npc:see(target) and 1 or 0
+    local lines = {string.format('%d %d %d %.5f %.5f %d %d %d', now, source, proxy,
+        p:distance_to(q), p:distance_to(camera), visible, selected and selected:id()==proxy and 1 or 0, serial)}
+    for _, shot in ipairs(shots) do lines[#lines+1] = shot end
+    lines[#lines+1] = 'END\n'
+    local file = io.open(path('sample'), 'wb')
+    if file then file:write(table.concat(lines, '\n')); file:close() end
+end
+
+function on_game_start()
+    RegisterScriptCallback('actor_on_update', update)
+    RegisterScriptCallback('bullet_on_init', on_bullet)
+end

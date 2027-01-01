@@ -1,0 +1,129 @@
+-- Disposable observer. The player and stock UI perform all travel.
+local tag = '__GATED_BATCH_TAG__'
+local routes = __GATED_BATCH_ROUTES__
+local installed, prompt, confirmed, last_sample
+
+local function emit(line)
+    local path = getFS():update_path('$app_data_root$', 'zonem/portal-gated-' .. tag .. '.txt')
+    local file = io.open(path, 'ab')
+    if not file then return end
+    file:write('portal-gated-v1 ', tag, ' ', line, '\n')
+    file:close()
+end
+
+local function token(value)
+    return type(value) == 'string' and #value <= 128 and value:match('^[a-z0-9_]+$')
+end
+
+local function coords(pos)
+    return string.format('%.8f %.8f %.8f', pos.x, pos.y, pos.z)
+end
+
+local function enabled_changer(name)
+    local match
+    for _, entry in pairs(db.storage) do
+        local object = entry.object
+        if object and object:name() == name then
+            if match then return end
+            match = object
+        end
+    end
+    if match and match:is_level_changer_enabled() then return match end
+end
+
+local function observe_prompt(npc, args)
+    local id = npc and npc:name()
+    if id and id:find(tostring(npc:id()), 1, true) then id = get_object_story_id(npc:id()) or id end
+    if not token(id) or not db.actor then return end
+    local map, now = level.name(), time_global()
+    prompt, confirmed = { id = id, map = map, time = now }, nil
+    local faction = mlr_utils.load_var('routes_faction')
+    local opened = alife_storage_manager.get_state().opened_routes == true
+    emit(string.format('prompt %d %s %s %s %d %s %s', now, map, id, args and args[1] and 'automatic' or 'confirm',
+        opened and 1 or 0, token(faction) and faction or 'general', coords(db.actor:position())))
+    local route = routes[id]
+    local spawn = npc:spawn_ini()
+    if not route or (args and args[2]) or not spawn or
+        spawn:r_string_ex('logic', 'cfg') ~= 'scripts\\sr_teleport_logic.ltx' then
+        emit('error unexpected-trigger-binding')
+        return
+    end
+    local settings = ini_file('sr_teleport_sections.ltx')
+    if settings:r_string_ex(id, 'enable') ~= 'true' or settings:r_string_ex(id, 'path') ~= route.path or
+        settings:r_string_ex(id, 'position') or settings:r_string_ex(id, 'item') then
+        emit('error stock-route-settings-mismatch')
+        return
+    end
+    local changer = enabled_changer(route.changer)
+    if not changer then emit('error named-changer-not-enabled'); return end
+    local waypoint = patrol(route.path):point(0)
+    emit(string.format('prereq %d %s %s %s', now, map, id, coords(waypoint)))
+end
+
+local function observe_gate(id, allowed)
+    if prompt and prompt.id == id and prompt.map == level.name() then
+        emit(string.format('gate %d %s %s %d', time_global(), prompt.map, id, allowed == true and 1 or 0))
+    end
+end
+
+local function observe_confirm()
+    if not prompt or level.name() ~= prompt.map then return end
+    confirmed, prompt = prompt, nil
+    emit(string.format('confirm %d %s %s', time_global(), confirmed.map, confirmed.id))
+end
+
+local function observe_packet(packet)
+    if not confirmed or not db.actor or level.name() ~= confirmed.map then return end
+    local cursor = packet:r_tell()
+    local ok, line = pcall(function()
+        local gvid, lvid = packet:r_u16(), packet:r_u32()
+        -- pure_out_value returns each vector. The stock callback owns the packet.
+        local arrival, angles = packet:r_vec3(), packet:r_vec3()
+        return string.format('packet %d %s %s %d %d %s %s %.8f', time_global(), confirmed.map, confirmed.id,
+            gvid, lvid, coords(db.actor:position()), coords(arrival), angles.y)
+    end)
+    packet:r_seek(cursor)
+    if ok then emit(line) else emit('error packet-observation-failed') end
+    confirmed = nil
+end
+
+local function sample()
+    local actor = db.actor
+    if not actor or device().precache_frame > 0 then return end
+    local now = time_global()
+    if last_sample and now >= last_sample and now - last_sample < 300 then return end
+    last_sample = now
+    if not actor:alive() then emit('error native-actor-dead'); return end
+    emit(string.format('actor %d %s %d %s', now, level.name(), actor:id(), coords(actor:position())))
+end
+
+local function observe(fn, ...)
+    if not pcall(fn, ...) then emit('error observer-callback-failed') end
+end
+
+function on_game_start()
+    if installed then return end
+    local effect = xr_effects and xr_effects.sr_teleport
+    local scan = txr_routes and txr_routes.scan_route
+    local change = _G.CALifeUpdateManager__on_before_change_level
+    if type(effect) ~= 'function' or type(scan) ~= 'function' or type(change) ~= 'function' then
+        emit('error observer-hook-unavailable')
+        return
+    end
+    installed = true
+    xr_effects.sr_teleport = function(actor, npc, args)
+        observe(observe_prompt, npc, args)
+        return effect(actor, npc, args)
+    end
+    txr_routes.scan_route = function(id)
+        local allowed = scan(id)
+        observe(observe_gate, id, allowed)
+        return allowed
+    end
+    _G.CALifeUpdateManager__on_before_change_level = function(packet)
+        observe(observe_packet, packet)
+        return change(packet)
+    end
+    RegisterScriptCallback('on_before_level_changing', observe_confirm)
+    RegisterScriptCallback('actor_on_update', sample)
+end

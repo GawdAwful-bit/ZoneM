@@ -1,0 +1,76 @@
+-- Private actor transition and export for the common-root trial.
+local cordon, garbage = 'l01_escape', 'l02_garbage'
+local last_update
+
+local function path(name)
+    return getFS():update_path('$app_data_root$', 'zonem/' .. name)
+end
+
+local function read(name, limit)
+    local file = io.open(path(name), 'rb')
+    if not file then return end
+    local text = file:read(limit + 1)
+    file:close()
+    if text and #text <= limit then return text end
+end
+
+local function write(name, text)
+    local file = io.open(path(name), 'wb')
+    if not file then return false end
+    local written = file:write(text)
+    local closed = file:close()
+    return written and closed
+end
+
+local function tagged(sim, id, tag)
+    local squad = sim and sim:object(id)
+    if not squad or squad.id ~= id or squad:clsid() ~= clsid.online_offline_group_s or squad:npc_count() ~= 3 then return end
+    local saved = se_load_var(id, squad:name(), 'zonem_squad_inventory_probe')
+    return type(saved) == 'table' and saved.tag == tag and saved.name == squad:name() and saved.section == squad:section_name()
+end
+
+local function update()
+    local now = time_global()
+    if last_update and now >= last_update and now - last_update < 250 then return end
+    last_update = now
+    local request = read('squad-common-travel.txt', 80)
+    local epoch, tag, id
+    if request then epoch, tag, id = request:match('^(%d+) ([a-f0-9]+) ([1-9]%d*)\n$') end
+    id = tonumber(id)
+    if not epoch or #epoch ~= 29 or #tag ~= 32 or not id or id >= 65535 or
+        read('worker-epoch.txt', 30) ~= epoch .. '\n' or read('worker-level.txt', 32) ~= cordon .. '\n' or not db.actor then return end
+    if read('squad-common-quit.txt', 80) == request then
+        get_console():execute('quit')
+        return
+    end
+    local active = level.name()
+    if not USE_MARSHAL or not db.actor:alive() or not tagged(alife(), id, tag) then return end
+    if active == cordon then
+        if read('squad-common-travel-sent.txt', 80) == request then return end
+        local graph, edge = game_graph(), 763
+        local destination = graph:valid_vertex_id(edge) and graph:vertex(edge)
+        local lvid = destination and destination:level_vertex_id()
+        if type(change_level_now) ~= 'function' or not destination or alife():level_name(destination:level_id()) ~= garbage or
+            type(lvid) ~= 'number' or lvid < 0 or lvid >= 4294967295 or lvid % 1 ~= 0 then return end
+        if write('squad-common-travel-sent.txt', request) then
+            change_level_now(destination:level_point(), lvid, edge, vector():set(0, 0, 0))
+        end
+    elseif active == garbage and read('squad-common-travel-sent.txt', 80) == request and
+        read('squad-common-export.txt', 80) == request and read('squad-world-handoff-ready.txt', 33) ~= tag .. '\n' then
+        local stem = 'zonem_' .. garbage .. '_' .. tag
+        if read('squad-common-export-sent.txt', 80) ~= request then
+            if write('squad-common-export-sent.txt', request) then get_console():execute('save ' .. stem) end
+            return
+        end
+        if not valid_saved_game(stem) then return end
+        local file = io.open(getFS():update_path('$game_saves$', stem .. '.scoc'), 'rb')
+        if not file then return end
+        local first = file:read(1)
+        file:close()
+        if first and #first == 1 then write('squad-world-handoff-ready.txt', tag .. '\n') end
+    end
+end
+
+function on_game_start()
+    RegisterScriptCallback('actor_on_update', update)
+end

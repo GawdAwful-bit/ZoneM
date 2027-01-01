@@ -130,6 +130,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] [Trace hostility, sight, lighting and enemy selection](docs/targeting.md#perception-during-separated-firefights) in two distant firefights. Both targets sampled the visibility light floor. Test the original engine lighting calculation separately.
 - [x] Compare [native lighting on and off](docs/targeting.md#matched-daylight-trials) in six worker trials, then verify simultaneous firefights in three consecutive runs with two real clients, including [background testing](docs/playtest.md#background-paired-tests).
 - [x] [Measure light updates for all 32 scheduled targets](docs/target-capacity.md#per-target-light-updates) together and verify cleanup.
+- [x] Add a [repeatable gunman range probe](docs/gunman-range.md) to distinguish target selection, actual muzzle direction and routed damage. Native measurements are pending.
 - [ ] Resolve inconsistent return fire across distant engagements and verify it repeatedly with real clients.
 - [x] [Measure 32 distinct native player targets](docs/target-capacity.md) in one Cordon worker with synthetic positions, explicit removal, timeout, frozen input and a clean save. The server default remains eight per level.
 - [x] Test [combat target handoff](docs/zone-combat.md) over TCP across Cordon and Garbage. The fixture uses simulated attacks and tests failed transfers, reconnects and a server restart.
@@ -165,6 +166,8 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Add [inline worker squad evidence](docs/squad-publication.md) to the managed simulation adapter. A native pair passed five checks through an owner restart. Only the original worker published the three tagged members. Both retained unrelated NPCs.
 - [x] Track [tagged squad casualties](docs/squad-publication.md#member-deaths) in SQLite. Fixtures reject older live rosters. A native stalker run preserved the corpse and both survivors after a cold restore. An earlier military squad lost visibility of both survivors.
 - [x] [Enroll eligible stock simulation squads](docs/squad-publication.md#automatic-enrollment) in an opt-in managed worker. A native three-member stalker squad survived enrollment, leader loss and a worker restart. Incomplete checkpoint recovery remains open.
+- [x] Build a [common checkpoint probe](docs/squad-common-root.md) for simultaneous Cordon and Garbage workers. Offline tests reject mismatched squad identity, inventory and ammunition. Native measurements are pending.
+- [x] Stage a [stock portal contact batch](docs/portal-gated-batch.md) for default-discovered routes and record prerequisites separately from actual crossings. The initial driver requires a player.
 - [ ] Unify the underlying ALife worlds before relying on cross-map NPC identity, squad migration, story state or durable corpses. Verify native trigger contact on remaining routes, quest gates and paired travel beyond the enabled routes.
 - [x] Trace the pinned engine startup and [check native build prerequisites and graphics imports](docs/engine.md).
 - [x] Compile a [pinned Monolith DX11 baseline and measure live graphics dependencies](docs/native-engine.md).
