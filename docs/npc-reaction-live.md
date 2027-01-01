@@ -39,6 +39,9 @@ Run the offline tests with `node --test test/npc-reaction-live.test.mjs test/rea
 | sim_default_bandit_1 hit | 16 | 0.610 and 0.609 |
 | sim_default_stalker_0 death | 33 | 1.593 and 1.593 |
 | dog_weak_bulterier death | 12 | 0.169 and 0.143 |
+| boar_02a_hard death | 12 | 0.764 and 0.734 |
+
+A boar_02a_weak trial measured only 0.022 mm of local travel using death_init alone. The repeated test with the stock head hit on a boar_02a_hard passed all 102 checks, including movement out of range, a fresh session on each client, living baselines and the terminal pose. The [stock library audit](simulation.md#mutant-movement-audit) checks each selected lethal impact across all allowlisted models for dog, mutant_boar, flesh, krovosos, psysucker and controller. The last four still need paired lethal measurements.
 
 The first blind dog death trial measured less than 0.01 mm of movement in the stock handoff pose. After a new lethal hit the replica plays the stock dog torso impact during the fall and holds the terminal pose. A client first seeing a corpse skips the impact. The repeat passed 83 checks, including both skeletons moving and settling. One separate fresh Cordon world lacked an eligible target and provided no evidence. When a moving target requires another server restart to reposition the test pair, the harness closes the original runs and clears the matching host samples. The TLS welcome can precede the bridge mailbox update. The recorder waits for a new scene generation and an online bridge before arming. It requires a fresh living baseline on the host and in both clients before firing again. Earlier traces remain separate. This follows the existing session boundary and keeps an old hit out of the new capture.
 

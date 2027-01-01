@@ -200,3 +200,26 @@ test('mutant locomotion selects stock model-specific cycles and never idles on a
     clear()
   end
 `));
+
+test('boar lethal impact uses the verified head cycle once before the handoff pose',()=>withReplicas(String.raw`
+  local boar=[[monsters\mutant_boar\mutant_boar]]
+  mesh_types[boar..'.ogf']=3
+  local function sample(hp,impact)
+    local target=row('target',0,2,0,hp,'m',boar)
+    target.impact=impact
+    return {target}
+  end
+  accept_population(sample(1,2),0)
+  local body=objects.zonem_population_target.body
+  body.duration=1634
+  accept_population(sample(0,3),200)
+  assert(body.motions[2]=='critical_hit_head_0')
+  frame(650)
+  assert(body.motions[3]=='death_init')
+  accept_population(sample(0,3),700)
+  frame(2900)
+  assert(#body.motions==3)
+  clear()
+  accept_population(sample(0,3),3000)
+  assert(objects.zonem_population_target.body.motions[1]=='death_init')
+`));

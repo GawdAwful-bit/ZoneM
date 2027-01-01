@@ -58,7 +58,7 @@ export async function auditMutantCycles(directory) {
         local family = path:match("^monsters\\([^\\]+)\\")
         if family then
           local cycles = mutant_family_cycles[family] or {}
-          result[#result + 1] = table.concat({path, cycles.idle or '-', cycles.walk or '-', cycles.run or '-'}, ' ')
+          result[#result + 1] = table.concat({path, cycles.idle or '-', cycles.walk or '-', cycles.run or '-', lethal_impacts[family] or 'none'}, ' ')
         end
       end
       table.sort(result)
@@ -68,6 +68,7 @@ export async function auditMutantCycles(directory) {
     const families = {};
     for (const row of rows.split('\n')) {
       const [path, ...expected] = row.split(' ');
+      if (expected.at(-1) === 'none') expected.pop();
       const [,family,model] = path.split('\\');
       if (![family,model].every(x=>/^[a-z0-9_-]+$/.test(x))) throw Error('Invalid model name');
       const cycles = readCycles(read(join(directory,family,model+'.ogf')), file => read(join(directory,file)));

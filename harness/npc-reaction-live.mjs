@@ -148,7 +148,7 @@ function observe(client, target, expected) {
   const matches = row => row.kind === target.kind && row.serial === expected.serial && row.duration > 0 && clipMatches(target.event, row);
   const death = target.event === 'death';
   const dyingImpact = row => death && target.kind === 'm' && row.kind === 'm' && row.phase === 'dying' &&
-    row.serial === expected.serial && row.duration > 0 && row.clip === 'critical_hit_torso_0';
+    row.serial === expected.serial && row.duration > 0 && /^critical_hit_(?:head|torso)_0$/.test(row.clip);
   const activeSample = row => dyingImpact(row) || (matches(row) && row.phase === (death ? 'dying' : 'hit'));
   const start = track.findIndex(activeSample);
   const baseline = track.slice(0, Math.max(0, start)).findLast(row =>
