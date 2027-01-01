@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/monolith.yml'
       - 'native/**'
+      - 'harness/worker-detail-graphics-patch.mjs'
 permissions:
   contents: read
 concurrency:
@@ -60,6 +61,9 @@ jobs:
       - name: Enable optional suppression of repeated worker loading frames
         if: matrix.mode == 'worker'
         run: node native/worker-load-draw.mjs engine --apply
+      - name: Measure optional offscreen worker grass allocations
+        if: matrix.mode == 'worker'
+        run: node harness/worker-detail-graphics-patch.mjs engine --apply
       - name: Trace stock aim and dispersion on request
         if: matrix.mode == 'worker'
         run: node native/worker-aim-trace.mjs engine --apply
