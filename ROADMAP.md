@@ -219,8 +219,8 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Deduct a [native medkit use](docs/medical.md) and restore the remaining dose after server and game restarts. Verify that the recipient retains zero kits.
 - [x] Verify [one stock consumable](docs/consume-live.md) across connection loss, receipt replay, same-process recovery and cold client restart in two games.
 - [x] [Confirm the online stock use path with two native games](docs/consume-live.md#online-native-result-on-december-31). One bread debit, one deferred use and no replacement after outage or fresh game process.
-- [x] Verify [14 one-use food sections](docs/food-sections.md) against the stock extraction and test independent approvals, delayed counts and retries. Native trials of the expanded path are pending.
-- [x] Connect a [single-use stock bread request](docs/consume-live.md) to the normal authenticated scene and server inventory ledger. Verify denial, identity changes, retries and delayed inventory counts in automated tests. The online DX11 run remains pending.
+- [x] Verify [14 one-use food sections](docs/food-sections.md) against the stock extraction and test independent approvals, delayed counts and retries. The expanded path passed in two games with bread. The other 13 sections still need native trials.
+- [x] Connect a [single-use stock bread request](docs/consume-live.md) to the normal authenticated scene and server inventory ledger. Verify denial, identity changes, retries and delayed inventory counts in automated tests.
 - [ ] Reconcile use, loss and consumption of all native gear against server ownership. Keep personal game saves out of the multiplayer lifecycle.
 - [x] Inspect real corpse contents and contest one selected stock item in two games with a single acknowledged receipt. [Loot checks](docs/loot.md)
 - [x] Share the stock panel across corpse types, show the bound Search body prompt and stabilize small corpse movements for viewers and loot checks. [Evidence and limits](docs/loot.md#search-prompt-and-corpse-position)

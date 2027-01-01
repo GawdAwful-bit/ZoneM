@@ -53,7 +53,7 @@ Both real games joined Cordon with no bread. The disposable server delivered a s
 node --test test/consume-live.test.mjs test/native-use.test.mjs test/depletion.test.mjs test/transfer-recovery.test.mjs
 ```
 
-Tests cover exact receipt validation, the production Lua gate and delayed absence, both paired sequences with simulated launchers, and the authenticated TCP scene using the real SQLite receipt and ordinary gear path. The previous offline live run passed all five checks on two Windows DX11 clients with a 26-second interruption. Alpha received and consumed one item while Bravo retained zero. Both same-process and cold reconnect restored that state with exactly one spend. The new online case awaits live verification.
+Tests cover exact receipt validation, the production Lua gate and delayed absence, both paired sequences with simulated launchers, and the authenticated TCP scene using the real SQLite receipt and ordinary gear path. The previous offline live run passed all five checks on two Windows DX11 clients with a 26-second interruption. Alpha received and consumed one item while Bravo retained zero. Both same-process and cold reconnect restored that state with exactly one spend.
 
 Add `--background SERVER_PACKAGE` to launch the disposable games under the Windows sibling monitor used in the [paired tests](playtest.md#background-paired-tests).
 
