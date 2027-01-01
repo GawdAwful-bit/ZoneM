@@ -181,7 +181,10 @@ export async function runPairedStashUse({ peers, expected, disposable, signal, t
           if (event.type==='stash-result' && client.requests.has(event.request) && event.generation===client.scope.generation) {
             assert(event.ok===true,'Server rejected the native stash open');
             assert.deepEqual(event.container,container);
-            assert.deepEqual(event.position,position);
+            // stash-scene exposes coordinates only. Native graph vertex IDs
+            // are private worker state and must never appear in this reply.
+            const {level,x,y,z}=position;
+            assert.deepEqual(event.position,{level,x,y,z});
             assert.deepEqual(event.items,items);
             client.result=event;
           }

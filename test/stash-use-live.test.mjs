@@ -128,7 +128,8 @@ test('mailbox reset needs a fresh admitted empty catalogue and a matching native
 
 test('pairs one admitted bridge snapshot with each native panel receipt', async t => {
   const {peers}=fixture(t);
-  const result=runPairedStashUse({peers,expected,disposable:true,timeout:1600});
+  const worker={...expected,position:{...expected.position,levelVertex:34075,gameVertex:376}};
+  const result=runPairedStashUse({peers,expected:worker,disposable:true,timeout:1600});
   await delay(0);
   assert(peers.every(peer=>existsSync(peer.flag)));
   peers.forEach(peer=>reply(peer));
