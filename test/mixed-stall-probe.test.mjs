@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { join,resolve } from 'node:path';
+import { dirname,join,resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
+import { startAdmin } from '../dedicated/admin.mjs';
 import { attributeMixedStalls } from '../harness/mixed-stall-attribution.mjs';
+import { stallFileCaller } from '../harness/mixed-stall-files.mjs';
 import { startMixedStallProbe } from '../harness/mixed-stall-probe.mjs';
 
 const run='playtest-1798805522028';
@@ -14,7 +16,10 @@ function workspace(t) {
   const scratch=resolve('.local','temp98');
   fs.mkdirSync(scratch,{ recursive:true });
   const root=fs.mkdtempSync(join(scratch,'test-stall-probe-'));
-  t.after(()=>fs.rmSync(root,{ recursive:true,force:true }));
+  t.after(()=>{
+    assert.equal(dirname(fs.realpathSync(root)),fs.realpathSync(scratch));
+    fs.rmSync(root,{ recursive:true,force:true });
+  });
   const reports=join(root,run),sidecars=join(root,'probe');
   fs.mkdirSync(reports);
   fs.mkdirSync(sidecars);
@@ -52,11 +57,53 @@ test('records synchronous SQLite, mailbox reads and same-thread delay without co
   const data=fs.readFileSync(join(sidecars,`node-${process.pid}.ndjson`),'utf8');
   const rows=data.trim().split('\n').map(JSON.parse);
   assert(rows.some(row=>row.type==='span' && row.source==='sqlite' && row.operation==='get' && row.toMs-row.fromMs>=30));
-  assert(rows.some(row=>row.type==='span' && row.source==='fs' && row.detail==='native-mailbox' && row.toMs-row.fromMs>=40));
+  assert(rows.some(row=>row.type==='span' && row.source==='fs' && row.detail==='native-mailbox' &&
+    row.artifact==='population-frame' && row.toMs-row.fromMs>=40));
   assert(rows.some(row=>row.type==='delay' && row.intervalMs>=60 && row.threadCpuMs>=0));
   assert(rows.some(row=>row.type==='anchor' && row.run===run && row.elapsedMs===12.34));
   assert.equal(rows.at(-1).type,'stop');
   assert.doesNotMatch(data,/private|population-out|SELECT|hold\(/);
+});
+
+test('distinguishes admin player reports, save metadata flushes and failed mailbox reads without copying paths',async t=>{
+  const { sidecars,mailbox }=workspace(t);
+  const root=dirname(mailbox);
+  const manifest=join(root,'zonem-l01_escape.json.tmp');
+  const missing=join(root,'population-out.txt');
+  const originalSync=fs.fsyncSync,originalRead=fs.readFileSync;
+  fs.fsyncSync=function(...args) {
+    pause(18);
+    return Reflect.apply(originalSync,this,args);
+  };
+  fs.readFileSync=function(file,...args) {
+    if (file===missing) pause(18);
+    return Reflect.apply(originalRead,this,[file,...args]);
+  };
+  const stop=startMixedStallProbe({ directory:sidecars,role:'controller' });
+  try {
+    const admin=await startAdmin(root,{ getPlayers:()=>[{ id:'private-fixture-player',supported:true }] });
+    try {
+      fs.writeFileSync(manifest,Buffer.from('private manifest payload'),{ flag:'wx',flush:true });
+      assert.throws(()=>fs.readFileSync(missing,'utf8'),{ code:'ENOENT' });
+    } finally { admin.close(); }
+  } finally {
+    await stop();
+    fs.fsyncSync=originalSync;
+    fs.readFileSync=originalRead;
+  }
+  const raw=fs.readFileSync(join(sidecars,`node-${process.pid}.ndjson`),'utf8');
+  const spans=raw.trim().split('\n').map(JSON.parse).filter(row=>row.type==='span');
+  const adminReports=spans.filter(row=>row.operation==='fsyncSync' && row.caller==='admin-player-report');
+  assert.equal(adminReports.length,1);
+  assert.equal(adminReports[0].artifact,'admin-temporary');
+  const save=spans.find(row=>row.artifact==='save-manifest' && row.operation==='writeFileSync');
+  assert.ok(save?.syncMs>=12);
+  assert.ok(!spans.some(row=>row.artifact==='save-manifest' && row.operation==='fsyncSync'),
+    'nested fsync time must stay inside its parent write span');
+  assert.ok(spans.some(row=>row.operation==='readFileSync' && row.artifact==='population-frame' && row.error==='ENOENT'));
+  assert.equal(stallFileCaller('Error\n    at Timeout.publishPlayers [as _onTimeout] (file:///test/private-server/admin.mjs:296:7)'),
+    'admin-player-report');
+  assert.doesNotMatch(raw,/fixture-player|manifest payload|zonem-l01|\.admin-|population-out|file:\/\//i);
 });
 
 function comparison(t) {
@@ -100,6 +147,21 @@ test('aligns reporter and per-epoch controller intervals without assigning causa
   const second=result.findings.find(finding=>finding.epoch===1 && finding.kind==='server-pressure');
   assert.deepEqual(second.probeMatches.map(match=>[match.pid,match.source]),[[201,'runtime']]);
   assert(result.findings.some(finding=>finding.kind==='report-gap'));
+});
+
+test('carries fixed operation labels through alignment and rejects unknown path-like labels',async t=>{
+  const { trace,sidecars,sidecar,origin }=comparison(t);
+  const operation={ type:'span',source:'fs',operation:'fsyncSync',detail:'other-file',artifact:'admin-temporary',
+    caller:'admin-player-report',fromMs:origin+1450,toMs:origin+1515 };
+  sidecar(200,'controller',[operation]);
+  const result=await attributeMixedStalls(trace,sidecars);
+  const pressure=result.findings.find(item=>item.tick===49);
+  assert.deepEqual(pressure.probeMatches.find(row=>row.pid===200).top,[{
+    fromMs:1450,toMs:1515,durationMs:65,overlapMs:65,operation:'fsyncSync',
+    artifact:'admin-temporary',caller:'admin-player-report',
+  }]);
+  sidecar(200,'controller',[{ ...operation,artifact:'private/players.json' }]);
+  await assert.rejects(attributeMixedStalls(trace,sidecars),/Invalid probe operation detail/);
 });
 
 test('rejects mixed runs or unstable reporting clocks and excludes a drifting controller',async t=>{

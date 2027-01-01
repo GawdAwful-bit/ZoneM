@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { constants, copyFileSync, createReadStream, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from 'node:fs';
+import { constants, copyFileSync, createReadStream, mkdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +19,18 @@ const sampleWindowMs = 450;
 const targetMs = 12_000;
 const activeGateMs = 20_000;
 const maxPhaseMs = 55_000;
+
+export function writeClockAlignmentProgress(path, { workers, final, emissionBasis }, phase) {
+  const snapshot = JSON.stringify({ phase, wallTime: new Date().toISOString(), workers, final, emissionBasis }, null, 2) + '\n';
+  check(Buffer.byteLength(snapshot) <= 32 * 1024, 'Active wait progress exceeded its evidence bound');
+  const temp = path + '.' + randomUUID() + '.tmp';
+  try {
+    writeFileSync(temp, snapshot, { flag: 'wx', flush: true });
+    renameSync(temp, path);
+  } finally {
+    if (entry(temp)) unlinkSync(temp);
+  }
+}
 
 export function decodeAlignmentReply(text, { epoch, lease, level, serial }) {
   if (typeof text !== 'string' || text.length > 256 || !text.endsWith('\nEND\n')) return;
@@ -120,6 +132,7 @@ export async function runClockAlignment({ source, prior, root, live, seconds = 1
   mkdirSync(paths.root, { mode: 0o700 });
   const report = { passed: false, phase: 'stage', workers: {}, pairs: [], pulses: [], shutdown: [] };
   const reportPath = join(paths.root, 'clock-alignment-report.json');
+  const progressPath = join(paths.root, 'clock-alignment-progress.json');
   const slots = [];
   const epochs = new Set();
   const script = readFileSync(new URL('./clock-alignment.script', import.meta.url));
@@ -267,7 +280,7 @@ export async function runClockAlignment({ source, prior, root, live, seconds = 1
       await runAlignedEmissionProof(sourceWorker, followerWorker,
         () => alignedFollower.activate({ sourceReceipt, followerReceipt }), {
         requireActive, eventSeconds, report: report.emissionBasis,
-      }, { checkWorkers, pause, now, signal });
+      }, { checkWorkers, pause, now, signal, checkpoint: phase => writeClockAlignmentProgress(progressPath, report, phase) });
     }
     report.phase = 'complete';
     report.passed = true;

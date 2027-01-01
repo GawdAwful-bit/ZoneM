@@ -3,9 +3,9 @@ import { readdir } from 'node:fs/promises';
 import { basename,dirname,join,resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { analyzeMixedStalls,readMixedTraceRecords } from './mixed-stalls.mjs';
+import { fileArtifacts,fileCallers,fileErrors,fileKinds } from './mixed-stall-files.mjs';
 
 const sources=new Set(['fs','sqlite','runtime']);
-const fileKinds=new Set(['other-file','native-mailbox','native-save-file','soak-report']);
 const kinds=['server-pressure','report-gap','client-frame-peak','client-telemetry-age','client-snapshot-age'];
 const round=n=>Math.round(n*1000)/1000;
 const finite=n=>typeof n==='number' && Number.isFinite(n);
@@ -26,10 +26,15 @@ async function scan(path,visit,signal) {
       if (row.type==='span' || row.type==='delay') {
         assert(finite(row.fromMs) && finite(row.toMs) && row.toMs>row.fromMs && row.fromMs>=header.atMs-5,
           'Invalid probe interval at line '+number);
-        if (row.type==='span') assert(sources.has(row.source) && typeof row.operation==='string' && /^[a-zA-Z]{1,24}$/.test(row.operation) &&
-          (row.source==='fs' ? fileKinds.has(row.detail) : row.detail===undefined),
-          'Invalid probe source at line '+number);
-        else assert(finite(row.threadCpuMs) && row.threadCpuMs>=0,'Invalid probe thread CPU at line '+number);
+        if (row.type==='span') {
+          assert(sources.has(row.source) && typeof row.operation==='string' && /^[a-zA-Z]{1,24}$/.test(row.operation) &&
+            (row.source==='fs' ? fileKinds.has(row.detail) : row.detail===undefined), 'Invalid probe source at line '+number);
+          assert((row.artifact===undefined || (row.source==='fs' && fileArtifacts.get(row.artifact)===row.detail)) &&
+            (row.caller===undefined || (row.source==='fs' && fileCallers.has(row.caller))) &&
+            (row.error===undefined || (row.source==='fs' && fileErrors.has(row.error))) &&
+            (row.syncMs===undefined || (row.source==='fs' && row.operation==='writeFileSync' &&
+              finite(row.syncMs) && row.syncMs>0 && row.syncMs<=row.toMs-row.fromMs+1)), 'Invalid probe operation detail at line '+number);
+        } else assert(finite(row.threadCpuMs) && row.threadCpuMs>=0,'Invalid probe thread CPU at line '+number);
       }
       if (row.type==='heartbeat') {
         assert(finite(row.atMs) && finite(row.wallOffsetMs),'Invalid probe clock check');
@@ -118,9 +123,10 @@ export async function attributeMixedStalls(trace,directory,{ gapMs=2000,limit=12
         const key=log.pid+'/'+source;
         const group=item.probeMatches[key] ??= { source,role,pid:log.pid,count:0,top:[] };
         group.count++;
-        group.top.push({ fromMs:round(row.fromMs-offset),toMs:round(row.toMs-offset),
+        group.top.push({ fromMs:round(row.fromMs-offset),toMs:round(row.toMs-offset),durationMs:round(row.toMs-row.fromMs),
           overlapMs:round(Math.max(0,overlap)),...(row.type==='delay' ? { threadCpuMs:row.threadCpuMs,intervalMs:row.intervalMs } :
-            { operation:row.operation }) });
+            { operation:row.operation,...(row.artifact && { artifact:row.artifact }),...(row.caller && { caller:row.caller }),
+              ...(row.error && { error:row.error }),...(row.syncMs && { syncMs:round(row.syncMs) }) }) });
         group.top.sort((a,b)=>b.overlapMs-a.overlapMs || a.fromMs-b.fromMs);
         if (group.top.length>4) group.top.pop();
       }

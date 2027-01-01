@@ -7,6 +7,7 @@ import { openWorkerEmissionObserver, stageWorkerEmissionObserver } from '../dedi
 import { createEmissionCoordinator } from '../src/emission-coordinator.mjs';
 import { decodeEmissionFollowerBasis, guardEmissionFollowerLink, inspectEmissionFollowerBasis } from './emission-follower-basis.mjs';
 import { entry, requireEvidence as check } from './task-display-source.mjs';
+import { watchAlignedStockEvent } from './clock-alignment-watch.mjs';
 
 const stockFollower = new URL('../dedicated/zonem_emission_follower.script', import.meta.url);
 const deferred = new URL('./clock-alignment-follower.script', import.meta.url);
@@ -113,7 +114,8 @@ export function openAlignedBasis(slot, role) {
           read(flag, 160) !== armed || read(join(worker.dir, 'worker-epoch.txt'), 30) !== epoch + '\n' ||
           read(join(worker.dir, 'worker-level.txt'), 80) !== level + '\n') return;
       const sample = decodeEmissionFollowerBasis(read(join(worker.dir, 'emission-basis.txt'), 384, 1250), { epoch, level, lease });
-      if (!sample || sample.sequence < sequence) return;
+      if (!sample) return;
+      check(sample.sequence >= sequence, 'Native emission basis sequence regressed on ' + level);
       sequence = sample.sequence;
       return sample;
     },
@@ -123,7 +125,7 @@ export function openAlignedBasis(slot, role) {
 
 export async function proveAlignedEmissions({ observer, sourceBasis, followerBasis, followerLevel, channel, ready,
   requireActive, eventSeconds, report }, { checkWorkers, now = () => performance.now(), pause = delay,
-  signal = new AbortController().signal }) {
+  signal = new AbortController().signal, checkpoint = () => {} }) {
   const sourceLevel = observer.level;
   const authority = createEmissionCoordinator({ enabled: true, sourceLevel, levels: [sourceLevel, followerLevel], now });
   let witness, sequence = 0;
@@ -131,7 +133,8 @@ export async function proveAlignedEmissions({ observer, sourceBasis, followerBas
     ...observer,
     poll() {
       const sample = observer.poll();
-      if (sample?.status === 'detached') witness = undefined;
+      check(sample?.status !== 'detached', 'Native emission authority detached from the original boot');
+      check(!sample || sample.sequence >= sequence, 'Native emission observation sequence regressed on ' + sourceLevel);
       if (sample?.sequence > sequence) {
         sequence = sample.sequence;
         witness = sample.status === 'ready' ? { sample, receivedAt: now() } : undefined;
@@ -148,29 +151,33 @@ export async function proveAlignedEmissions({ observer, sourceBasis, followerBas
     },
   });
 
-  async function wait(label, ms, inspect) {
+  async function wait(label, ms, inspect, interval = () => 50) {
     const until = now() + ms;
     do {
       signal.throwIfAborted();
       checkWorkers();
       const value = inspect();
       if (value) return value;
-      await pause(50, undefined, { signal });
+      await pause(Math.min(interval(), Math.max(0, until - now())), undefined, { signal });
     } while (now() < until);
     throw Error('Timed out waiting for ' + label);
   }
 
-  function candidate(wantActive) {
+  function candidate(wantActive, watch) {
     authority.poll();
     const view = authority.view(followerLevel);
-    if (view.status !== 'ready') return;
+    if (view.status !== 'ready' && !watch) return;
     const source = sourceBasis.read(), follower = followerBasis.read();
     const decision = inspectEmissionFollowerBasis(view, source, follower);
-    const active = view.emission.active || view.psiStorm.active;
+    const active = view.status === 'ready' && (view.emission.active || view.psiStorm.active);
     report.lastBasis = { decision, active, source, follower };
-    if (active) report.lastNaturalEvent = { ...view, decision };
+    watch?.observe(view, source, follower, decision);
     if (active !== wantActive || decision !== 'aligned') return;
-    if (wantActive && (!witness || now() - witness.receivedAt > 1500)) return;
+    if (wantActive) {
+      const raw = observer.poll();
+      if (!witness || now() - witness.receivedAt > 1500 || raw?.status !== 'ready' ||
+          raw.sequence !== witness.sample.sequence || raw.lease !== witness.sample.lease || raw.epoch !== witness.sample.epoch) return;
+    }
     return view;
   }
 
@@ -179,6 +186,7 @@ export async function proveAlignedEmissions({ observer, sourceBasis, followerBas
     return wait('native follower acknowledgement ' + serial, 3500, () => guarded.report(serial));
   }
 
+  let watch;
   try {
     await wait('deferred stock follower activation', 10000, ready);
     const idle = await wait('aligned stock idle basis', 20000, () => candidate(false));
@@ -190,8 +198,11 @@ export async function proveAlignedEmissions({ observer, sourceBasis, followerBas
     report.idle = { authority: idle, basis: report.publishedBasis, follower: ack };
     if (!requireActive) return;
 
+    watch = watchAlignedStockEvent({ report, now, eventSeconds, checkpoint });
+    watch.observe(idle, report.publishedBasis.source, report.publishedBasis.follower, report.publishedBasis.decision);
+    watch.save('waiting-for-natural-event');
     const active = await wait('a naturally active stock event inside the existing basis gate',
-      eventSeconds * 1000, () => candidate(true));
+      eventSeconds * 1000, () => candidate(true, watch), watch.interval);
     const kind = active.emission.active ? 'emission' : 'psiStorm', other = kind === 'emission' ? 'psiStorm' : 'emission';
     const admitted = await publish(active);
     check(admitted.status === 'applied' && admitted[kind].active && !admitted[other].active &&
@@ -207,6 +218,14 @@ export async function proveAlignedEmissions({ observer, sourceBasis, followerBas
           sample.factor === activeRate && sample.normalFactor === stockRate && sample[kind] && !sample[other])
         return sample;
     });
+    watch.save('native-event-verified');
+  } catch (error) {
+    if (watch) {
+      report.activeWait.error = error.message;
+      try { watch.save('active-proof-failed'); }
+      catch (writeError) { report.activeWait.progressError = writeError.message; }
+    }
+    throw error;
   } finally {
     detach();
   }
