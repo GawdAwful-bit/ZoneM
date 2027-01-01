@@ -28,6 +28,10 @@ After the crowd left, both real games saw only each other. They moved into Garba
 
 On Windows, the mixed phase launches the [process sampler](native-usage.md) through PowerShell 7. It writes `mixed-native.ndjson` in the run directory at three-second intervals. Slots 0 and 1 are the two games. Any supplied worker and Garbage worker follow, in that order. Process generations stay separate through server restarts. The parent report includes `nativeUsage`. If the sampler fails the report marks that evidence unavailable, and no memory conclusion can be drawn. Stop requests and the parent PID limit the sampler lifetime. Windows tests used paths with spaces, punctuation and no running game in those directories.
 
+### Endurance repeat with storage guard
+
+Two patched DX11 games, two managed workers and 30 simulated players ran for 2,911 seconds with injected delay. The guard stopped the trial once free system storage was 11.2 MiB below its 8 GiB reserve. Both clients were alive, saw 30 movers and retained their sessions at the last sample. From the start of mixed load the two clients gained 60.9 and 76.9 MiB in private bytes. The peak increases were 66.6 and 82.6 MiB. The Cordon worker grew by 52.2 MiB. The Garbage worker started around 1,505 seconds and peaked at 3,821 MiB including startup. This run did not reach the scheduled restart or final travel checks. These are measurements from the guarded partial trial. The compact observer was disabled on this route because it requires a nearby moving NPC.
+
 ### December 31 patched client repeats
 
 Both Windows DX11 games used the [experimental engine](native-usage.md#experimental-packet-ownership). Alpha came from a fresh full archive installation. The worker source was an earlier experimental DX11 worker. The tests used 30 synthetic movers, a 60 ms delay each way, the compact scene observer and real TLS reconnects.
