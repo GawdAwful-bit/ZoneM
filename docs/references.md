@@ -6,6 +6,9 @@ Use these snapshots for each roadmap task. The original CoP source is an early O
 | --- | --- | --- |
 | X-Ray PvP | .local/pvp46 | [Original CoP upload](https://github.com/OpenXRay/xray-16/tree/39c7348e42ff94b45c0924d093100af588664268/xrGame) |
 | Anomaly co-op | .local/razom46 | [xrRazom](https://github.com/Riabkov/xray-monolith-xrRazom/tree/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom) |
+| RayLink engine | .local/ray417 | [Dev 79](https://github.com/stormie-labs/RayLink-Engine/tree/6901ffec08e008dfd36745486b08f8adc9dee74f/src) |
+| RayLink scripts and tests | .local/raylua417 | [Dev 79 scripts and tests](https://github.com/stormie-labs/RayLink-Coop/tree/c9c61d5da95403c2a9bdbfd4dfda8375f65ab20a) |
+| xrMPE operations | .local/dsm417 | [Unofficial server manager](https://github.com/Rammaken/xrMPE_DSM/tree/4a22fee30deb79a8bf72775f2e175356d7a5b41b) |
 | Target engine | .local/engine9 | [Monolith MT](https://github.com/themrdemonized/xray-monolith/tree/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame) |
 
 ~~~powershell
@@ -15,6 +18,8 @@ git -C .local/engine9 show HEAD:src/xrGame/actor_mp_client.cpp
 ~~~
 
 The [xrRazom engine notes](https://github.com/Riabkov/xray-monolith-xrRazom/tree/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/docs/engine) are useful for finding entry points. Check the corresponding implementation. Check [upstream notices](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/NOTICE.txt) and [license](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/License.txt) before integrating upstream code. No derivative engine binaries are included here.
+
+See the [RayLink comparison and executable tests](raylink-reference.md) for ownership, dedicated startup and cross-map behavior. The xrMPE manager only supplies launcher evidence.
 
 ## Scheduling distant fights
 

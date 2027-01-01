@@ -6,7 +6,7 @@ Update this file in the same change as each milestone. Link the test or report t
 
 ## Check existing multiplayer behavior first
 
-For every task and follow-up, trace the [original PvP and xrRazom paths](docs/references.md), check them against pinned Monolith, and record what can be reused before implementing anything new. The [project instructions](AGENTS.md) apply to all contributors and delegated tasks.
+For every task and follow-up, trace [original PvP, xrRazom and RayLink](docs/references.md), check xrMPE where relevant, compare with pinned Monolith, and run compatible upstream tests before building replacements. The [project instructions](AGENTS.md) apply to all contributors and delegated tasks.
 
 ## Release scope
 
@@ -100,6 +100,9 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] [Replay identical traces](docs/replay.md) under latency, jitter, disconnects and slow receivers. Bound simulated queues and measure recovery and correction error. Extend these measurements to external players.
 
 ## 3. Shared world simulation · active
+
+- [x] Run [RayLink's dedicated and split-world reference tests](docs/raylink-reference.md) directly. Upstream passed 188 Lua checks and 265 C++ cases including 300,000 randomized runs. The real transfer code preserved a ZoneM squad's recorded post-death state in normal and interrupted handback. Live AI integration remains open.
+- [ ] Exercise the same one-owner transitions in ZoneM with native ALife registries, including recovery between transfer steps. Check the map worker and the offline world independently for duplicate decisions.
 
 - [x] [Sample walking NPCs more often during combat sessions](docs/motion-pacing.md#occupied-worker-cadence). Keep idle sampling unchanged and verify that the client request rate stays constant. Measure the higher worker cost live before release.
 - [x] [Recover motion after delayed walking samples](docs/motion-pacing.md). On the fixed burst replay, paused frames fell from 40 to 31 for an NPC and from 117 to 91 for a player. Live frame pacing remains unverified.
