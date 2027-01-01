@@ -47,4 +47,6 @@ try {
 node --test --test-concurrency=1 test/lethal-actor.test.mjs
 ```
 
-The focused tests compile the generated client, check disposable staging and simulate native callback delivery into the overlay and the existing Lua knockout handler. They verify rejection of blocked, nonlethal, mismatched and directly invoked before-death paths. These tests do not execute Monolith. A disposable native paired trial must verify both the callback timing and the later revival.
+The focused tests compile the generated client, check disposable staging and simulate native callback delivery into the overlay and the existing Lua knockout handler. They verify rejection of blocked, nonlethal, mismatched and directly invoked before-death paths. The January 1 Windows paired trial passed all 68 checks. At 36,796 ms the test requested a stock wound on Bravo at full health. At 36,812 ms the native before-hit and before-death callbacks reported power 10 and zero HP. The normal handler kept the actor alive at 0.05 and queued the first down action. Alpha saw Bravo at zero, got missing-medkit feedback, then saw "Give first aid to bravo (F)" with a kit. Looking away hid the prompt. The stock treatment spent one of two uses and restored Bravo’s native health. Both games shut down cleanly.
+
+The force was a self-sourced hit in a disposable client. The trial did not verify a remote attack or authorize player damage on the server.
