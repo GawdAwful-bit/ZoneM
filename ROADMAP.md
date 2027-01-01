@@ -124,6 +124,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Audit [stock motion selections on all 120 creature models](docs/creature-clip-coverage.md). Use the stock lurker jump attack and preserve movement when a hit has no verified animation cycle. Only 42 models have a verified nonlethal cycle. Additive hit effects require separate engine support.
 - [x] Add an experimental [native additive hit effect](docs/attachment-hit-fx.md) for 43 stock models. Require a verified direction and matching lifetime before playing a reaction.
 - [x] Carry [stock impact direction](docs/creature-hit-fx-flow.md) through worker, scene, bridge and renderer, matching the latest counter for that creature. The [native binding compiled](https://github.com/GawdAwful-bit/ZoneM/actions/runs/53139429043). Verify the blend during a real two-client engagement.
+- [x] Add an [unattended two-client hit reaction check](docs/creature-hit-fx-live.md). Require one nonlethal stock hit, matching blend receipts, movement and melee. Native confirmation is pending.
 - [ ] Verify additional creature families. Match attack and corpse poses to host motion, including terrain.
 - [x] Verify that a stock bandit can hit one player on the host and only that client takes native damage. [Experimental targeting](docs/targeting.md).
 - [x] Verify actual ranged return fire from a wounded bandit. Only the exposed game received a ballistic hit and lost health. [Targeting and limits](docs/targeting.md).
@@ -185,6 +186,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Add a [two-squad cold recovery test](docs/squad-cohort-live.md) and check [managed backup and restore](docs/managed-squad-checkpoint-backup.md) across completed and interrupted ownership transfers. Offline checks passed. Native two-squad verification is pending.
 - [x] Stage the [stock Marsh–Agroprom purchase rehearsal](docs/portal-purchase.md). Require the normal 8,000 RU fare, both discoveries, and four native crossings. Live proof requires a progressed private worker.
 - [x] Add a [stock trade rehearsal](docs/portal-earn.md) for the Marsh–Agroprom fare. The ordinary worker kit cannot cover the cost. Only a verified native trade quote can qualify a progressed checkpoint.
+- [x] Automate an [ordinary Stalker start and trader checkpoint](docs/portal-trade-start.md) for the purchase test. Require the normal equipment budget, two stock crossings and a verified save near Sidorovich. Native verification remains open.
 - [ ] Unify the underlying ALife worlds before relying on cross-map NPC identity, squad migration, story state or durable corpses. Verify native trigger contact on remaining routes, quest gates and paired travel beyond the enabled routes.
 - [x] Trace the pinned engine startup and [check native build prerequisites and graphics imports](docs/engine.md).
 - [x] Compile a [pinned Monolith DX11 baseline and measure live graphics dependencies](docs/native-engine.md).
@@ -204,9 +206,11 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Add an opt-in [offscreen GPU fog volume bypass](docs/worker-renderer-fog.md) to the experimental worker build. Ten pinned-source and renderer tests passed and [the DX11 build succeeded](https://github.com/GawdAwful-bit/ZoneM/actions/runs/53135480910). Live comparison remains open.
 - [x] Add a [shadow mesh allocation check](docs/worker-fast-geometry.md) to the experimental offscreen worker. Use the stock fallback to omit alternate GPU meshes on request. Confirm the memory change in native play before recommending it.
 - [x] Add an optional [fixed 640 × 360 offscreen target](docs/worker-offscreen.md#fixed-offscreen-size) for simulation and test that a mismatched resize fails verification. Live memory measurements remain open.
+- [x] Add a [worker memory comparison](docs/worker-footprint.md) for the verified DX11 build. Check the same native save and restore across all three WARP profiles. Live measurements remain open.
 - [ ] Move the host simulation into a renderer-free runtime and support additional levels. The current host still runs a separate DX11 process.
 - [x] Distinguish [new actor lifetimes](docs/migration.md#dynamic-identity-across-worker-starts) across simultaneous worker starts and retain verified saved IDs after interruption.
 - [x] Add an opt-in [shared emission observer](docs/emission-coordinator.md) for stock surges and psi-storms. Two [native map workers](docs/emission-live.md) passed late admission, stale replay, observer reconnection and source shutdown. The [opt-in follower](docs/emission-follower.md) also applied both countdowns to Garbage’s native managers and passed replay and reconnect checks. Active effects, shelter and damage remain open.
+- [x] Add a [two-worker clock drift test](docs/clock-drift-live.md) at zero players, including late admission and cold restart. Check the [stock clock and phase requirements](docs/emission-follower-basis.md) before following emissions. Native verification remains open.
 - [ ] Assign stable IDs and authoritative lifetimes to objects, NPCs, mutants, anomalies and interactables. Synchronize level transitions and verify extended clock drift, emissions and sleeping.
 - [ ] Partition active and offline simulation. Verify a world advances with zero clients, then reconcile late joins, cross-level migration and AI ownership without duplication.
 

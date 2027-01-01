@@ -100,7 +100,8 @@ async function runLeg(host, leg, tracker, readTrace, tag, timeoutMs, signal) {
   return { id: leg.id, approach, entered, elapsedMs: Math.round(performance.now() - before) };
 }
 
-export async function runNative(source, work, plan, timeoutMs, requested, purchase) {
+export async function runNative(source, work, plan, timeoutMs, requested, purchase, freshStart) {
+  if (purchase && freshStart) throw Error('Choose a purchase rehearsal or a fresh-start rehearsal');
   source = realpathSync(source);
   const location = resolve(work);
   work = join(realpathSync(dirname(location)), relative(dirname(location), location));
@@ -123,6 +124,7 @@ export async function runNative(source, work, plan, timeoutMs, requested, purcha
     tracker = trackGatedPortalBatch(plan, tag, purchase);
     worker = provisionWorker(source, join(work, 'worker'));
     await purchase?.stage({ worker, tag });
+    await freshStart?.stage({ worker, tag });
     const scripts = join(worker, 'gamedata', 'scripts');
     const dir = join(worker, 'appdata', 'zonem');
     mkdirSync(scripts, { recursive: true });
@@ -131,23 +133,26 @@ export async function runNative(source, work, plan, timeoutMs, requested, purcha
     copyFileSync(join(stage, 'gamedata', 'scripts', observer), join(scripts, observer), constants.COPYFILE_EXCL);
     writeFileSync(join(scripts, 'zonem_portal_gated_drive.script'), renderGatedPortalDriver(manifest), { flag: 'wx' });
     control.signal.throwIfAborted();
-    host = await startWorker(worker, { persist: !!purchase });
+    host = freshStart ? await freshStart.start({ worker, tag, control }) : await startWorker(worker, { persist: !!purchase });
     report.pid = host.child.pid;
     report.trace = join(host.dir, `portal-gated-${tag}.txt`);
     const readTrace = traceTail(report.trace, tracker);
     if (purchase) report.purchase = await purchase.run({ host, tag, signal: control.signal });
+    if (freshStart) report.creation = await freshStart.ready({ host, tag, signal: control.signal });
     for (const leg of plan.legs) {
       console.error(`Checking stock portal ${leg.id}`);
       report.actions.push(await runLeg(host, leg, tracker, readTrace, tag, timeoutMs, control.signal));
     }
     report.ok = tracker.report().ok && report.actions.length === plan.legs.length;
+    if (report.ok && freshStart) report.checkpoint = await freshStart.finish({ host, tag, evidence: tracker.report(), signal: control.signal });
   } catch (error) {
+    report.ok = false;
     report.error = error.message;
     tracker?.abort(error.message);
   } finally {
     report.evidence = tracker?.report();
     if (host) {
-      try { if (!purchase || !report.ok) writeFileSync(mailbox(host.dir, 'quit'), tag + '\n', { flag: 'wx' }); }
+      try { if (!freshStart && (!purchase || !report.ok)) writeFileSync(mailbox(host.dir, 'quit'), tag + '\n', { flag: 'wx' }); }
       catch (error) { report.quitError = error.message; }
       try {
         await host.stop();

@@ -22,6 +22,9 @@ import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { stageNpcReactionLive, armNpcReactionLive, verifyNpcReactionLive } from './npc-reaction-live.mjs';
 import { recoveredFromHit } from './reaction.mjs';
+import { creatureHitFxFlag, creatureHitFxFile, validateCreatureHitFxOptions, supportedCreatureHitFx,
+  readCreatureHitFxReceipts, readCreatureHitFxCommand, observeCreatureHitFxWorker,
+  observeCreatureHitFxMotion, createCreatureHitFxProof } from './creature-hit-fx-live.mjs';
 import { matches, readRender } from './pair.mjs';
 import { parseArgs } from 'node:util';
 import { createHash } from 'node:crypto';
@@ -55,6 +58,7 @@ const { values } = parseArgs({
     incoming: {type:'boolean',default:false},
     joints: {type:'boolean',default:false},
     reactions: {type:'boolean',default:false},
+    'creature-hit-fx': {type:'boolean',default:false},
     contest: {type:'boolean',default:false},
     death: {type:'boolean',default:false},
     family: {type:'string'},
@@ -85,6 +89,8 @@ const { values } = parseArgs({
 });
 if (!values.alpha || !values.bravo || !values.server)
   throw Error('Provide --alpha, --bravo and --server package directories.');
+const creatureFx = values[creatureHitFxFlag];
+if (creatureFx) validateCreatureHitFxOptions(values);
 const pairedRoute = values.darkscape !== undefined || values['portal-dir'] !== undefined;
 if (pairedRoute) {
   const required=['worker','garbage','darkscape','portal-dir','native','alpha','bravo','server'];
@@ -334,8 +340,9 @@ const bodies = () =>
     .split('\n')
     .filter((l) => l.startsWith('n '))
     .map((l) => {
-      const [, id, x, y, z, yaw, hp, kind, section, , enemy, events] = l.split(' ');
-      return { id, x: +x, y: +y, z: +z, yaw: +yaw, hp: +hp, kind, section, attack:Number(events?.split(':')[1])||0, engaged:!!enemy && enemy!=='-', held:/:wpn_[a-z0-9_]+(?: |$)/i.test(l) };
+      const [, id, x, y, z, yaw, hp, kind, section, model, enemy, events] = l.split(' ');
+      return { id, x: +x, y: +y, z: +z, yaw: +yaw, hp: +hp, kind, section, ...(creatureFx && {model}),
+        attack:Number(events?.split(':')[1])||0, engaged:!!enemy && enemy!=='-', held:/:wpn_[a-z0-9_]+(?: |$)/i.test(l) };
     });
 
 const separation = (p, q) => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z);
@@ -483,7 +490,7 @@ try {
       lethalTools.stageLethalPairObserver(workerGame,{disposable:true});
     }
     worker = await startWorker(workerGame,{persist:!!(values.patrols || stashPair || stashUse),spawnPath:values.spawn,peerVision:lethalPair || !!values['peer-light']});
-    simulation = connectSimulation(worker.dir,'l01_escape',{npcCombat:lethalPair || values.incoming,registry:storyWorld.registry});
+    simulation = connectSimulation(worker.dir,'l01_escape',{npcCombat:lethalPair || values.incoming || creatureFx,registry:storyWorld.registry});
     if (lethalPair) {
       lethalAudit=lethalTools.observeLethalPairSimulation(simulation);
       simulation=lethalAudit.simulation;
@@ -661,7 +668,7 @@ try {
           c.pid = child.pid;
           if(values.background) backgroundClient(windowHelper,c.path,child,control);
           c.bridge = bridge;
-          writeFileSync(join(dir, 'test.flag'), '', { flag: 'wx' });
+          writeFileSync(join(dir, 'test.flag'), creatureFx ? creatureHitFxFlag : '', { flag: 'wx' });
         },
         onEvent(m) {
           routeTrial?.onEvent(c.id,m);
@@ -683,6 +690,8 @@ try {
           if (m.type === 'clock') c.clock = m;
           if (m.type === 'native') {
             c.native = m;
+            if (creatureFx) for (const action of m.actions)
+              if (action.type === 'shot' && action.id === 'wpn_pm') c.creatureFxShot = action.seq;
             if (values.combat)
               for (const x of m.actions) if (x.type === 'shot') console.log('shot ray', x.ray?.join(','),x.count,m.inventory.loaded);
           }
@@ -1439,13 +1448,18 @@ try {
           return verifyStrikes(plan,frames,startHP);
         },35000);
       } else {
-      const mutant = bodies()
+      const pickMutant = () => bodies()
         .filter((n) => n.kind === 'm' && n.hp > 0 && (values.family?n.section.startsWith(values.family):/^(dog|cat|boar|flesh|tushkano)/.test(n.section)))
+        .filter(n => !creatureFx || supportedCreatureHitFx(n.model, values.family))
         .sort(
           (a, b) =>
-            Number(!a.section.startsWith('dog')) - Number(!b.section.startsWith('dog')) || a.hp - b.hp,
+            creatureFx ? b.hp - a.hp : Number(!a.section.startsWith('dog')) - Number(!b.section.startsWith('dog')) || a.hp - b.hp,
         )[0];
-      if (!mutant && !values.bandit) throw Error('No suitable native mutant in this run');
+      let mutant;
+      if (creatureFx) await check('worker published a living stock mutant with a supported hit-FX model',
+        () => mutant = pickMutant(), 18000);
+      else mutant = pickMutant();
+      if (!mutant && !values.bandit) throw Error(creatureFx ? 'No living stock mutant with a supported hit-FX model' : 'No suitable native mutant in this run');
       if (!values.bandit) await stage(mutant, mutant.section);
       const victim = values.bandit ? bodies().sort((a,b)=>(values.retaliate?Number(b.held)-Number(a.held):0)||Math.hypot(a.x-109,a.z+40)-Math.hypot(b.x-109,b.z+40)).find(n=>n.hp>0.9 && n.section.includes('bandit')) : values.mutant
         ? mutant
@@ -1457,6 +1471,16 @@ try {
       if (!victim) throw Error('No suitable native stalker of requested faction');
       if (!values.mutant) await stage(victim, victim.section);
       result.combat = { target: victim.id, section: victim.section, shots: [] };
+      const fxModel = creatureFx && supportedCreatureHitFx(victim.model, values.family);
+      const fxWorker = creatureFx && observeCreatureHitFxWorker(worker.dir, victim.id);
+      const fxMotion = creatureFx && observeCreatureHitFxMotion(victim.id, victim.attack);
+      let fxHost, fxEvidence;
+      function sampleCreatureFx() {
+        fxHost = fxWorker() ?? fxHost;
+        const rendered = clients.map(c => live(c, victim.id));
+        fxEvidence = fxMotion(fxHost?.row, rendered);
+        return { host: fxHost, rendered, ...fxEvidence };
+      }
       async function beginJointCapture() {
         if (!values.joints) return;
         // stage() starts a new TLS session to move the two test players.
@@ -1534,12 +1558,55 @@ try {
           shots = shooter.scene.ack;
         await issue(shooter, 'aimnpc');
         await sleep(values.bandit ? 100 : 400);
+        let fxShot;
+        if (creatureFx) {
+          await check('both replicas have the living creature impact baseline', () => {
+            const baseline = sampleCreatureFx();
+            const row = baseline.host?.row;
+            if (!row || row.hp <= 0 || !baseline.rendered.every(r => r?.hp > 0) ||
+                !clients.every(c => at(c,victim.id)?.hp > 0 && (at(c,victim.id).impact ?? 0) === (row.impact ?? 0))) return false;
+            fxShot = { before: baseline.host, command: readCreatureHitFxCommand(worker.dir)?.sequence ?? 0,
+              outgoing: shooter.creatureFxShot ?? 0, sessions: clients.map(c => c.welcomes) };
+            return true;
+          }, 5500);
+        }
         await issue(shooter, 'testweapon');
         await check(
           'PM consumed a round ' + (i + 1),
-          () => shooter.scene.ack > shots && shooter.native.inventory.loaded === (before || 8) - 1,
+          () => shooter.scene.ack > shots && shooter.native.inventory.loaded === (before || 8) - 1 &&
+            (!fxShot || (shooter.creatureFxShot > fxShot.outgoing && shooter.scene.ack >= shooter.creatureFxShot)),
           5500,
         );
+        if (fxShot) {
+          const shot = { shooter: shooter.label ?? shooter.id, action: shooter.creatureFxShot };
+          result.combat.shots.push(shot);
+          const verified = createCreatureHitFxProof({ before: fxShot.before, model: fxModel, sessions: fxShot.sessions });
+          const until = performance.now()+2200;
+          let command;
+          do {
+            signal.throwIfAborted();
+            sampleCreatureFx();
+            command = readCreatureHitFxCommand(worker.dir);
+            if (command?.sequence > fxShot.command && command.applied) break;
+            await sleep(40);
+          } while (performance.now() < until);
+          if (!(command?.sequence > fxShot.command && command.applied)) continue;
+          shot.worker = command;
+          if (command.target !== victim.id) throw Error('The native PM shot hit a different worker target');
+          await check('worker wound, native melee and movement, and two matching unreplayed creature FX receipts', () => {
+            const { host, rendered, motion, attack } = sampleCreatureFx();
+            const observed = clients.map((c,i) => ({
+              session:c.welcomes, scene:at(c,victim.id), sample:c.native?.seq, rendered:rendered[i],
+              receipt:readCreatureHitFxReceipts(c.dir)?.get(victim.id),
+            }));
+            shot.evidence = { host, attack, moved: !!motion, receipts: observed.map(c => c.receipt ?? null) };
+            const proof = verified(host, observed);
+            if (!proof || !motion || !attack) return false;
+            result.creatureHitFx = { ...proof, attack, motion, shot };
+            return true;
+          }, 15000);
+          break;
+        }
         await sleep(values.reactions ? 1750 : 850);
         let hitTarget=victim.id;
         if (values.bandit && values.reactions && existsSync(join(worker.dir,'commands.txt'))) {
@@ -1564,7 +1631,9 @@ try {
             3200,
           );
       }
-      if (values.reactions) {
+      if (creatureFx) {
+        if (!result.creatureHitFx) throw Error('No qualified nonlethal creature hit FX result from the recorded PM shots');
+      } else if (values.reactions) {
         await check('host-confirmed hit moves both skeletons and returns to a regular cycle',()=>{
           const impacts=clients.map(c=>live(c,result.combat.hitTarget??victim.id)?.reaction);
           if(!recoveredFromHit(clients.map(c=>live(c,result.combat.hitTarget??victim.id)))) return false;
@@ -1655,7 +1724,7 @@ try {
       }
       }
     }
-    if (values.combat)
+    if (values.combat && !creatureFx)
       await check('both clients follow a moving host creature over two metres', () => !!result.motion);
   }
   if(values.gear){
@@ -1854,6 +1923,7 @@ try {
         'travel.txt',
         'pm-restore.txt','medical-restore.txt','outfits.txt','aid-target.txt','aid-test.txt','aid-hint.txt','loot-test.txt','loot-status.txt','loot-wait.txt','animations.txt',
         'aim.txt',
+        ...(creatureFx ? [creatureHitFxFile] : []),
         'weapon-test.txt',
         'sky-target.txt',
         'sky.txt',
