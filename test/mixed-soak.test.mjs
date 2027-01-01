@@ -186,7 +186,9 @@ test('dedicated restart restores existing TLS identities and fresh scenes and mo
   const fixture = await makeFixture(t, { dedicated: true });
   const identities = fixture.humans.map(({ welcome }) => [welcome.worldId, welcome.characterId]);
   let calls = 0;
-  const result = await runMixedSoak({ ...fixture, durationMs: 3400, timeoutMs: 2500, joinSpacingMs: 25,
+  // Recovery resets the churn deadline. Include the entire restart budget
+  // and a subsequent 600 ms interval in the steady phase on slower runners.
+  const result = await runMixedSoak({ ...fixture, durationMs: 6800, timeoutMs: 2500, joinSpacingMs: 25,
     churnEveryMs: 600, dropAtMs: [], restartAtMs: 550, restartTimeoutMs: 4500, maxHumanRetries: 4,
     restartServer: (options) => { calls++; return fixture.restart(options, 400); } });
   assert.equal(calls, 1);
