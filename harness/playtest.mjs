@@ -1725,7 +1725,7 @@ try {
       const { rmdirSync } = await import('node:fs');
       for (const file of readdirSync(c.dir)) {
         if((stashPair && /^stash-projection-[a-f0-9]{32}\.(check|report)$/.test(file)) ||
-            (stashUse && /^stash-use-probe-[a-f0-9]{32}\.(?:result|taken)$/.test(file)) ||
+            (stashUse && /^stash-use-probe-[a-f0-9]{32}\.(?:result|taken|progress)$/.test(file)) ||
             (values.joints && /^npc-reaction-live-[a-f0-9]{32}\.txt$/.test(file))){
           const archived=join(report,c.id+'-'+file);
           copyFileSync(join(c.dir,file),archived);

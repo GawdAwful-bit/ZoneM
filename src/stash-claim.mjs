@@ -69,6 +69,7 @@ export function openStashClaims(db,{enabled,worldId,liveSession,readApproved,rea
   const consumed=db.prepare('SELECT 1 FROM inventory_consumption WHERE item_id=?');
   const active=new Map();
   const dispatching=new Set();
+  const reading=new Set();
   const permit={};
   const containers=openContainers(db,{authorize({actor,endpoint,action,itemId,context}) {
     const command=context?.command;
@@ -198,10 +199,16 @@ export function openStashClaims(db,{enabled,worldId,liveSession,readApproved,rea
       if (caller.pose.level!==command.level) fail('STASH_UNAUTHENTICATED');
       return settle(old);
     }
-    if (pending.get(input.containerId)) fail('STASH_CLAIM_BUSY');
+    if (reading.has(input.containerId) || pending.get(input.containerId)) fail('STASH_CLAIM_BUSY');
     const level=caller.pose.level;
     const channel=runtime(level);
-    const snapshot=await readApproved(handle,input.containerId);
+    // Keep a second withdrawal from reading the worker while the first one
+    // moves from its asynchronous inventory read to a durable reservation.
+    // Validation and the SQLite reservation below are synchronous.
+    let snapshot;
+    reading.add(input.containerId);
+    try { snapshot=await readApproved(handle,input.containerId); }
+    finally { reading.delete(input.containerId); }
     const {container,position}=snapshot ?? {};
     if (snapshot?.container?.worldId!==worldId || container.level!==level || container.containerId!==input.containerId ||
       !Array.isArray(snapshot.items) || !integer(snapshot.nativeId,65534) || position?.level!==level ||

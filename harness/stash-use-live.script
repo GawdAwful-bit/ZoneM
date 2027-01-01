@@ -29,20 +29,34 @@ local function inventory(actor)
     table.sort(rows)
     return table.concat(rows,'\n'),#rows,seen
 end
+local function progress(stage)
+    if not job or not job.take or not job.offered or job.stage==stage then return end
+    job.stage=stage
+    local f=io.open(path('stash-use-probe-'..job.run..'.progress'),'ab')
+    if f then f:write(time_global(),' ',stage,'\n'); f:close() end
+end
+local function restore(done,message)
+    if done.pressed and not done.released and not pcall(level.release_action,done.key) then message='FAIL release' end
+    -- A successful Take can destroy the stock dialog before the probe finishes.
+    -- Comparing a retired UI userdata through its native equality operator can throw.
+    if done.window and rawequal(panel(),done.window) and not pcall(done.window.Close,done.window) then
+        message='FAIL panel close'
+    end
+    if done.direction and db and db.actor==done.actor
+        and not pcall(done.actor.set_actor_direction,done.actor,done.direction) then message='FAIL aim restore' end
+    return message
+end
 local function report(message)
     local done=job
     if not done then return end
+    local ok,result=pcall(restore,done,message)
+    message=ok and result or 'FAIL cleanup '..tostring(result):gsub('[%c]',' '):sub(1,150)
+    progress('report '..message)
     job=nil
-    if done.pressed and not done.released and not pcall(level.release_action,done.key) then message='FAIL release' end
-    if done.window and panel()==done.window then pcall(done.window.Close,done.window) end
-    if done.direction and db and db.actor==done.actor
-        and not pcall(done.actor.set_actor_direction,done.actor,done.direction) then message='FAIL aim restore' end
     local suffix=done.offered and '.taken' or '.result'
-    local f=io.open(path('stash-use-probe-'..done.run..suffix),'wb')
-    if f then
-        f:write(prefix,' ',done.run,' ',done.generation,' ',done.id,'\n',message,'\nEND\n')
-        f:close()
-    end
+    local f=assert(io.open(path('stash-use-probe-'..done.run..suffix),'wb'))
+    f:write(prefix,' ',done.run,' ',done.generation,' ',done.id,'\n',message,'\nEND\n')
+    f:close()
 end
 local function read_request()
     if read('test.flag',1024)==nil or read('replica.txt',16)~='client'
@@ -92,6 +106,7 @@ end
 -- It can neither create inventory objects nor direct the server to grant one.
 local function finish_take(current)
     local _,count,after=inventory(current.actor)
+    if current.count~=count then progress('inventory '..count); current.count=count end
     local added=0
     for id,item in pairs(current.before) do assert(after[id]==item,'original inventory changed') end
     for id,item in pairs(after) do
@@ -104,7 +119,7 @@ local function finish_take(current)
     local done=read('stash-use-probe-'..current.run..'.finish',64)
     if not done then return end
     assert(done==current.run..'\n','foreign completion')
-    if not current.finish then current.finish=time_global(); return end
+    if not current.finish then current.finish=time_global(); progress('completion requested'); return end
     if time_global()-current.finish<500 then return end
     report(('TAKEN %d %d %d'):format(current.items,count,added))
 end
@@ -182,8 +197,10 @@ local function step()
         if not go then return end
         assert(go==current.run..'\n','foreign take command')
         current.selected=true
+        progress('selected')
         window:On_CC_Mouse1('npc_bag',1)
         window:On_CC_Mouse1_DB('npc_bag',1)
+        progress('requested')
         return
     end
     window:Close()

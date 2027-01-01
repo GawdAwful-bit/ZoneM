@@ -262,6 +262,12 @@ for (const take of [false,true]) test('the Lua observer checks the stock panel a
         files[base..'.go']=run..'\n'
         clock=320; hooks.actor_on_update()
         assert(selected)
+        -- The game may have retired the original window by the time the reward arrives.
+        local meta={__eq=function() error('retired native dialog compared') end}
+        setmetatable(zonem_stash_menu.GUI,meta)
+        local replacement=setmetatable({IsShown=function() return true end,
+            Close=function() error('unrelated dialog closed') end},meta)
+        zonem_stash_menu.GUI=replacement
         local original=actor.iterate_inventory
         actor.iterate_inventory=function(self,fn)
             original(self,fn)
@@ -272,6 +278,8 @@ for (const take of [false,true]) test('the Lua observer checks the stock panel a
         clock=340; hooks.actor_on_update()
         clock=850; hooks.actor_on_update()
         assert(files[base..'.taken']:find('TAKEN 1 2 1',1,true),files[base..'.taken'])
+        assert(rawequal(zonem_stash_menu.GUI,replacement))
+        zonem_stash_menu.GUI=nil
     end
     assert(pressed==1 and released==1 and restored==1 and zonem_stash_menu.GUI==nil)
     return files['stash-use-probe-'..run..'.result']

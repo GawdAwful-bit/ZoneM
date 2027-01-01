@@ -13,7 +13,7 @@ import { fenceStashViews, withStashClaimScene } from '../src/stash-claim-scene.m
 const stock={section:'bandage',count:1,ammo:0,condition:1};
 const position={level:'l01_escape',x:0,y:0,z:2};
 
-function fixture(t) {
+function fixture(t, beforeRead) {
   const db=new DatabaseSync(':memory:');
   t.after(()=>db.close());
   const world=openWorld(db);
@@ -47,6 +47,7 @@ function fixture(t) {
     nearby:()=>[{container:ref,position}],
     async read(handle,id) {
       if (id!==containerId) return;
+      if (beforeRead) await beforeRead();
       const content=ledger.list(handle.characterId,ref);
       if (absent && content.items.length) throw Error('Unverified native contents');
       return {...content,nativeId:31,items:content.items.map(item=>({...item,nativeId:32})),position};
@@ -59,6 +60,22 @@ function fixture(t) {
     claim,counts:()=>[retires,snaps],
     halt(fn) {retireHook=fn;}, wrongProof(value) {observeFault=value;}};
 }
+
+test('only one withdrawal reads a box before reservation and a failed read releases it', async t=>{
+  const barrier=Promise.withResolvers();
+  let reads=0;
+  const f=fixture(t,()=>++reads===1 ? barrier.promise : undefined);
+  const claims=f.claim;
+  const first=claims.claim(f.alpha,f.input);
+  await assert.rejects(claims.claim(f.bravo,{...f.input,request:randomUUID()}),{code:'STASH_CLAIM_BUSY'});
+  assert.equal(reads,1);
+  barrier.reject(Error('Unverified native contents'));
+  await assert.rejects(first,/Unverified native contents/);
+  assert.deepEqual(f.counts(),[0,0]);
+  assert.equal((await claims.claim(f.bravo,f.input)).item.id,f.input.itemId);
+  assert.equal(reads,2);
+  assert.deepEqual(f.counts(),[1,2]);
+});
 
 test('competing stock takes fence the box and commit one existing lot after the checkpoint', async t=>{
   const f=fixture(t);
