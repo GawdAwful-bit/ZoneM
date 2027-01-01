@@ -91,6 +91,13 @@ test('stages and arms only in explicit disposable directories and cleans its own
   assert.equal(probe.read().frames[0].rows[0].hp, 1);
   probe.close();
   probe.close();
+  writeFileSync(join(mailbox, 'scene.txt'), bravo.generation + ' 0 0 0 0\nEND\n');
+  const resumed = armNpcReactionLive(mailbox, { disposable: true, ids: alpha.ids });
+  const next = resumed.read();
+  assert.equal(next.generation, bravo.generation);
+  assert.notEqual(next.run, scope.run);
+  assert.deepEqual(next.frames, []);
+  resumed.close();
   cleanup();
   cleanup();
 });

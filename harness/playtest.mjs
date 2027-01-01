@@ -1277,13 +1277,20 @@ try {
       if (!victim) throw Error('No suitable native stalker of requested faction');
       if (!values.mutant) await stage(victim, victim.section);
       result.combat = { target: victim.id, section: victim.section, shots: [] };
-      if (values.joints) {
+      async function beginJointCapture() {
+        if (!values.joints) return;
+        // stage() starts a new TLS session to move the two test players.
+        // Never combine its frames with a pre-relocation capture.
+        trackedNpc = undefined;
+        hostFrames.length = 0;
+        for (const c of clients) c.joints?.close();
         for (const c of clients) c.joints = armNpcReactionLive(c.dir, {disposable:true,ids:[victim.id]});
         trackedNpc = victim.id;
         await check('both native joint probes see the selected living target', () =>
           hostFrames.at(-1)?.[0]?.hp > 0 && clients.every(c =>
             c.joints.read().frames.at(-1)?.rows.some(row => row.id === trackedNpc && row.hp > 0)), 8000);
       }
+      await beginJointCapture();
       async function verifyJoints(event) {
         if (!values.joints) return;
         await check('both clients match native ' + event + ' and local skeleton motion', () => {
@@ -1333,6 +1340,7 @@ try {
         const current = at(shooter, victim.id);
         if (current && Math.hypot(current.x - shooter.actor.x, current.z - shooter.actor.z) > 4) {
           await stage(current, 'moving target');
+          await beginJointCapture();
           await sleep(550);
         }
         const before = shooter.native.inventory.loaded,
