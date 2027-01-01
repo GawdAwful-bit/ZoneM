@@ -7,12 +7,18 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 0
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - run: node server/delta.mjs
+      - run: npm ci --prefix server/checks --ignore-scripts
+      - run: node server/checks/freeplay.mjs
       - run: dotnet build launcher/ui/ZoneM.csproj -c Release
       - run: dotnet run --project launcher/checks -c Release
       - run: ./launcher/checks/Advertise.Tests.ps1

@@ -6,8 +6,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>ZoneM</AssemblyName>
-    <Version>0.7.0</Version>
+    <Version>0.8.0</Version>
     <DebugType>none</DebugType>
   </PropertyGroup>
   <ItemGroup><EmbeddedResource Include="stock153.txt" LogicalName="stock153.txt" /></ItemGroup>
+  <ItemGroup><EmbeddedResource Include="../../server/freeplay.json" LogicalName="freeplay.json" /></ItemGroup>
 </Project>

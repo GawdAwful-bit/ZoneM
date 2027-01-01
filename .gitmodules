@@ -1,0 +1,3 @@
+[submodule "server/RayLink"]
+	path = server/RayLink
+	url = https://github.com/GawdAwful-bit/ZoneM-RayLink.git

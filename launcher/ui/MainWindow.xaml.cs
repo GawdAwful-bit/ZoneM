@@ -55,10 +55,25 @@ public partial class MainWindow : Window
 
     void SelectSet(object sender, SelectionChangedEventArgs e)
     {
-        bool stock = Sets.SelectedItem is not string set || set == Modules.Stock;
+        var set = Sets.SelectedItem as string;
+        bool stock = set == null || set == Modules.Stock;
         Prepare.Visibility = stock ? Visibility.Collapsed : Visibility.Visible;
         ModuleHint.Text = stock ? "Use this for an unmodified RayLink server."
-            : "Only use trusted packages. Select the same set as your server.";
+            : set == Modules.Zone ? "Story mode off. Repeatable jobs available. No extra modules."
+            : "Freeplay with local modules. Choose the same set as your server.";
+    }
+
+    void CreateSet(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var dialog = new ModulePicker(ModuleRoot, Path.Combine(RayLink.Client(settings.Game), "fsgame.ltx")) { Owner = this };
+            if (dialog.ShowDialog() != true) return;
+            Sets.ItemsSource = Modules.Choices(ModuleRoot);
+            Sets.SelectedItem = dialog.CreatedSet;
+            Status.Text = $"Selected {dialog.CreatedSet} with {string.Join(", ", dialog.Included)}.";
+        }
+        catch (Exception error) { Status.Text = error.Message; }
     }
 
     void Save()
@@ -185,11 +200,11 @@ public partial class MainWindow : Window
             busy = true;
             IsEnabled = false;
             Status.Text = "Preparing the server layout…";
-            var layout = await Task.Run(() => Modules.Build(ModuleRoot, set, path));
+            var layout = await Task.Run(() => Modules.Server(ModuleRoot, set, path));
             var flag = "-fsltx " + layout.File;
             Status.Text = $"Use {flag} for this server.";
             MessageBox.Show(this, $"Replace the server's original -fsltx option with\n\n{flag}\n\n" +
-                $"Included packages\n{string.Join(", ", layout.Packages)}\n\nThe server has not been started.", "Module layout ready");
+                $"ZoneM Freeplay · {layout.Packages.Length} extra modules\n\nThe server has not been started.", "Module layout ready");
         }
         catch (Exception error) { Status.Text = error.Message; }
         finally { IsEnabled = true; busy = false; }

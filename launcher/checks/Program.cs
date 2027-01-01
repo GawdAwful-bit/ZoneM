@@ -6,7 +6,7 @@ using System.Windows.Threading;
 using System.Text.Json;
 using System.Security.Cryptography;
 
-if (args is ["-coop_nick", _, "-coop_connect", _])
+if (Path.GetFileName(Environment.ProcessPath) == RayLink.Image)
 {
     File.WriteAllText("capture.json", JsonSerializer.Serialize(args));
     return;
@@ -20,6 +20,16 @@ void Reject(Action action)
 {
     try { action(); } catch (ArgumentException) { return; }
     throw new Exception("Bad input accepted.");
+}
+if (args is ["--freeplay", var game, var ltx])
+{
+    var path = Path.Combine(game, ltx);
+    var result = Modules.Build(".", Modules.Zone, path);
+    var host = Modules.Server(".", Modules.Zone, path);
+    Check(result.Fingerprint == host.Fingerprint && result.File != host.File, "identical fork content with separate layouts");
+    Check(File.ReadAllText(Path.Combine(game, host.File)).Contains("appdata_zonem_server\\"), "isolated server appdata");
+    Console.WriteLine($"Client {result.File}  Server {host.File}");
+    return;
 }
 if (args is ["--layout", var gameRoot, var moduleRoot])
 {
@@ -71,12 +81,33 @@ try
     Check(restored.Saved.Single() == server && restored.Nick == original.Nick, "saved server and nickname");
     var cmd = RayLink.Command(restored.Game, restored.Nick, restored.Saved.Single());
     RayLink.UseModules(cmd, root, Modules.Stock);
+    Check(!cmd.ArgumentList.Contains("-fsltx"), "stock RayLink uses no ZoneM layout");
+    var layout = Path.Combine(root, "fsgame.ltx");
+    const string originalLayout = "$app_data_root$ = true | false | $fs_root$ | appdata_server\\\r\n$game_data$ = true | true | $fs_root$ | gamedata\\\r\n";
+    File.WriteAllText(layout, originalLayout);
+    foreach (var script in new[] { "coop_srv_dedicated.script", "coop_srv_storyline.script" })
+    {
+        var file = Path.Combine("gamedata", "scripts", script);
+        var sourceText = File.ReadAllText(Path.Combine("server", "RayLink", file));
+        File.WriteAllText(Path.Combine(root, file), sourceText.ReplaceLineEndings("\n"));
+    }
+    var freeplay = Modules.Build(root, Modules.Zone, layout);
+    Check(Modules.Server(root, Modules.Zone, layout).File == freeplay.File, "custom server appdata preserved");
+    var normal = Path.Combine(root, "default.ltx");
+    File.WriteAllText(normal, originalLayout.Replace("appdata_server", "appdata"));
+    var isolated = Modules.Server(root, Modules.Zone, normal);
+    Check(File.ReadAllText(Path.Combine(root, isolated.File)).Contains("appdata_zonem_server\\") &&
+        isolated.Fingerprint == freeplay.Fingerprint, "default server data separated from player");
+    Check(freeplay.Packages.Length == 0, "freeplay works without optional packages");
     Exception? uiError = null;
     var thread = new Thread(() =>
     {
         try
         {
             var window = new MainWindow(root);
+            var picker = new ModulePicker(Path.Combine(root, "Modules"), layout);
+            if (((Button)picker.FindName("SaveSet")).IsEnabled) throw new Exception("No modules installed");
+            picker.Close();
             var button = (Button)window.FindName("Join");
             var status = (TextBlock)window.FindName("Status");
             if (!button.IsEnabled) throw new Exception(status.Text);
@@ -100,15 +131,12 @@ try
     thread.Join();
     if (uiError != null) throw uiError;
     Check(File.ReadAllText(Path.Combine(root, "capture.json")) ==
-        JsonSerializer.Serialize(new[] { "-coop_nick", "Scout", "-coop_connect", "host.example:49379" }),
+        JsonSerializer.Serialize(new[] { "-fsltx", freeplay.File, "-coop_nick", "Scout", "-coop_connect", "host.example:49379" }),
         "WPF Join button, client process, working directory and arguments");
     Check(File.ReadAllText(Path.Combine(root,"appdata/coop_player.key")) == "sentinel", "existing RayLink key untouched");
     Check(Listings.Parse("[{\"name\":\"Zone\",\"host\":\"8.8.8.8\",\"port\":27960}]").Single().Address ==
         "8.8.8.8:27960", "server browser entry");
 
-    var layout = Path.Combine(root, "fsgame.ltx");
-    const string originalLayout = "$app_data_root$ = true | false | $fs_root$ | appdata_server\\\r\n$game_data$ = true | true | $fs_root$ | gamedata\\\r\n";
-    File.WriteAllText(layout, originalLayout);
     var mods = Path.Combine(root, "Modules");
     void Write(string path, string body)
     {
@@ -134,10 +162,16 @@ try
     Package("base", "base", new() { ["feature"] = "1.0.0" });
     Invalid("dependency cycles rejected");
     Package("base", "base");
-    Check(Modules.Choices(mods).SequenceEqual(new[] { Modules.Stock, "set" }), "stock selected first");
+    Check(Modules.Choices(mods).SequenceEqual(new[] { Modules.Zone, Modules.Stock, "set" }), "freeplay selected first");
     var built = Build();
     Check(built.Packages.SequenceEqual(new[] { "base@1.0.0", "feature@1.0.0" }) && built.File == Build().File,
         "repeatable dependency resolution");
+    var picks = Modules.Installed(mods).Where(pkg => pkg.Id == "feature").ToList();
+    var created = Modules.CreateSet(mods, "local", picks, layout);
+    Check(created.File == built.File && Modules.Build(mods, "local", layout).File == built.File,
+        "saved selection includes dependencies and reopens with the same layout");
+    try { Modules.CreateSet(mods, "local", picks, layout); throw new Exception("overwrote set"); }
+    catch (IOException) { Check(true, "existing set protected"); }
     Check(File.ReadAllText(Path.Combine(root, built.File)).Contains("appdata_server\\") &&
         File.ReadAllText(layout) == originalLayout, "server save location and base layout preserved");
     RayLink.UseModules(cmd, mods, "set");
@@ -147,12 +181,16 @@ try
     Write("sets/set.json", "{\"feature\":\"1.0.0\"}");
     Write("packages/base/gamedata/scripts/coop_menu.script", "conflict");
     Invalid("stock file override refused");
+    try { Modules.CreateSet(mods, "bad", picks, layout); throw new Exception("stored invalid set"); }
+    catch (InvalidDataException) { Check(!File.Exists(Path.Combine(mods,"sets/bad.json")), "invalid set never published"); }
     File.Delete(Path.Combine(mods, "packages/base/gamedata/scripts/coop_menu.script"));
     Write("packages/base/gamedata/scripts/custom.dll", "invalid");
     Invalid("unsupported binary rejected");
     File.Delete(Path.Combine(mods, "packages/base/gamedata/scripts/custom.dll"));
     File.WriteAllText(Path.Combine(root, "zm_" + built.Fingerprint[..20], "scripts/base.script"), "changed");
     Invalid("tampered module layout rejected");
+    File.AppendAllText(Path.Combine(root, "gamedata/scripts/coop_srv_dedicated.script"), "--changed");
+    Invalid("unrecognized server source refused");
     var clean = RayLink.Command(root, "Scout", server);
     RayLink.UseModules(clean, mods, Modules.Stock);
     Check(!clean.ArgumentList.Contains("-fsltx") && !File.Exists(Path.Combine(root,"gamedata/scripts/base.script")),

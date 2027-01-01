@@ -1,6 +1,6 @@
 # ZoneM
 
-A Windows launcher and optional modules for [RayLink on Anomaly](https://github.com/stormie-labs/RayLink-Coop/releases/tag/b102). ZoneM connects directly to a stock RayLink dedicated server. The old ZoneM server, accounts, private JSON invites and TCP ports are retired.
+ZoneM uses [RayLink b102 on Anomaly](https://github.com/stormie-labs/RayLink-Coop/releases/tag/b102). Its [dedicated server fork](server/README.md) keeps story mode off and preserves ordinary jobs. Choose **ZoneM Freeplay** (default) for this server, **Stock RayLink** for an ordinary upstream server, or a trusted module set for a customized ZoneM world.
 
 ## Join
 
@@ -12,15 +12,17 @@ A Windows launcher and optional modules for [RayLink on Anomaly](https://github.
 
 ## Host
 
-Use RayLink's normal dedicated setup. No ZoneM server software is required. Forward the chosen UDP port for internet play where necessary. A prior TCP forwarding rule alone will not work. Send the address directly to friends to stay unlisted. An unlisted server can still be reached by someone who knows the address.
+Follow the [Freeplay setup guide](server/README.md) for new or existing dedicated worlds. A story-enabled or unverifiable save will be refused without conversion. Forward the chosen UDP port for internet play where necessary. A prior TCP forwarding rule alone will not work. Send the address directly to friends to stay unlisted. An unlisted server can still be reached by someone who knows the address.
 
 To advertise an already-running dedicated instance started with `-coop_dedicated PORT`, run `./Advertise.ps1 -Name "My server"` from PowerShell on the host. This voluntarily publishes the connection's public IPv4, server name and port in the ZoneM browser. Use `-ServerProcessId` when multiple instances are running. Stop the script to stop refreshing. The listing expires within 90 seconds. No router or firewall settings are changed. Listing names are unverified and the directory does not guarantee reachability. The companion does not change any RayLink listing settings.
 
 ## Modules
 
-The launcher opens in stock mode. The [module guide](modules/README.md) covers local packages, dependencies, the optional log-only example, preparing an existing server's layout and returning to stock. Enable only reviewed sets.
+Use **New set** to select installed packages and verify dependencies. The [module guide](modules/README.md) covers the optional log-only example and filesystem layout. Enable only reviewed sets.
 
 ## Development
+
+Run `git submodule update --init` to obtain the pinned server scripts before running checks.
 
 Windows, .NET 8 SDK, PowerShell 7 and Node 22+ for directory checks. Run `dotnet run --project launcher/checks`, `./launcher/checks/Advertise.Tests.ps1`, `node --test launcher/directory/worker.test.mjs` and `./launcher/build.ps1`. The capture executable checks the ZoneM handoff without running Anomaly. For a private full install check use `dotnet run --project launcher/checks -- --install SOURCE_EXE NEW_DIRECTORY ZIP_PATH`. Use a dash for ZIP_PATH to download it. The ZIP and game files are never bundled.
 

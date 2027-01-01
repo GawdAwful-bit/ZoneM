@@ -1,0 +1,123 @@
+[
+  {
+    "path": "scripts/coop_srv_dedicated.script",
+    "before": "7A3AAF3512F93C3A965FFD1C655D6BDA044C33529DB51A05A1D45F12AF6190DB",
+    "after": "C1DF7FCBCB763EE9C635EBDA1A7B0451052D857925C124EF4268FCD2C03D58FB",
+    "edits": [
+      {
+        "at": 178,
+        "remove": 2,
+        "add": [
+          "\t\tif api.dedicated_new_world() then",
+          "\t\t\tif not new_world_settings() then",
+          "\t\t\t\tprintf(\"! [coop] dedicated: no axr_main.config, the new world starts without its settings\")",
+          "\t\t\tend",
+          "\t\t\t-- An unstaged -coop_new receives its fallback record at the first update.",
+          "\t\t\t-- Only mark records created by this dedicated process, never imported saves.",
+          "\t\t\tRegisterScriptCallback(\"actor_on_first_update\", function()",
+          "\t\t\t\tlocal r = record()",
+          "\t\t\t\tif not r then return end",
+          "\t\t\t\tr.world.story = false",
+          "\t\t\t\tr.values[\"c|coop_world_server\"] = record_value(\"c|coop_world_server\", \"1\") or \"1\"",
+          "\t\t\t\tr.values[\"c|coop_split_levels\"] = record_value(\"c|coop_split_levels\", \"1\") or \"1\"",
+          "\t\t\tend)"
+        ]
+      },
+      {
+        "at": 177,
+        "remove": 0,
+        "add": [
+          "\t\t-- Anomaly's query also checks the previous character-creation setting on load.",
+          "\t\trawset(_G, \"IsStoryMode\", function() return false end)",
+          "\t\tif axr_main and axr_main.config then axr_main.config:w_value(\"character_creation\", \"new_game_story_mode\") end",
+          "\t\tlocal active = record()",
+          "\t\tif active and type(active.world) == \"table\" then active.world.story = false end"
+        ]
+      },
+      {
+        "at": 165,
+        "remove": 1,
+        "add": [
+          "\tif not ok or type(rec) ~= \"table\" or type(rec.world) ~= \"table\" or rec.world.story ~= false then",
+          "\t\treturn false, \"ZoneM requires a freeplay world. Keep this save separate and create a new world.\"",
+          "\tend"
+        ]
+      },
+      {
+        "at": 163,
+        "remove": 1,
+        "add": [
+          "\tif not (gs and type(gs.game_of_save) == \"function\") then return false, \"ZoneM cannot verify this world\" end"
+        ]
+      },
+      {
+        "at": 157,
+        "remove": 3,
+        "add": [
+          "-- are not carried over. ZoneM also refuses campaign and unknown worlds without rewriting them."
+        ]
+      },
+      {
+        "at": 135,
+        "remove": 1,
+        "add": [
+          "\t\tworld = { story = false, routes = w.routes, difficulty = w.difficulty, economy = w.economy },"
+        ]
+      },
+      {
+        "at": 132,
+        "remove": 0,
+        "add": [
+          "\t-- ZoneM freeplay is a property of the world, not a player preference.",
+          "\tvalues[\"w|story\"] = nil"
+        ]
+      },
+      {
+        "at": 72,
+        "remove": 4,
+        "add": [
+          "\t\tif settings.new_game_opened_routes == nil then config:w_value(\"character_creation\", \"new_game_opened_routes\") end"
+        ]
+      },
+      {
+        "at": 61,
+        "remove": 1,
+        "add": []
+      },
+      {
+        "at": 31,
+        "remove": 1,
+        "add": [
+          "local NEVER = { \"new_game_map\", \"new_game_test\", \"new_game_money\", \"new_game_loadout\", \"new_game_story_mode\" }"
+        ]
+      },
+      {
+        "at": 26,
+        "remove": 1,
+        "add": []
+      }
+    ]
+  },
+  {
+    "path": "scripts/coop_srv_storyline.script",
+    "before": "2FAD50A9871F94F3E28D771D75A3D1F3BE3FA55E2B37E0A7D2C0BFB5D0B46C1E",
+    "after": "8F9834832719293490B4E0D93528B3DEECFEDBDE7014C65FE7E503339406CEB2",
+    "edits": [
+      {
+        "at": 999,
+        "remove": 0,
+        "add": [
+          "\t-- ZoneM: both a Lua task request and the engine's task give reach this gate.",
+          "\t-- Anomaly marks faction changes as story tasks even in freeplay. Leave them alone.",
+          "\tif is_dedicated() and type(id) == \"string\" then",
+          "\t\tif story_of_task(id) then return false end",
+          "\t\tif not (id:sub(1, 7) == \"drx_sl_\" and id:find(\"_cf_task_\", 1, true)) then",
+          "\t\t\tlocal ini = task_manager and task_manager.task_ini",
+          "\t\t\tif ini and ini:section_exist(id) and ini:r_bool_ex(id, \"storyline\", false) then return false end",
+          "\t\tend",
+          "\tend"
+        ]
+      }
+    ]
+  }
+]

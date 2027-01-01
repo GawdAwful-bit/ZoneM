@@ -1,6 +1,6 @@
 # ZoneM roadmap
 
-ZoneM connects players to ordinary RayLink servers. A host can install RayLink independently. RayLink handles gameplay, identity and persistence. There is no separate ZoneM simulation or server protocol.
+ZoneM runs Freeplay on a narrow [RayLink server fork](server/README.md). RayLink handles gameplay, identity and persistence. The launcher retains an explicit Stock RayLink choice for upstream servers.
 
 ## 1. Retire the custom server
 
@@ -19,6 +19,9 @@ ZoneM connects players to ordinary RayLink servers. A host can install RayLink i
 
 - [x] Define [local sets and packages](modules/README.md) with exact versions and deterministic dependency resolution.
 - [x] [Build separate client and server layouts](launcher/ui/Modules.cs) and pass the client layout through RayLink's native filesystem flag. Stock mode skips the module layer. The generated server command leaves world management to the operator.
+- [x] Pin the dedicated fork under server/RayLink. Make Freeplay the default. Force story off on creation and reject campaign or unverified resumes without overwriting saves. Verify the native task gate changes with [the policy checks](server/checks/freeplay.mjs). Across 652 Anomaly 1.5.3 sections, 259 non-story job definitions with repeat timers and 10 faction-change tasks passed the new filter. It rejected 245 story definitions. This is a metadata check, not a live NPC interaction.
+- [x] Verify the two [launcher edits](server/freeplay.json) reproduce the fork byte for byte. Generate matched client and server content with separate appdata. No port or game was opened.
+- [x] Start the modding client with a [local package picker](launcher/ui/ModulePicker.xaml), dependency validation, saved sets and conflict handling.
 - [x] Ship a disabled [log-only example](modules/packages/zonem_example/gamedata/scripts/zonem_example.script). The [launcher checks](launcher/checks/Program.cs) cover mismatched dependencies, cycles, conflicts, modified layouts and stock fallback. Built the example layout over the real installed files. Script execution inside RayLink was outside this check.
 
 ## 4. Distribution and server-specific work

@@ -11,7 +11,9 @@ namespace ZoneM;
 public static class Modules
 {
     public const string Stock = "Stock RayLink";
+    public const string Zone = "ZoneM Freeplay";
     public sealed record Layout(string File, string Fingerprint, string[] Packages);
+    public sealed record Choice(string Id, string Version, string Dependencies);
     sealed record Package(string Id, string Version, Dictionary<string,string>? Requires);
     static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
         { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
@@ -25,8 +27,8 @@ public static class Modules
     public static string[] Choices(string root)
     {
         var sets = Path.Combine(root, "sets");
-        if (!Directory.Exists(sets)) return [Stock];
-        return [Stock, ..Directory.EnumerateFiles(sets, "*.json").Select(f => Path.GetFileNameWithoutExtension(f))
+        if (!Directory.Exists(sets)) return [Zone, Stock];
+        return [Zone, Stock, ..Directory.EnumerateFiles(sets, "*.json").Select(f => Path.GetFileNameWithoutExtension(f))
             .Where(Valid).Order(StringComparer.Ordinal)];
     }
 
@@ -56,19 +58,62 @@ public static class Modules
         return SHA256.HashData(source);
     }
 
-    public static Layout Build(string root, string set, string baseLayout)
+    public static IEnumerable<Choice> Installed(string root)
     {
-        if (!Valid(set)) throw new InvalidDataException("Choose a local module set.");
+        var packages = Path.Combine(root, "packages");
+        if (!Directory.Exists(packages)) yield break;
+        Physical(root);
+        Physical(packages);
+        foreach (var dir in Directory.EnumerateDirectories(packages).Order(StringComparer.Ordinal))
+        {
+            Physical(dir);
+            var p = Read<Package>(Path.Combine(dir, "module.json"));
+            if (!Valid(p.Id) || p.Id != Path.GetFileName(dir)) throw new InvalidDataException("Incorrect package ID in " + dir);
+            yield return new(p.Id, p.Version, string.Join(", ", (p.Requires ?? []).Select(d => $"{d.Key} {d.Value}")));
+        }
+    }
+
+    public static Layout CreateSet(string root, string name, IEnumerable<Choice> selected, string baseLayout)
+    {
+        if (!Valid(name)) throw new InvalidDataException("Start with a lowercase letter. Use up to 40 lowercase letters, digits, underscores or hyphens.");
+        var specs = selected.ToDictionary(c => c.Id, c => c.Version);
+        if (specs.Count == 0) throw new InvalidDataException("Choose at least one module.");
+        Physical(root);
+        var sets = Directory.CreateDirectory(Path.Combine(root, "sets")).FullName;
+        Physical(sets);
+        var target = Path.Combine(sets, name + ".json");
+        if (File.Exists(target)) throw new IOException("That set already exists. Choose another name.");
+        var layout = Build(root, name, baseLayout, specs);
+        var temp = Path.Combine(sets, Guid.NewGuid() + ".tmp");
+        try
+        {
+            File.WriteAllText(temp, JsonSerializer.Serialize(specs, Json));
+            File.Move(temp, target);
+        }
+        finally { File.Delete(temp); }
+        return layout;
+    }
+
+    public static Layout Build(string root, string set, string baseLayout) => Build(root, set, baseLayout, null);
+    public static Layout Server(string root, string set, string baseLayout) => Build(root, set, baseLayout, null, true);
+
+    static Layout Build(string root, string set, string baseLayout, Dictionary<string,string>? specs, bool server = false)
+    {
+        if (set != Zone && !Valid(set)) throw new InvalidDataException("Choose a local module set.");
         root = Path.GetFullPath(root);
         baseLayout = Path.GetFullPath(baseLayout);
         string game = Path.GetDirectoryName(baseLayout)!;
-        Physical(root);
-        Physical(Path.Combine(root, "sets"));
-        Physical(Path.Combine(root, "packages"));
         Physical(game);
         Physical(baseLayout);
-        var selected = Read<Dictionary<string,string>>(Path.Combine(root, "sets", set + ".json"));
-        if (selected.Count == 0) throw new InvalidDataException("Empty set. Use Stock RayLink.");
+        Dictionary<string,string> selected = new();
+        if (set != Zone)
+        {
+            Physical(root);
+            Physical(Path.Combine(root, "sets"));
+            Physical(Path.Combine(root, "packages"));
+            selected = specs ?? Read<Dictionary<string,string>>(Path.Combine(root, "sets", set + ".json"));
+            if (selected.Count == 0) throw new InvalidDataException("Empty set. Use ZoneM Freeplay.");
+        }
         var files = new SortedDictionary<string,string>(StringComparer.OrdinalIgnoreCase);
         var versions = new Dictionary<string,string>();
         var visiting = new HashSet<string>();
@@ -109,9 +154,18 @@ public static class Modules
         }
 
         var text = File.ReadAllText(baseLayout, Encoding.Latin1);
+        if (server)
+        {
+            // The normal client filesystem must never put the server's ghost and world in player appdata.
+            var app = new Regex(@"(?im)^([ \t]*\$app_data_root\$[ \t]*=[^;\r\n]*\|[ \t]*\$fs_root\$[ \t]*\|[ \t]*)([\w-]+)[\\/](?=[ \t]*(?:;|\r?$))");
+            if (app.Matches(text).Count != 1) throw new InvalidDataException("Choose a game-local server filesystem.");
+            if (app.Match(text).Groups[2].Value.Equals("appdata", StringComparison.OrdinalIgnoreCase))
+                text = app.Replace(text, m => m.Groups[1].Value + "appdata_zonem_server\\");
+        }
         var data = new Regex(@"(?im)^(\s*\$game_data\$\s*=[^;\r\n]*\|\s*\$fs_root\$\s*\|\s*)gamedata[\\/](?=[ \t]*(?:;|\r?$))");
         if (data.Matches(text).Count != 1) throw new InvalidDataException("Choose the original RayLink filesystem layout.");
         Include(Path.Combine(game, "gamedata"), false);
+        var fork = Freeplay.Prepare(files);
         foreach (var spec in selected.OrderBy(x => x.Key, StringComparer.Ordinal)) Resolve(spec.Key, spec.Value);
         var packages = versions.Select(x => x.Key + "@" + x.Value).ToArray();
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -120,7 +174,7 @@ public static class Modules
         foreach (var (name, path) in files)
         {
             hash.AppendData(Encoding.UTF8.GetBytes(name + "\0"));
-            hash.AppendData(digests[name] = Digest(path));
+            hash.AppendData(digests[name] = fork.TryGetValue(name, out var contents) ? SHA256.HashData(contents) : Digest(path));
         }
         var fingerprint = Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
         var directory = "zm_" + fingerprint[..20];
@@ -135,7 +189,8 @@ public static class Modules
                 {
                     var to = Path.Combine(stage, name);
                     Directory.CreateDirectory(Path.GetDirectoryName(to)!);
-                    File.Copy(path, to);
+                    if (fork.TryGetValue(name, out var script)) File.WriteAllBytes(to, script);
+                    else File.Copy(path, to);
                 }
                 Validate(stage);
                 Directory.Move(stage, output);

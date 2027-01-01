@@ -4,11 +4,13 @@ A module is a local Anomaly add-on. RayLink's own mod support handles gameplay, 
 
 ## First module
 
+The launcher starts in **ZoneM Freeplay** without optional packages. Use **New set** to open the local package folder, reload packages, select modules and save a named set. The launcher resolves exact dependencies and checks the layout before saving. Additional sets always include the freeplay policy. **Stock RayLink** bypasses it only for connecting to ordinary upstream servers.
+
 1. Put a folder named **Modules** next to ZoneM.exe, using the structure below. The launcher package already includes the optional example.
 2. Use the same RayLink build, set and package files on the server and participating clients. Start ZoneM after adding sets. Choose **example** under **Server modules**.
 3. On the server PC, click **Prepare server layout** and select the original RayLink filesystem file used by the server, such as `fsgame_server.ltx`. Use the displayed `-fsltx zm_….ltx` argument in the existing dedicated command, replacing its previous filesystem argument. Keep all other options as they were. ZoneM does not start or stop the server.
 4. On each client, choose the same set before clicking **Join server**. The optional example only writes a line to the game log when Anomaly calls `on_game_start`.
-5. To go back, select **Stock RayLink** and use the server's original filesystem argument. This restores the original file selection. It does not roll back any changes a mod makes to a world. Back up a world before introducing gameplay mods.
+5. To remove optional packages, select **ZoneM Freeplay** and prepare its matching server layout. This does not roll back any changes a mod makes to a world. Back up a world before introducing gameplay mods.
 
 ```text
 Modules/
@@ -42,6 +44,6 @@ Allowed additions are lowercase `scripts/*.script` and `configs/**/*.ltx` or `.x
 
 ## Isolation
 
-ZoneM checks for missing packages, mismatched versions, cycles, links and conflicting files. It copies the selected installation's existing gamedata and local additions into a separate `zm_<hash>` directory next to fsgame.ltx. Its generated LTX redirects only the game data path. Appdata and archives still resolve through the original layout. No package can replace a loose file in the original gamedata. As with any Anomaly mod, a new loose file can shadow a packed resource.
+ZoneM checks for missing packages, mismatched versions, cycles, links and conflicting files. It copies the selected installation's gamedata, the two verified freeplay script edits and local additions into a separate `zm_<hash>` directory. Client appdata stays in place. Preparing a server layout separates default player appdata into `appdata_zonem_server` and preserves an existing custom server directory. No package can replace a loose file in the original gamedata. A new loose file can shadow a packed resource.
 
 The same files reuse a verified layout. A changed package produces a new one. While the game and server are stopped, you can remove obsolete generated directories and matching LTX files after verifying that no launch command references them. Do not remove the original gamedata, fsgame files or appdata.

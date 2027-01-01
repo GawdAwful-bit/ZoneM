@@ -1,0 +1,78 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <SolidColorBrush x:Key="Gold" Color="#E9B562"/>
+  <SolidColorBrush x:Key="Muted" Color="#B1BCB4"/>
+  <SolidColorBrush x:Key="Panel" Color="#202623"/>
+  <SolidColorBrush x:Key="Line" Color="#353E38"/>
+  <Style TargetType="Button">
+   <Setter Property="Foreground" Value="#ECEFE9"/>
+   <Setter Property="Background" Value="#303833"/>
+   <Setter Property="Padding" Value="13,8"/>
+   <Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="Button">
+      <Border x:Name="Face" Background="{TemplateBinding Background}" CornerRadius="4"
+       BorderBrush="Transparent" BorderThickness="1" Padding="{TemplateBinding Padding}">
+       <ContentPresenter x:Name="Caption" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      </Border>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="Opacity" Value=".85"/></Trigger>
+       <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="#FADEAA"/></Trigger>
+       <Trigger Property="IsEnabled" Value="False">
+        <Setter TargetName="Face" Property="Background" Value="#303532"/>
+        <Setter TargetName="Caption" Property="TextElement.Foreground" Value="#9FA8A0"/>
+        <Setter Property="Cursor" Value="Arrow"/>
+       </Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
+  <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+   <Setter Property="Background" Value="{StaticResource Gold}"/>
+   <Setter Property="Foreground" Value="#191B16"/>
+   <Setter Property="FontWeight" Value="SemiBold"/>
+  </Style>
+  <Style TargetType="TextBox">
+   <Setter Property="Background" Value="#1B201E"/>
+   <Setter Property="Foreground" Value="#EEEFE9"/>
+   <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+   <Setter Property="CaretBrush" Value="{StaticResource Gold}"/>
+   <Setter Property="VerticalContentAlignment" Value="Center"/>
+   <Setter Property="Padding" Value="9,5"/>
+  </Style>
+  <Style TargetType="RadioButton">
+   <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+   <Setter Property="FontWeight" Value="SemiBold"/>
+   <Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
+    <Border x:Name="Tab" BorderThickness="0,0,0,2" BorderBrush="Transparent" Padding="14,9">
+     <ContentPresenter/>
+    </Border>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsChecked" Value="True">
+      <Setter TargetName="Tab" Property="BorderBrush" Value="{StaticResource Gold}"/>
+      <Setter Property="Foreground" Value="{StaticResource Gold}"/>
+     </Trigger>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tab" Property="Background" Value="#262D29"/></Trigger>
+     <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Tab" Property="Background" Value="#303832"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="ListBoxItem">
+   <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+    <Border x:Name="Row" Background="#222825" BorderThickness="3,0,0,0"
+     BorderBrush="Transparent" Margin="0,0,0,2" Padding="9,9,12,9">
+     <ContentPresenter/>
+    </Border>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="#2D3530"/></Trigger>
+     <Trigger Property="IsSelected" Value="True">
+      <Setter TargetName="Row" Property="Background" Value="#39382C"/>
+      <Setter TargetName="Row" Property="BorderBrush" Value="{StaticResource Gold}"/>
+     </Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+ </ResourceDictionary>

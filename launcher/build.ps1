@@ -16,6 +16,10 @@ foreach ($pack in $assets.project.frameworks['net8.0-windows7.0'].downloadDepend
         ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $publish "$($pack.name)-$($_.Name)") }
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Advertise.ps1'), (Join-Path $root 'README.md') -Destination $publish
+[void][IO.Directory]::CreateDirectory((Join-Path $publish 'server'))
+foreach ($file in @('README.md','coop_new_world.ltx')) {
+    Copy-Item -LiteralPath (Join-Path $root "server/$file") -Destination (Join-Path $publish "server/$file")
+}
 foreach ($file in @('README.md', 'sets/example.json', 'packages/zonem_example/module.json',
         'packages/zonem_example/gamedata/scripts/zonem_example.script')) {
     $target = Join-Path $publish "Modules/$file"
