@@ -4,11 +4,13 @@
 
 ZoneM is an experimental multiplayer server and mod framework for S.T.A.L.K.E.R. Anomaly. The network service runs headlessly. Shared NPCs and mutants require a separate Anomaly game process per active map on the server PC. Those workers still need Windows and DX11. Nobody has to host from a player character.
 
-**[Windows x64 playtest guide](docs/playtest.md)** · [Download ZoneM 0.6.1](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.6.1-playtest.1)
+**[Windows x64 playtest guide](docs/playtest.md)** · [Download ZoneM 0.6.5](https://github.com/GawdAwful-bit/ZoneM/releases/tag/v0.6.5-playtest.1)
 
 Use matching clients and server. In an installed 0.3 or newer launcher, close Anomaly and choose **Refresh** then **Update**. For a fresh installation, extract the launcher ZIP and drop a clean Anomaly 1.5.3 executable or complete official archive onto the launcher. Import your own invite in **Private**, or select a listed game under **Internet**. Servers are private by default.
 
 Hosts can enable [shared simulation](docs/setup-worker.md), [Garbage travel](docs/simulation.md#cordon-and-garbage) and NPC attacks. The server tracks supported player state and checkpoints native worlds. Try PM firing and reloads, [targeted first aid](docs/playtest.md#playing-together) and [contested stock loot](docs/loot.md). Use disposable characters. Shared inventory is partial and independent map workers cannot yet migrate a whole squad. Quests, camps and player stashes remain incomplete. See the [release evidence and limitations](docs/releases.md).
+
+The [core roadmap](ROADMAP.md#release-scope) distinguishes the signed Windows playtest from later development work. The experiments on `main` require their own matched builds and disposable worlds.
 
 ## Development server and tests
 

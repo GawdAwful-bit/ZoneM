@@ -1,6 +1,6 @@
 # Host-owned Anomaly simulation
 
-This is a development build. The signed 0.5 release still uses client observations for named characters and cannot join a server running this protocol.
+This guide covers the development branch. Use the [Windows playtest guide](playtest.md) and [release notes](releases.md) for the signed packages. Keep the launcher, game scripts and server on the same build.
 
 ## Who owns the world
 
@@ -24,9 +24,9 @@ Set `simulationGame=D:\ZoneM-World` in the host's private `server.cfg`. Run the 
 
 Optionally provision a second worker in a separate directory with the same setup command. Set `garbageGame=D:\ZoneM-Garbage` in addition to `simulationGame=D:\ZoneM-World`. Leave the optional path blank for a Cordon-only host. Both installations must have their own writable files. The client needs no extra installation.
 
-Anomaly still loads each map. The launcher keeps the same authenticated connection alive during the load. The server checks the last accepted position against the two known crossings and selects the landing point from stock game data. It starts Garbage on the first crossing or when restoring a character saved there. Subsequent arrivals reuse that process. The server saves the destination and sends a fresh view of nearby players. A failed transfer leaves the character at the source. Both maps stay resident until shutdown.
+Anomaly still loads each map. The launcher keeps the same authenticated connection alive during the load. The server checks the last accepted position against the two known crossings and selects the landing point from stock game data. It starts Garbage on the first crossing or when restoring a character saved there. Subsequent arrivals reuse that process. The server saves the destination and sends a fresh view of nearby players. A failed transfer leaves the character at the source. When the [worker limit](zone-capacity.md) is reached, eligible empty maps can be saved and unloaded. Occupied maps stay resident.
 
-This is a first step toward one persistent world. Each process still has its own underlying ALife simulation. Only its assigned map is published. Cross-map squad migration, shared quest state, global NPC identity and persistence of worker worlds are unresolved. A full server restart restores player positions but generates fresh populations. Geometry checks currently use Cordon data only.
+Each process still has its own ALife simulation and publishes its assigned map. With `persistSimulation=true`, the server [checkpoints the native worlds](worker-saves.md) on a schedule and at clean shutdown. Characters and supported gear use the server database. Players do not choose a save slot. The [squad authority experiments](squad-world-checkpoint.md) transfer ownership between stopped workers. They do not merge two occupied maps or reconcile general quest state.
 
 ## Repeatable test
 
@@ -54,14 +54,15 @@ One PC ran two independent DX11 player games and a third DX11 process for Anomal
 
 ## Current limits
 
-- Only Cordon and the optional Garbage map are supported. Other exits are outside the multiplayer session.
+- Cordon and Garbage are the initial playtest scope. Additional workers and geometry can be configured on the development branch. [Recorded native crossings](portal-prerequisite.md) cover only part of the [map catalogue](catalogue.md).
 - The host sends poses, health, visual references and targets. Rendered models have limited animation coverage. Dialogue, trade, quests and replica collisions are still missing.
-- The server checks the shot direction from an engine fire callback against approximate body bounds. It optionally checks static Cordon geometry. The host game processes damage. Spread, bullet travel, penetration, equipment and hit zones do not have full fidelity. Player weapon reports are trusted. Anomaly attributes these hits to the simulation actor. Enemies cannot yet independently perceive, target or damage each connected player.
-- Use within 2.5 metres opens the [host-backed item list](loot.md). Equipment, quest items, hunting-kit bonuses, dropped weapons and exact item metadata remain incomplete. Player inventory survives process replacement only through an appropriate native save. Use disposable sessions.
+- The server checks weapon reports and the native fire ray against approximate body bounds and available static geometry. [Magazine checks](shot-policy.md) still rely on observations from the player game. The host applies damage. Ballistic travel, penetration, hit zones and equipment effects remain incomplete.
+- With `npcCombat=true`, [native enemies can target individual players](targeting.md) through temporary host objects. This experimental mode defaults to eight simultaneous targets per worker. [Range trials](gunman-range.md) have inconsistent results, and the [32-target check](target-capacity.md) measures readiness and cleanup only.
+- Use within 2.5 metres opens the [host-backed item list](loot.md). Equipment, quest items, hunting-kit bonuses, dropped weapons and exact item metadata remain incomplete. The server [restores supported inventory](inventory.md) across restarts. Unsupported items and ordinary local changes can still be lost. Use disposable sessions.
 
 ## Hit reactions
 
-The host increments a per-creature impact counter on native damage callbacks. New attachments take their first counter as a baseline. A newer counter on a living replica starts its local stock hit motion, temporarily holds gait changes and then resumes the latest requested locomotion cycle. This avoids treating slow bleeding or duplicate samples as a new shot. Several hits between two observations can coalesce. A lethal update takes priority over a flinch.
+The host increments a per-creature impact counter on native damage callbacks. New attachments take their first counter as a baseline. A newer counter can trigger a verified stock cycle or a [directional hit effect](creature-hit-fx-flow.md). The effect overlays the current gait. A cycle temporarily takes over before locomotion resumes. If neither is available the replica continues its movement. This avoids treating slow bleeding or duplicate samples as a new shot. Several hits between two observations can coalesce. A lethal update takes priority over a flinch.
 
 Use the native playtest command with `--bandit --reactions` or `--mutant --reactions`. The mutant check prefers a living dog in the host's native population. The harness measures the head bone relative to the root on both clients. A hit on another bandit in the same group is checked against the actual host target.
 
