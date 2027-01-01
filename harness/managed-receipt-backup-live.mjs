@@ -7,6 +7,7 @@ import { parseArgs } from 'node:util';
 import { backupManagedReceiptBundle, restoreManagedReceiptBundle } from '../dedicated/backup.mjs';
 import { run } from '../dedicated/server.mjs';
 import { provisionWorker } from '../dedicated/worker.mjs';
+import { openStoryWorld } from '../src/migration.mjs';
 import { createSquadPublication } from '../src/squad-publication.mjs';
 import { attachSquadPopulation } from './squad-publication.mjs';
 import { enrolledSquad } from './squad-roster-live.mjs';
@@ -152,6 +153,32 @@ function sealed(directory, root, observed) {
   } finally { db.close(); }
 }
 
+function seedFingerprint(directory) {
+  const db = new DatabaseSync(worldPath(directory), { readOnly: true, timeout: 250 });
+  try {
+    const schema = db.prepare("SELECT type FROM main.sqlite_schema WHERE name='squad_seed_fence'").get();
+    if (!schema) return;
+    requireEvidence(schema.type === 'table', 'Invalid stored squad seed table');
+    const rows = db.prepare(`SELECT slot, version, CASE WHEN length(CAST(catalogue AS BLOB)) <= ?
+      THEN catalogue END AS catalogue FROM main.squad_seed_fence LIMIT 2`).all(16 * 1024 * 1024);
+    const [row] = rows;
+    requireEvidence(rows.length === 1 && row.slot === 1 && row.version === 1 && typeof row.catalogue === 'string',
+      'Invalid stored squad seed metadata');
+    return fingerprint(row.catalogue);
+  } finally { db.close(); }
+}
+
+function verifySeed(directory, expected) {
+  const actual = seedFingerprint(directory);
+  requireEvidence(actual === expected, 'Stored squad seed catalogue changed across backup or restore');
+  if (!actual) return;
+  // Reuse normal managed startup validation in the stopped disposable world.
+  // Bundle files are only opened read-only and never passed to openStoryWorld.
+  const story = openStoryWorld(worldPath(directory), { squadTracking: true });
+  story.close();
+  requireEvidence(seedFingerprint(directory) === expected, 'Story-world reopen changed the stored squad seed catalogue');
+}
+
 export async function runManagedReceiptBackupLive({ live, source: sourcePath, root: rootPath, port }, {
   start = run, timeoutMs = 120_000, signal = new AbortController().signal,
 } = {}) {
@@ -178,24 +205,31 @@ export async function runManagedReceiptBackupLive({ live, source: sourcePath, ro
     report.original = await session(original, originalWorker, { enrollment: true });
     report.originalSeal = sealed(original, originalWorker, report.original);
     report.steps.push('original enrolled and sealed');
+    const seed = seedFingerprint(original);
+    verifySeed(original, seed);
+    if (seed) report.seedCatalogueSha256 = seed;
     signal.throwIfAborted();
     await backupManagedReceiptBundle(original, bundle);
     const manifest = JSON.parse(read(join(bundle, 'bundle.json'), 65536));
     const binding = manifest.squadWorkers?.[level];
     requireEvidence(binding?.world === report.original.owner.world && binding.directory === report.original.owner.directory &&
       manifest.workers[level].manifest.sha256 === report.originalSeal.shutdownHash, 'Bundle does not match the original sealed squad world');
+    requireEvidence(seedFingerprint(bundle) === seed, 'Stored squad seed catalogue changed in the sealed bundle');
     report.steps.push('sealed bundle verified');
     signal.throwIfAborted();
     await restoreManagedReceiptBundle(original, bundle, restored, source);
     const status = JSON.parse(read(join(restored, 'managed-receipts-restored.json')));
     requireEvidence(status.squadTracking && status.worldId === manifest.worldId, 'Restore changed the server world identity');
     report.worldId = status.worldId;
+    verifySeed(restored, seed);
     configure(restored, `workers/${level}`, port, false);
     report.restored = await session(restored, restoredWorker, { enrollment: false, baseline: report.original });
     report.restoredSeal = sealed(restored, restoredWorker, report.restored);
     requireEvidence(report.restoredSeal.shutdownHash !== report.originalSeal.shutdownHash &&
       sealed(original, originalWorker, report.original).shutdownHash === report.originalSeal.shutdownHash,
     'Restored worker must commit a new generation and leave the original seal intact');
+    requireEvidence(seedFingerprint(original) === seed && seedFingerprint(restored) === seed,
+      'Using the restored worker changed the stored squad seed catalogue');
     report.steps.push('restored roster verified and sealed');
     report.passed = true;
     return report;

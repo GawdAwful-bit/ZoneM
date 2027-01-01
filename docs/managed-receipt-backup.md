@@ -21,6 +21,19 @@ For a world with `squadTracking=true`, backup requires exactly one stable squad-
 
 Restore compares the recorded bindings with the copied SQLite rows before provisioning. It changes the directory identity in the restored `squad_workers` row to the freshly provisioned directory and preserves its level and stable world ID. Squad registrations, ownership revisions, member records and recorded deaths remain in the same restored world database. When `managed-receipts-restored.json` reports `squadTracking: true`, keep `squadTracking=true` in the restored server configuration. The backup validates the saved generation and directory binding. It does not examine live native squad behavior or merge a squad into a different world.
 
+### Common-seed catalogues
+
+A stored `squad_seed_fence` catalogue is part of the copied world SQLite file. The directory rebind leaves the catalogue and its stable world IDs intact, including verified retired branches that have no bundled worker directory. Start the restored story world with squad tracking enabled and omit seed input. The existing startup validation checks that every catalogue branch still resolves and that each cohort matches the current authority. In the two-worker fixture, the ordinary publication gate suppressed a reminted untagged clone of a known seed slot and accepted the tagged member only from the restored owner. Ordinary native rows remained visible. The adoption fixture also retained the old retired slot fence and the receiver's recorded casualty.
+
+The world SQLite checksum detects removal or alteration of the catalogue after the bundle was written. The standalone backup and restore commands do not independently validate the catalogue's semantics against squad authority. An already inconsistent source can therefore produce a checksummed bundle that fails managed story startup. The private trial harness checks the catalogue on both stopped worlds and rejects a malformed or unbound seed before using the restored worker. [Stored seed format](squad-seed-store.md) · [Trial verification](managed-receipt-backup-live.md)
+
+The catalogue follow-up passed all 25 focused tests with fixtures only.
+
+```powershell
+$env:TEMP = $env:TMP = 'E:\ZoneM\.local\temp98'
+node --test --test-concurrency=1 test/managed-receipt-backup.test.mjs test/managed-receipt-backup-live.test.mjs test/managed-squad-checkpoint-backup.test.mjs test/squad-seed-store.test.mjs
+```
+
 ## Reference decisions and verification
 
 - CoP PvP commits ownership before sending the event. Its separate ALife save loader re-registers saved native IDs inside the restored registry, and its match migration function is a stub. ZoneM keeps the saved worker and its existing authoritative world together when updating the directory binding. [Ownership event](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/xrServer_process_event_ownership.cpp) · [ALife loader](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/alife_storage_manager.cpp#L104-L124) · [Migration](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/xrServer_perform_migration.cpp)

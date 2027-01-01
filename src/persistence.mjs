@@ -382,6 +382,13 @@ export function openWorld(db) {
         if(blocked.includes(section))continue;
         const held=holdings?.get(section);
         if(!held || !Number.isSafeInteger(units) || units<0 || units>100000)continue;
+        // After a reconnect the native bag can still contain the already
+        // debited food. Never establish a depletion baseline above the ledger.
+        if(units>held && singleUseFood.includes(section)) {
+          offers.delete(section);
+          settling.add(section);
+          continue;
+        }
         if(settling.has(section)) {
           if(units>held)continue;
           settling.delete(section);

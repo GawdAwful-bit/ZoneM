@@ -7,6 +7,7 @@ import test from 'node:test';
 import { backupManagedReceiptBundle, restoreManagedReceiptBundle } from '../dedicated/backup.mjs';
 import { openManagedReceiptRuntime } from '../dedicated/receipt-runtime.mjs';
 import { openSquadAuthority, squadCheckpointSeal } from '../src/squad-authority.mjs';
+import { openSquadSeedFence } from '../src/squad-seed-store.mjs';
 import { openStore } from '../src/store.mjs';
 
 const cordon = 'l01_escape', garbage = 'l02_garbage';
@@ -118,6 +119,18 @@ function changeBundleWorld(bundle, mutate) {
 
 test('settled whole-world adoption rebinds only the active worker and preserves historical identities', async t => {
   const f = await fixture(t);
+  const section = 'sim_default_stalker_0';
+  const seed = { branches: [f.source.worker,f.destination.worker], cohorts:[first,second].map((squad,index)=>({
+    group:squad.id, roster:squad.members.map((member,slot)=>({member,engineId:100+index*2+slot,section})),
+  })) };
+  const originalAuthority = openSquadAuthority(f.world);
+  let catalogue;
+  try {
+    catalogue = withDb(f.world,db=>{
+      openSquadSeedFence(db,originalAuthority,seed);
+      return db.prepare('SELECT catalogue FROM squad_seed_fence').get().catalogue;
+    });
+  } finally { originalAuthority.close(); }
   const before = withDb(f.world,snapshot);
   await backupManagedReceiptBundle(f.server,f.bundle);
   await restoreManagedReceiptBundle(f.server,f.bundle,f.restored,f.game);
@@ -138,6 +151,16 @@ test('settled whole-world adoption rebinds only the active worker and preserves 
     assert.equal(authority.revision(first.id,f.destination.worker),2);
     assert.deepEqual([...authority.observeRoster(second.id,f.destination.worker,[]).dead],[second.commander]);
     assert.throws(()=>authority.register(outsider,f.source.worker),/reserved or retired/);
+    withDb(path,db=>{
+      const reopened = openSquadSeedFence(db,authority);
+      const row = { id:'e100_9', kind:'s', section };
+      const proof = { group:first.id, member:first.commander };
+      assert.equal(reopened.permits(f.source.worker,row,proof),false);
+      assert.equal(reopened.permits(f.source.worker,row,{untracked:true}),false,
+        'the retired native slot must stay fenced even after losing its lifetime and tags');
+      assert.equal(reopened.permits(f.destination.worker,row,proof),true);
+      assert.equal(db.prepare('SELECT catalogue FROM squad_seed_fence').get().catalogue,catalogue);
+    });
   } finally { authority.close(); }
 });
 

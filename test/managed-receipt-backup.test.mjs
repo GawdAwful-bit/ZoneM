@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -8,10 +8,13 @@ import { test } from 'node:test';
 import { backupManagedReceiptBundle, backupWorkerBundle, backupWorld, restoreManagedReceiptBundle,
   restoreWorkerBundle, restoreWorld } from '../dedicated/backup.mjs';
 import { openManagedReceiptRuntime } from '../dedicated/receipt-runtime.mjs';
+import { attachSquadPopulation } from '../harness/squad-publication.mjs';
+import { openStoryWorld } from '../src/migration.mjs';
 import { openReceiptJournal, receiptClaimLine } from '../src/receipt-journal.mjs';
 import { openStore } from '../src/store.mjs';
 import { cordonSpawn } from '../src/world.mjs';
 import { openSquadAuthority } from '../src/squad-authority.mjs';
+import { openSquadSeedFence } from '../src/squad-seed-store.mjs';
 
 const level = 'l01_escape';
 const epoch = '1'.padStart(29, '0');
@@ -26,8 +29,12 @@ function write(root, name, data) {
 }
 
 function fixture(t, { reply = 'positive', seal = true, trackSquads = false } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'zonem-managed-receipt-backup-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const temp = realpathSync(tmpdir());
+  const root = mkdtempSync(join(temp, 'zonem-managed-receipt-backup-'));
+  t.after(() => {
+    assert.equal(dirname(realpathSync(root)), temp);
+    rmSync(root, { recursive: true, force: true });
+  });
   const game = join(root, 'stock'), source = join(root, 'server'), host = join(source, 'worker');
   const worldPath = join(source, 'world.sqlite');
   const io = join(host, 'appdata', 'zonem'), saves = join(host, 'appdata', 'zonem_saves');
@@ -85,6 +92,116 @@ function fixture(t, { reply = 'positive', seal = true, trackSquads = false } = {
   } finally { try { store.close(); } finally { runtime.close(); } }
   return { root, game, source, host, worldPath, io, manifest, bundle, target, characterId, worldId, grant, squad, squadWorker };
 }
+
+const garbage = 'l02_garbage';
+const copyEpoch = '2'.padStart(29, '0');
+const stockSection = 'sim_default_stalker_0';
+
+function seededFixture(t) {
+  const f = fixture(t, { trackSquads: true });
+  const clone = join(f.source, 'clone'), io = join(clone, 'appdata', 'zonem');
+  const saves = join(clone, 'appdata', 'zonem_saves');
+  const config = join(f.source, 'server.cfg');
+  writeFileSync(config, readFileSync(config, 'utf8') + 'garbageGame=clone\n');
+  write(clone, '.zonem-host', 'Fixture provision');
+  const runtime = openManagedReceiptRuntime(f.worldPath);
+  try {
+    const binding = runtime.forWorker(garbage, clone);
+    assert.equal(binding.workerOptions.recoverReceipts({ dir: io, level: garbage }), true);
+    assert.equal(binding.workerOptions.authorizeBoot({ level: garbage, epoch: copyEpoch }), true);
+    const stem = `zonem_${garbage}_${'c'.repeat(32)}`;
+    function save(ext) {
+      const data = Buffer.from(stem + ext);
+      write(saves, stem + ext, data);
+      return { size: data.length, sha256: createHash('sha256').update(data).digest('hex') };
+    }
+    for (const [file, data] of Object.entries({ 'worker-level.txt': garbage + '\n', 'worker-epoch.txt': copyEpoch + '\n',
+      'squad-epoch.txt': copyEpoch + '\n', 'quit.txt': `save ${stem}\n`, 'worker-saved.txt': `${stem} marshal\n` }))
+      write(io, file, data);
+    write(saves, `zonem-${garbage}.json`, JSON.stringify({ version: 1, level: garbage, stem,
+      ...save('.scop'), companion: save('.scoc') }) + '\n');
+    binding.sealShutdown({ dir: io, receiptEpoch: copyEpoch, child: { exitCode: 0, signalCode: null } });
+  } finally { runtime.close(); }
+  const authority = openSquadAuthority(f.worldPath), db = new DatabaseSync(f.worldPath);
+  try {
+    const cloneWorker = authority.worker(garbage, clone);
+    openSquadSeedFence(db, authority, {
+      branches: [f.squadWorker, cloneWorker],
+      cohorts: [{ group: f.squad.id, roster: f.squad.members.map((member, index) => ({
+        member, engineId: 18 + index, section: stockSection, lifetime: `e${18 + index}_1`,
+      })) }],
+    });
+    return { ...f, cloneWorker, catalogue: db.prepare('SELECT catalogue FROM squad_seed_fence').get().catalogue };
+  } finally { try { db.close(); } finally { authority.close(); } }
+}
+
+function catalogueAt(path) {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try { return db.prepare('SELECT catalogue FROM squad_seed_fence').get().catalogue; }
+  finally { db.close(); }
+}
+
+test('managed restore retains the common-seed catalogue and fences reminted NPCs after ordinary story-world reopen', async t => {
+  const f = seededFixture(t);
+  await backupManagedReceiptBundle(f.source, f.bundle);
+  await restoreManagedReceiptBundle(f.source, f.bundle, f.target, f.game);
+  const restored = join(f.target, 'world.sqlite');
+  for (const path of [f.worldPath, join(f.bundle, 'world.sqlite'), restored])
+    assert.equal(catalogueAt(path), f.catalogue);
+  assert.throws(() => openStoryWorld(restored), /Enable squadTracking/);
+  const story = openStoryWorld(restored, { squadTracking: true });
+  const workers = new Map([[level, f.squadWorker], [garbage, f.cloneWorker]]);
+  const views = [];
+  try {
+    for (const [map, worker] of workers) {
+      const root = join(f.target, 'workers', map);
+      const boot = map === level ? '3'.padStart(29, '0') : '4'.padStart(29, '0');
+      const pop = attachSquadPopulation({ forWorker: () => story.forWorker(map, root, boot).squadBinding },
+        { ...worker, epoch: boot });
+      views.push(pop);
+      const proof = `${f.squad.id}:${f.squad.commander}:${f.squad.commander}:${f.squad.members.join(',')}`;
+      const frame = (sequence, id, tag) => `${sequence} squad-v1 ${boot}\n` +
+        `n ${id} 0 0 1 0 1 s ${stockSection} actors/model - squad=${tag}\n` +
+        `n e200_1 0 0 2 0 1 s ${stockSection} actors/model - squad=-\nEND\n`;
+      assert.equal(pop.ingest(frame(1, 'e18_99', '-'), 100), true);
+      assert.equal(pop.get('e18_99', 100), undefined, 'a reminted, untagged seed slot must fail closed');
+      assert.ok(pop.get('e200_1', 100), 'ordinary stock population remains visible');
+      assert.equal(pop.ingest(frame(2, 'e18_99', proof), 200), true);
+      assert.equal(Boolean(pop.get('e18_99', 200)), map === level, 'only the original world may publish this squad');
+    }
+  } finally {
+    for (const pop of views) pop.close();
+    story.close();
+  }
+  assert.equal(catalogueAt(restored), f.catalogue);
+});
+
+test('managed restore rejects a stripped catalogue through the world SQLite checksum', async t => {
+  const f = seededFixture(t);
+  await backupManagedReceiptBundle(f.source, f.bundle);
+  const db = new DatabaseSync(join(f.bundle, 'world.sqlite'));
+  try { db.exec('DROP TABLE squad_seed_fence'); } finally { db.close(); }
+  await assert.rejects(restoreManagedReceiptBundle(f.source, f.bundle, f.target, f.game), /checksum mismatch/i);
+  assert.equal(existsSync(f.target), false);
+  assert.equal(catalogueAt(f.worldPath), f.catalogue);
+});
+
+test('restored story startup rejects a retained roster that no longer matches authority', async t => {
+  const f = seededFixture(t);
+  await backupManagedReceiptBundle(f.source, f.bundle);
+  await restoreManagedReceiptBundle(f.source, f.bundle, f.target, f.game);
+  const restored = join(f.target, 'world.sqlite');
+  const incomplete = JSON.parse(catalogueAt(restored));
+  incomplete.cohorts[0].roster.pop();
+  const divergent = JSON.stringify(incomplete);
+  const db = new DatabaseSync(restored);
+  try { db.prepare('UPDATE squad_seed_fence SET catalogue=? WHERE slot=1').run(divergent); }
+  finally { db.close(); }
+  assert.throws(() => openStoryWorld(restored, { squadTracking: true }), /Common-seed roster or current owner is missing/);
+  assert.equal(catalogueAt(restored), divergent);
+  assert.equal(catalogueAt(join(f.bundle, 'world.sqlite')), f.catalogue);
+  assert.equal(catalogueAt(f.worldPath), f.catalogue);
+});
 
 test('restored tracked workers keep the original squad world and can recover a receipt', async (t) => {
   const f = fixture(t, { trackSquads: true });

@@ -13,6 +13,8 @@ The first server stops cleanly and seals the worker. The harness uses the normal
 
 On success, `report.json` records the source and restored observations and shutdown seals. The run also keeps `original`, `sealed-bundle`, and `restored` for inspection. Each observation is bounded to two minutes. If the stock population changes, a full three-member roster never comes online, or a seal or owner check fails, the trial reports failure and uses the managed shutdown path for any started server. Logs and the private worker mailboxes remain in the run directory.
 
+When a fixture supplies a stored common-seed catalogue, the harness validates it through the ordinary story-world opener while each worker is stopped. It compares the catalogue fingerprint across the source, sealed bundle and restored database before launching the second worker, then checks it again after shutdown. The report includes `seedCatalogueSha256` when a catalogue was present. The default single-worker native command does not create a common seed. The seeded tests install one from their disposable authority fixtures. [Stored squad seed](squad-seed-store.md)
+
 The trial runs one native world at a time and uses no player clients or loot commands. It exercises the three receipt-aware databases and the sealed restore path. It does not create a pending native loot claim, test concurrent publication, or import a group into a different native world. The isolated backup tests exercise recovery of a retained receipt. [Managed backup behavior](managed-receipt-backup.md) · [Automatic squad enrollment](squad-publication.md#automatic-enrollment)
 
 ## References and evidence

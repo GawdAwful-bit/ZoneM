@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { openManagedReceiptRuntime } from '../dedicated/receipt-runtime.mjs';
 import { loadConfig } from '../dedicated/server.mjs';
 import { runManagedReceiptBackupLive } from '../harness/managed-receipt-backup-live.mjs';
 import { openSquadAuthority } from '../src/squad-authority.mjs';
+import { openSquadSeedFence } from '../src/squad-seed-store.mjs';
 import { openStore } from '../src/store.mjs';
 
 const level = 'l01_escape';
@@ -21,9 +23,13 @@ function write(root, name, data) {
   writeFileSync(path, data);
 }
 
-function fixture(t, { drift = false } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'zonem-backup-live-fixture-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+function fixture(t, { drift = false, seeded = false, corruptSeed } = {}) {
+  const temp = realpathSync(tmpdir());
+  const dir = mkdtempSync(join(temp, 'zonem-backup-live-fixture-'));
+  t.after(() => {
+    assert.equal(dirname(realpathSync(dir)), temp);
+    rmSync(dir, { recursive: true, force: true });
+  });
   const game = join(dir, 'Game'), root = join(dir, 'run');
   write(game, 'bin/AnomalyDX11.exe', 'Never executed');
   write(game, 'db/base.db0', 'Fixture archive');
@@ -50,8 +56,17 @@ function fixture(t, { drift = false } = {}) {
     assert.equal(binding.workerOptions.recoverReceipts({ dir: io, level, checkpoint }), true);
     assert.equal(binding.workerOptions.authorizeBoot({ level, epoch }), true);
     const owner = authority.worker(level, worker);
-    if (original) authority.register(squad, owner);
-    else assert.equal(authority.revision(squad.id, owner), 1);
+    if (original) {
+      authority.register(squad, owner);
+      if (seeded) {
+        const db = new DatabaseSync(config.database);
+        try {
+          openSquadSeedFence(db, authority, { branches: [owner], cohorts: [{ group: squad.id,
+            roster: squad.members.map((member, index) => ({ member, engineId: 21 + index,
+              section: 'sim_default_stalker_0', lifetime: `e${21 + index}_1` })) }] });
+        } finally { db.close(); }
+      }
+    } else assert.equal(authority.revision(squad.id, owner), 1);
     write(io, 'worker-level.txt', `${level}\n`);
     write(io, 'worker-epoch.txt', `${epoch}\n`);
     write(io, 'squad-epoch.txt', `${epoch}\n`);
@@ -82,6 +97,10 @@ function fixture(t, { drift = false } = {}) {
         rmSync(lock);
         binding.sealShutdown({ dir: io, receiptEpoch: epoch, child: { exitCode: 0, signalCode: null } });
       } finally { try { authority.close(); } finally { try { store.close(); } finally { runtime.close(); } } }
+      if (original && corruptSeed) {
+        const db = new DatabaseSync(config.database);
+        try { db.exec(corruptSeed); } finally { db.close(); }
+      }
       events.push(original ? 'stop original' : 'stop restored');
       active = false;
     } };
@@ -90,7 +109,7 @@ function fixture(t, { drift = false } = {}) {
 }
 
 test('native trial orchestrates clean backup and rebind, observes the original squad with enrollment disabled', async (t) => {
-  const f = fixture(t);
+  const f = fixture(t, { seeded: true });
   const report = await runManagedReceiptBackupLive({ live: true, source: f.game, root: f.root, port: 25478 },
     { start: f.start, timeoutMs: 1500 });
   assert.equal(report.passed, true);
@@ -99,7 +118,24 @@ test('native trial orchestrates clean backup and rebind, observes the original s
   assert.notEqual(report.original.owner.directory, report.restored.owner.directory);
   assert.notEqual(report.original.epoch, report.restored.epoch);
   assert.deepEqual(report.restored.roster, squad);
+  assert.match(report.seedCatalogueSha256, /^[a-f0-9]{64}$/);
   assert.deepEqual(JSON.parse(readFileSync(join(f.root, 'report.json'), 'utf8')), report);
+});
+
+test('trial rejects a malformed or unbound seed before writing a bundle or starting a restored worker', async t => {
+  for (const [corruptSeed, message] of [
+    ["UPDATE squad_seed_fence SET catalogue='{}'", /Malformed stored squad seed catalogue/],
+    [`UPDATE squad_seed_fence SET catalogue=json_set(catalogue,'$.branches[0].world','${'0'.repeat(32)}')`,
+      /Squad seed worker is not bound to the supplied level/],
+  ]) {
+    const f = fixture(t, { seeded: true, corruptSeed });
+    await assert.rejects(runManagedReceiptBackupLive({ live: true, source: f.game, root: f.root, port: 25478 },
+      { start: f.start, timeoutMs: 1500 }), message);
+    assert.deepEqual(f.events, ['start original', 'stop original']);
+    assert.equal(existsSync(join(f.root, 'sealed-bundle')), false);
+    assert.equal(existsSync(join(f.root, 'restored')), false);
+    assert.equal(JSON.parse(readFileSync(join(f.root, 'report.json'), 'utf8')).passed, false);
+  }
 });
 
 test('native trial rejects a changed stock ID after restore and stops both disposable workers', async (t) => {
