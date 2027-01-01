@@ -7,6 +7,16 @@ export const creatureHitFxFlag = 'creature-hit-fx';
 export const creatureHitFxFile = creatureHitFxFlag + '.txt';
 export const creatureHitFxFamilies = Object.freeze(['tushkano', 'snork']);
 
+// Native action IDs restart at one on every connection, including relocation.
+export function observeCreatureShot(previous, event) {
+  if (event.type === 'welcome') return 0;
+  if (event.type !== 'native') return previous;
+  for (const action of event.actions)
+    if (action.type === 'shot' && action.id === 'wpn_pm' && Number.isSafeInteger(action.seq) && action.seq > (previous ?? 0))
+      previous = action.seq;
+  return previous;
+}
+
 export function validateCreatureHitFxOptions(values) {
   const allowed = new Set(['alpha', 'bravo', 'server', 'native', 'background', 'worker',
     'geometry', 'mutant', 'family', creatureHitFxFlag]);

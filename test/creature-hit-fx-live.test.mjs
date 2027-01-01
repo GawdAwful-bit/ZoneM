@@ -6,8 +6,20 @@ import { test } from 'node:test';
 import {
   createCreatureHitFxProof, observeCreatureHitFxMotion, observeCreatureHitFxWorker,
   parseCreatureHitFxReceipts, readCreatureHitFxCommand, readCreatureHitFxReceipts,
-  supportedCreatureHitFx, validateCreatureHitFxOptions, creatureHitFxFile,
+  supportedCreatureHitFx, validateCreatureHitFxOptions, creatureHitFxFile, observeCreatureShot,
 } from '../harness/creature-hit-fx-live.mjs';
+
+test('relocation resets the PM action baseline and ignores other events', () => {
+  const shot = seq => ({type:'shot',id:'wpn_pm',seq});
+  const fire = (...actions) => ({type:'native',actions});
+  const old = observeCreatureShot(undefined,fire(shot(2),shot(1)));
+  assert.equal(old,2);
+  const baseline = observeCreatureShot(old,{type:'welcome'});
+  assert.equal(baseline,0);
+  assert.equal(observeCreatureShot(baseline,fire({...shot(1),id:'wpn_ak74'})),0);
+  assert.equal(observeCreatureShot(baseline,fire(shot(1))),1);
+  assert.equal(observeCreatureShot(1,{type:'scene',ack:3}),1);
+});
 
 const model = 'monsters\\tushkano\\tushkano_big';
 const creature = { id:'e11_native', model, hp:1, attack:4, impact:9, x:0, y:0, z:0 };

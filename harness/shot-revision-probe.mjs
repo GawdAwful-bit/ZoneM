@@ -8,6 +8,7 @@ const maxActions = 6;
 const maxEvidenceAge = 650;
 const maxFireWindow = 350;
 const maxEvaluations = 8;
+const maxDiagnosticGenerations = 8;
 const tokenPattern = /^[a-f0-9]{32}$/;
 const positive = (n) => Number.isSafeInteger(n) && n > 0 && n <= 2147483647;
 const paths = ['src/server.mjs', 'client/bridge.mjs', 'client/gamedata/scripts/zonem.script'];
@@ -34,6 +35,7 @@ export function buildShotRevisionOverlays({ server, bridge, lua }) {
   const bridgeEdits = [
     ['export function startBridge(directory, config, { onEvent = () => {}, onError = console.error, stash } = {}) {',
       'export function startBridge(directory, config, { onEvent = () => {}, onError = console.error, stash, shotRevisionProbe } = {}) {'],
+    ['      scene = msg;', '      scene = msg;\n      shotRevisionProbe?.received?.(msg, connection);'],
     ['    const text = writeScene(scene, connection, grants, pending, vitals, pm, kits,\n      activeStash ? stash.rows() : undefined);',
       `    const stockScene = writeScene(scene, connection, grants, pending, vitals, pm, kits,
       activeStash ? stash.rows() : undefined);
@@ -182,9 +184,10 @@ function evaluationRows(rows, authority, lifetimes) {
 // the scene receipt crosses the network. Native readback stays process-local.
 export function createShotRevisionProbe({ disposable, playerId, evaluation = false, clock = () => performance.now() } = {}) {
   if (disposable !== true || !/^[a-zA-Z0-9_-]{1,40}$/.test(playerId ?? '')) throw Error('Use an explicit disposable revision-probe character');
-  let scope, local, epoch = 0;
+  let scope, local, epoch = 0, generationNumber = 0;
   const findings = [];
   const evaluations = [];
+  const generations = [];
   function result(value) {
     findings.push(value);
     if (findings.length > 256) findings.shift();
@@ -200,14 +203,18 @@ export function createShotRevisionProbe({ disposable, playerId, evaluation = fal
   function generation(key) {
     if (!/^[a-f0-9-]{32,36}$/.test(key ?? '')) return;
     if (!local || local.generation !== key) {
+      const diagnostic = { generation: ++generationNumber, sceneReplies: 0, missingReceipts: 0, invalidReceipts: 0,
+        verifiedReceipts: 0, publications: 0, applications: 0, nativeExports: 0, nativeShots: 0,
+        serverAudits: 0, acceptedPairs: 0, productionCaptures: 0, matchedCaptures: 0, comparisons: 0 };
+      generations.push(diagnostic);
+      if (generations.length > maxDiagnosticGenerations) generations.shift();
       local = { generation: key, published: new Map(), applied: new Map(), pending: new Map(),
-        native: 0, ordinal: 0, publishOrdinal: 0, broken: false };
+        native: 0, ordinal: 0, publishOrdinal: 0, lastNativeShot: 0, diagnostic };
     }
     return local;
   }
-  function publishedEntry(ctx, record) {
-    const published = ctx.published.get(record.rev);
-    return published && published.token === record.token ? published : undefined;
+  function breakChain(ctx, reason, detail) {
+    ctx.diagnostic.firstApplicationFailure ??= { reason, ...detail };
   }
   function saveEvaluation(action, pending, at, rows, authority) {
     const capture = pending.capture;
@@ -224,6 +231,7 @@ export function createShotRevisionProbe({ disposable, playerId, evaluation = fal
     });
     trustedGeometry.set(evidence, Object.freeze({ geometry: capture.geometry }));
     evaluations.push(evidence);
+    local.diagnostic.comparisons++;
     if (evaluations.length > maxEvaluations) evaluations.shift();
   }
   function auditIngress(message, at, rows, authority) {
@@ -231,7 +239,9 @@ export function createShotRevisionProbe({ disposable, playerId, evaluation = fal
       const wire = wireShot(action);
       if (!wire || action.seq <= scope.lastShot) continue;
       scope.lastShot = action.seq;
-      const pending = local?.scope === scope && local.pending.get(action.seq);
+      const ctx = local?.scope === scope ? local : undefined;
+      if (ctx) ctx.diagnostic.serverAudits++;
+      const pending = ctx?.pending.get(action.seq);
       const reason = !pending ? 'missing-controller-evidence' : pending.reason ?? (
         pending.wire !== wire || pending.nativeSequence !== message.seq ? 'changed-intent' :
           at < pending.readUntil || at - pending.issuedFrom > maxEvidenceAge ? 'stale-or-future-evidence' : undefined);
@@ -239,12 +249,16 @@ export function createShotRevisionProbe({ disposable, playerId, evaluation = fal
         accepted: true, revisions: pending.revisions, applications: pending.applications,
         fireWindowMs: [pending.fireFrom, pending.readUntil], nativeExportWindowMs: pending.exportWindowMs, serverReceivedAt: at,
       }) });
-      if (evaluation && !reason) saveEvaluation(action, pending, at, rows, authority);
+      if (!reason) {
+        ctx.diagnostic.acceptedPairs++;
+        if (evaluation) saveEvaluation(action, pending, at, rows, authority);
+      }
     }
   }
   const server = {
     capture(pose, action, at, geometry, contact) {
       if (!evaluation || !scope || local?.scope !== scope || pose.id !== playerId || pose.level !== scope.level) return;
+      local.diagnostic.productionCaptures++;
       const pending = local.pending.get(action.seq);
       if (!pending || pending.reason || pending.capture || pending.wire !== wireShot(action) || !Number.isFinite(at) ||
           (contact !== null && typeof contact?.authority?.target !== 'string')) return;
@@ -253,6 +267,7 @@ export function createShotRevisionProbe({ disposable, playerId, evaluation = fal
         pose: Object.freeze({ id, level, x, y, z, yaw }), ray: Object.freeze(action.ray.slice()),
         at, geometry, target: contact?.authority.target ?? null,
       };
+      local.diagnostic.matchedCaptures++;
     },
     scene(player, packet, frame, message, readAuthority) {
       if (!(player?.pose?.id === playerId && player.characterId && player.controls && positive(packet?.npcRev))) return packet;
@@ -288,24 +303,42 @@ export function createShotRevisionProbe({ disposable, playerId, evaluation = fal
   const client = {
     stamp: clock,
     strip: (text) => text.replace(/^(?:zra [^\n]*|zrs [^\n]*|zrx)\n/gm, ''),
+    received(scene, key) {
+      const ctx = generation(key);
+      if (!ctx) return;
+      ctx.diagnostic.sceneReplies++;
+      if (scene.shotReceipt === undefined) ctx.diagnostic.missingReceipts++;
+      else if (!verifiedReceipt(scene)) ctx.diagnostic.invalidReceipts++;
+      else ctx.diagnostic.verifiedReceipts++;
+    },
     decorate(text, scene, key) {
       const ctx = generation(key);
       const issue = verifiedReceipt(scene);
       if (!ctx || !issue || !text.endsWith('\nEND\n')) return text;
-      if (ctx.scope && ctx.scope !== scope) { ctx.broken = true; return text; }
+      if (ctx.scope && ctx.scope !== scope) { breakChain(ctx, 'bridge-scope-changed'); return text; }
       ctx.scope = scope;
+      ctx.diagnostic.epoch = scope.epoch;
       const decorated = `${text.slice(0, -4)}zr ${issue.rev} ${issue.token}\nEND\n`;
       return Buffer.byteLength(decorated) <= 65536 ? decorated : text;
     },
     published(scene, key, at, text) {
       const ctx = generation(key);
       const issue = verifiedReceipt(scene);
-      if (!ctx || ctx.scope !== scope || !issue || !text?.includes(`\nzr ${issue.rev} ${issue.token}\n`) ||
-          !Number.isFinite(at) || at < issue.issuedAt) return;
+      if (!ctx) return;
+      if (ctx.scope !== scope || !issue || !text?.includes(`\nzr ${issue.rev} ${issue.token}\n`) ||
+          !Number.isFinite(at) || at < issue.issuedAt) {
+        // The scene-less bootstrap carries no NPC snapshot. A written scene
+        // without a verified receipt could advance Lua without an ordinal.
+        if (scene || ctx.scope) ctx.unverifiedPublication = true;
+        if (ctx.scope) breakChain(ctx, 'unverified-scene-publication');
+        return;
+      }
+      if (ctx.unverifiedPublication) breakChain(ctx, 'unverified-scene-publication');
       if (ctx.published.has(issue.rev)) return;
-      if (issue.rev <= (ctx.lastPublished ?? 0)) { ctx.broken = true; return; }
+      if (issue.rev <= (ctx.lastPublished ?? 0)) { breakChain(ctx, 'regressed-publication', { revision: issue.rev }); return; }
       ctx.published.set(issue.rev, { ...issue, publishedAt: at, publication: ++ctx.publishOrdinal });
       ctx.lastPublished = issue.rev;
+      ctx.diagnostic.publications++;
       trim(ctx.published);
     },
     observe(text, message, key, startedAt) {
@@ -313,37 +346,64 @@ export function createShotRevisionProbe({ disposable, playerId, evaluation = fal
       if (!ctx || !positive(message?.seq)) return;
       const at = clock();
       if (!Number.isFinite(startedAt) || !Number.isFinite(at) || at < startedAt || startedAt < (ctx.previousRead ?? -Infinity)) {
-        ctx.broken = true; return;
+        breakChain(ctx, 'invalid-read-clock'); return;
       }
       const record = parseRecords(text, message.seq, key);
       const lastRead = ctx.previousRead;
       ctx.previousRead = startedAt;
       if (message.seq === ctx.native) return;
-      if (message.seq !== ctx.native + 1 || !record) ctx.broken = true;
+      if (message.seq !== ctx.native + 1) breakChain(ctx, 'native-export-sequence-gap', { expected: ctx.native + 1, observed: message.seq });
+      if (!record) {
+        const reset = typeof text === 'string' && text.includes('\nzrx\n');
+        breakChain(ctx, reset ? 'native-application-reset' : 'malformed-native-sideband', { nativeSequence: message.seq });
+      }
       ctx.native = message.seq;
+      ctx.diagnostic.nativeExports++;
+      const actions = (Array.isArray(message.actions) ? message.actions : []).slice(0, maxActions).flatMap((action) => {
+        const wire = wireShot(action);
+        return wire ? [{ action, wire }] : [];
+      });
+      for (const { action } of actions) {
+        if (action.seq <= ctx.lastNativeShot) continue;
+        ctx.lastNativeShot = action.seq;
+        ctx.diagnostic.nativeShots++;
+        ctx.diagnostic.lastNativeShotSequence = action.seq;
+      }
       if (!ctx.scope || ctx.scope !== scope) return;
       const previousReportOrdinal = ctx.ordinal;
       for (const row of record?.applied ?? []) {
+        if (ctx.diagnostic.firstApplicationFailure) break;
         const old = ctx.applied.get(row.ordinal);
         if (old) {
-          if (old.rev !== row.rev || old.token !== row.token) ctx.broken = true;
+          if (old.rev !== row.rev || old.token !== row.token) breakChain(ctx, 'applied-receipt-changed', { ordinal: row.ordinal, revision: row.rev });
           continue;
         }
-        const entry = publishedEntry(ctx, row);
-        if (!entry || row.ordinal !== ctx.ordinal + 1 || entry.publishedAt > at ||
-            entry.publication !== (ctx.lastAppliedPublication ?? 0) + 1) { ctx.broken = true; continue; }
+        const entry = ctx.published.get(row.rev);
+        // Lua's ordinal one proves no earlier receipt reached this fresh
+        // renderer scope. Only later applications require the next publication.
+        const nextPublication = ctx.ordinal ? ctx.lastAppliedPublication + 1 : undefined;
+        const failure = !entry ? 'unpublished-application' : entry.token !== row.token ? 'invalid-application-receipt' :
+          row.ordinal !== ctx.ordinal + 1 ? 'application-ordinal-gap' : entry.publishedAt > at ? 'application-before-publication' :
+            nextPublication !== undefined && entry.publication !== nextPublication ? 'published-revision-not-applied' : undefined;
+        if (failure) {
+          breakChain(ctx, failure, { ordinal: row.ordinal, revision: row.rev, expectedPublication: nextPublication });
+          break;
+        }
+        if (!ctx.ordinal) {
+          ctx.diagnostic.anchor = { revision: row.rev, publication: entry.publication, skippedPublications: entry.publication - 1 };
+        }
         ctx.applied.set(row.ordinal, { ...entry, seenAt: at });
         ctx.ordinal = row.ordinal;
         ctx.lastAppliedPublication = entry.publication;
+        ctx.diagnostic.applications++;
         trim(ctx.applied);
       }
-      if (ctx.ordinal && record?.applied.at(-1)?.ordinal !== ctx.ordinal) ctx.broken = true;
-      for (const action of (Array.isArray(message.actions) ? message.actions : []).slice(0, maxActions)) {
-        const wire = wireShot(action);
-        if (!wire || ctx.pending.has(action.seq) || action.seq <= scope.lastShot) continue;
+      if (ctx.ordinal && record?.applied.at(-1)?.ordinal !== ctx.ordinal) breakChain(ctx, 'missing-latest-application', { expected: ctx.ordinal });
+      for (const { action, wire } of actions) {
+        if (ctx.pending.has(action.seq) || action.seq <= scope.lastShot) continue;
         const [previous, latest] = record?.shots.get(action.seq) ?? [];
         const first = ctx.applied.get(previous), last = ctx.applied.get(latest);
-        const reason = ctx.broken ? 'incomplete-application-chain' : !first || !last || latest !== previous + 1 ||
+        const reason = ctx.diagnostic.firstApplicationFailure ? 'incomplete-application-chain' : !first || !last || latest !== previous + 1 ||
           latest > ctx.ordinal || latest < previousReportOrdinal ? 'missing-applied-pair' : at - last.publishedAt > maxFireWindow ||
           at - first.issuedAt > maxEvidenceAge ? 'unbounded-fire-window' : undefined;
         ctx.pending.set(action.seq, { wire, nativeSequence: message.seq, reason, ...(reason ? {} : {
@@ -355,7 +415,8 @@ export function createShotRevisionProbe({ disposable, playerId, evaluation = fal
       }
     },
   };
-  return { server, client, results: () => structuredClone(findings), evaluationEvidence: () => evaluations.slice(), snapshot(rev, requestedEpoch) {
+  return { server, client, results: () => structuredClone(findings), diagnostics: () => structuredClone(generations),
+    evaluationEvidence: () => evaluations.slice(), snapshot(rev, requestedEpoch) {
     return scope?.epoch === requestedEpoch ? scope.issued.get(rev)?.rows : undefined;
   } };
 }

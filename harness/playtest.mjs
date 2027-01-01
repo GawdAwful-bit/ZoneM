@@ -22,7 +22,7 @@ import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { stageNpcReactionLive, armNpcReactionLive, verifyNpcReactionLive } from './npc-reaction-live.mjs';
 import { recoveredFromHit } from './reaction.mjs';
-import { creatureHitFxFlag, creatureHitFxFile, validateCreatureHitFxOptions, supportedCreatureHitFx,
+import { observeCreatureShot, creatureHitFxFlag, creatureHitFxFile, validateCreatureHitFxOptions, supportedCreatureHitFx,
   readCreatureHitFxReceipts, readCreatureHitFxCommand, observeCreatureHitFxWorker,
   observeCreatureHitFxMotion, createCreatureHitFxProof } from './creature-hit-fx-live.mjs';
 import { matches, readRender } from './pair.mjs';
@@ -675,6 +675,7 @@ try {
           c.stashObserved?.onEvent(m);
           c.claimObserver?.onEvent(m);
           if(c.takeEvents && ['scene','native','stash-result'].includes(m.type)) c.takeEvents.push(m);
+          if (creatureFx) c.creatureFxShot = observeCreatureShot(c.creatureFxShot,m);
           if (m.type === 'retry') c.retries++;
           if (m.type === 'welcome') {
             c.welcomes++;
@@ -690,8 +691,6 @@ try {
           if (m.type === 'clock') c.clock = m;
           if (m.type === 'native') {
             c.native = m;
-            if (creatureFx) for (const action of m.actions)
-              if (action.type === 'shot' && action.id === 'wpn_pm') c.creatureFxShot = action.seq;
             if (values.combat)
               for (const x of m.actions) if (x.type === 'shot') console.log('shot ray', x.ray?.join(','),x.count,m.inventory.loaded);
           }
@@ -804,7 +803,7 @@ try {
         }
         await stop();
         restartSignal.throwIfAborted();
-        host=await run(root,{simulation});
+        host=await startPlaytestHost();
         return host.server;
       })();
       return restarting;
@@ -1243,7 +1242,7 @@ try {
         await check('both games lose their peer while the box remains unclaimed',()=>
           clients.every(c=>!c.actor.peers && c.render?.objects.length===0));
         await sleep(1100);
-        host=await run(root,{simulation});
+        host=await startPlaytestHost();
         await check('both games see the same unclaimed box after server restart',()=>
           both() && clients.every((c,i)=>c.welcomes>before[i] && c.scene?.drops?.length===1 &&
             c.scene.drops[0].id===key && c.scene.drops[0].count===amount));
@@ -1372,7 +1371,7 @@ try {
           db.close();
         }
         await sleep(300);
-        host = await run(root, { simulation });
+        host = await startPlaytestHost();
         await check(
           (values.incoming?'one player sees host ':'both players see host ') + label + ' after relocation',
           () =>
@@ -1427,7 +1426,7 @@ try {
             c.hits=new Map();
           });
         } finally {db.close()}
-        host=await run(root,{simulation});
+        host=await startPlaytestHost();
         await check('two separated players see only their own local encounter',()=>clients.every((c,i)=>
           c.welcomes>joins[i] && live(c,plan[i].actor.id) && !live(c,plan[1-i].actor.id)),18000);
         await Promise.all(clients.map(async(c,i)=>{

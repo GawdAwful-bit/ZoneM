@@ -74,9 +74,11 @@ export function stageShotObserver({ disposable, source, server, report, evaluati
     out, observer,
     async evaluate() {
       const evidence = observer.evaluationEvidence();
-      if (!evidence.length) return { results: [] };
+      const diagnostics = observer.diagnostics();
+      if (!evidence.length) return { results: [], diagnostics };
       const { evaluateShotRevisions } = await import('./shot-revision-evaluation.mjs');
-      return evaluateShotRevisions(evidence, { rendererSource:text(join(scripts, 'zonem_render.script')) });
+      const result = await evaluateShotRevisions(evidence, { rendererSource:text(join(scripts, 'zonem_render.script')) });
+      return { ...result, diagnostics };
     },
     installServer(root) {
       if (realpathSync(root) !== join(realpathSync(report), 'private-server') ||

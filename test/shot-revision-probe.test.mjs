@@ -17,10 +17,11 @@ function fixture() {
   const probe = createShotRevisionProbe({ disposable: true, playerId: 'alpha', clock: () => now });
   let player = { pose: { id: 'alpha', level: 'l01_escape' }, characterId: 'test-character', controls: true, npcDelta: true };
   const decode = sceneDecoder();
-  function send(time, message = {}) {
+  function send(time, message = {}, { observer = true } = {}) {
     now = time;
     const frame = { type: 'scene', rows: [{ id: 'stalker-fixture', x: time / 1000, y: 0, z: 3, yaw: 0 }] };
-    return decode(probe.server.scene(player, scenePacket(player, frame), frame, message));
+    const packet = scenePacket(player, frame);
+    return decode(observer ? probe.server.scene(player, packet, frame, message) : packet);
   }
   function publish(scene, time, key = generation) {
     now = time;
@@ -72,8 +73,107 @@ test('the pair can skip decoded revisions never published, while a missing publi
     f.publish(third, 130);
     f.send(280, f.observe(3, 275, [app(1, first), app(2, third), 'zrs 7 1 2'], [shot]));
     const [result] = f.probe.results();
-    if (publishedMiddle) assert.deepEqual(result, { epoch: 1, seq: 7, accepted: false, reason: 'incomplete-application-chain' });
-    else assert.deepEqual(result.revisions, [1, 3]);
+    if (publishedMiddle) {
+      assert.deepEqual(result, { epoch: 1, seq: 7, accepted: false, reason: 'incomplete-application-chain' });
+      assert.deepEqual(f.probe.diagnostics()[0].firstApplicationFailure,
+        { reason: 'published-revision-not-applied', ordinal: 2, revision: 3, expectedPublication: 2 });
+    } else assert.deepEqual(result.revisions, [1, 3]);
+  }
+});
+
+test('after reconnect Lua ordinal one can anchor past a missed publication and still needs a second application', () => {
+  const f = fixture();
+  f.send(3, f.observe(7, 2));
+  f.reconnect();
+  const missed = f.send(10, f.observe(1, 9, [], [], replacement));
+  f.publish(missed, 20, replacement);
+  const first = f.send(40, f.observe(2, 39, [], [], replacement));
+  f.publish(first, 50, replacement);
+  const second = f.send(101, f.observe(3, 100, [app(1, first), 'zrs 7 1 2'], [shot], replacement));
+  assert.equal(f.probe.results()[0].reason, 'missing-applied-pair');
+  f.publish(second, 110, replacement);
+  f.send(191, f.observe(4, 190, [app(1, first), app(2, second), 'zrs 8 1 2'], [{ ...shot, seq: 8 }], replacement));
+  const [, result] = f.probe.results();
+  assert.equal(result.accepted, true);
+  assert.equal(result.epoch, 2);
+  assert.deepEqual(result.revisions, [2, 3]);
+  assert.deepEqual(result.fireWindowMs, [110, 190]);
+  const [prior, resumed] = f.probe.diagnostics();
+  assert.equal(prior.firstApplicationFailure.reason, 'native-export-sequence-gap');
+  assert.deepEqual(resumed.anchor, { revision: 2, publication: 2, skippedPublications: 1 });
+});
+
+test('an initial anchor cannot excuse ambiguity before or a publication gap after it', () => {
+  for (const [fault, reason] of [
+    ['unauthenticated-publication', 'unverified-scene-publication'],
+    ['overwritten-native-export', 'native-export-sequence-gap'],
+    ['invalid-token', 'invalid-application-receipt'],
+    ['missing-first-ordinal', 'application-ordinal-gap'],
+    ['after-anchor', 'published-revision-not-applied'],
+  ]) {
+    const f = fixture();
+    const missed = f.send(10, f.observe(1, 9));
+    f.publish(fault === 'unauthenticated-publication' ? { ...missed, shotReceipt: undefined } : missed, 20);
+    const first = f.send(40, f.observe(2, 39));
+    f.publish(first, 50);
+    const second = f.send(91);
+    let rows = [app(1, first)];
+    if (fault === 'invalid-token') rows = ['zra 1 2 ' + 'f'.repeat(32)];
+    if (fault === 'missing-first-ordinal') {
+      f.publish(second, 92);
+      rows = [app(2, first), app(3, second)];
+    }
+    let native = fault === 'overwritten-native-export' ? 4 : 3;
+    f.observe(native++, 100, rows);
+    if (fault === 'after-anchor') f.publish(second, 101);
+    const third = f.send(111);
+    f.publish(third, 120);
+    f.send(191, f.observe(native, 190, [app(1, first), app(2, third), 'zrs 7 1 2'], [shot]));
+    assert.equal(f.probe.results()[0].reason, 'incomplete-application-chain', fault);
+    const [diagnostic] = f.probe.diagnostics();
+    assert.equal(diagnostic.firstApplicationFailure.reason, reason, fault);
+    assert.equal(diagnostic.anchor?.revision, fault === 'after-anchor' ? 2 : undefined, fault);
+    assert.equal(diagnostic.applications, fault === 'after-anchor' ? 1 : 0, fault);
+  }
+});
+
+test('a restart without the observer reports stock replies and real shots without verified receipt evidence', () => {
+  const f = fixture();
+  const first = f.send(10, f.observe(1, 9));
+  f.probe.client.received(first, generation);
+  f.publish(first, 20);
+
+  f.reconnect();
+  const uninstrumented = f.send(31, f.observe(1, 30, [], [], replacement), { observer: false });
+  f.probe.client.received(uninstrumented, replacement);
+  assert.doesNotMatch(f.publish(uninstrumented, 32, replacement), /\nzr /);
+  f.send(81, f.observe(2, 80, [], [shot], replacement), { observer: false });
+  assert.deepEqual(f.probe.results(), []);
+  assert.deepEqual(f.probe.evaluationEvidence(), []);
+  const [, gap] = f.probe.diagnostics();
+  assert.equal(gap.epoch, undefined);
+  assert.equal(gap.sceneReplies, 1);
+  assert.equal(gap.missingReceipts, 1);
+  assert.equal(gap.nativeShots, 1);
+  assert.equal(gap.lastNativeShotSequence, 7);
+  assert.equal(gap.serverAudits, 0);
+  assert.equal(gap.productionCaptures, 0);
+  assert.equal(gap.firstApplicationFailure, undefined);
+
+  f.reconnect();
+  const restored = 'c'.repeat(32);
+  const baseline = f.send(111, f.observe(1, 110, [], [], restored));
+  f.probe.client.received(baseline, restored);
+  f.publish(baseline, 112, restored);
+  const second = f.send(151, f.observe(2, 150, [app(1, baseline)], [], restored));
+  f.probe.client.received(second, restored);
+  f.publish(second, 152, restored);
+  f.send(191, f.observe(3, 190, [app(1, baseline), app(2, second), 'zrs 7 1 2'], [shot], restored));
+  assert.equal(f.probe.results()[0].accepted, true);
+  assert.equal(f.probe.diagnostics()[2].acceptedPairs, 1);
+  const diagnostic = JSON.stringify(f.probe.diagnostics());
+  for (const privateValue of [generation, replacement, restored, baseline.shotReceipt[1], second.shotReceipt[1]]) {
+    assert.ok(!diagnostic.includes(privateValue));
   }
 });
 
@@ -142,7 +242,7 @@ test('scope resets reject old tokens and retain only a bounded set of issued pos
   f.reconnect();
   const first = f.send(30, f.observe(1, 29, [], [], replacement));
   assert.notEqual(old.shotReceipt[1], first.shotReceipt[1]);
-  assert.doesNotMatch(f.publish(old, 31, replacement), /\nzr /);
+  assert.doesNotMatch(f.probe.client.decorate(`${replacement} 0 0 0 0\nEND\n`, old, replacement), /\nzr /);
   assert.match(f.publish(first, 33, replacement), /\nzr 1 /);
   const second = f.send(41, f.observe(2, 40, [app(1, first)], [], replacement));
   f.publish(second, 44, replacement);

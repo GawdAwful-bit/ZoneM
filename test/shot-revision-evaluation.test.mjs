@@ -14,7 +14,7 @@ const actor = (id, x, z = 8, hp = 1) => ({ id, x, y: 0, z, yaw: 0, hp, kind: 's'
 const identities = (rows, revision = 1) => new Map(rows.map((row) => [row.id, [`private-story-${row.id}`, revision]]));
 
 function enroll({ older, newer, ingress, geometry = clear, currentIdentities = identities(ingress),
-  currentWorker, capture = true, ray = shot.ray, evaluation = true } = {}) {
+  currentWorker, capture = true, ray = shot.ray, evaluation = true, missInitialPublication = false } = {}) {
   let time = 0;
   const probe = createShotRevisionProbe({ disposable: true, evaluation, playerId: 'alpha', clock: () => time });
   const player = { pose, characterId: 'fixture', controls: true, npcDelta: true };
@@ -35,13 +35,16 @@ function enroll({ older, newer, ingress, geometry = clear, currentIdentities = i
     probe.client.observe([`${key} ${seq} 1 wpn_pm 7 32`, ...records, 'END\n'].join('\n'), message, key, now - 1);
     return message;
   }
-  const first = perScene(older, 10, native(1, 9));
-  publish(first, 20);
+  const initial = perScene(older, 10, native(1, 9));
+  publish(initial, 20);
+  const offset = missInitialPublication ? 1 : 0;
+  const first = missInitialPublication ? perScene(older, 25, native(2, 24)) : initial;
+  if (missInitialPublication) publish(first, 30);
   const app1 = `zra 1 ${first.shotReceipt.join(' ')}`;
-  const second = perScene(newer, 80, native(2, 75, [app1]));
+  const second = perScene(newer, 80, native(2 + offset, 75, [app1]));
   publish(second, 100);
   const app2 = `zra 2 ${second.shotReceipt.join(' ')}`;
-  const message = native(3, 445, [app1, app2, 'zrs 1 1 2'], [shot]);
+  const message = native(3 + offset, 445, [app1, app2, 'zrs 1 1 2'], [shot]);
   if (capture) {
     const target = trace(pose, ray, ingress, geometry);
     probe.server.capture(pose, { ...shot, ray }, 450, geometry, target ? { authority: { target: target.id } } : null);
@@ -53,8 +56,13 @@ function enroll({ older, newer, ingress, geometry = clear, currentIdentities = i
 test('only genuine paired evidence with the original server capture can be evaluated', async () => {
   const rows = [actor('gunman', 0)];
   const input = { older: rows, newer: rows, ingress: rows };
-  for (const options of [{ capture: false }, { ray: [1, 1.3, 0, 0, 0, 1] }, { evaluation: false }]) {
-    assert.deepEqual(enroll({ ...input, ...options }).evaluationEvidence(), []);
+  for (const [options, captures] of [[{ capture: false }, 0], [{ ray: [1, 1.3, 0, 0, 0, 1] }, 1], [{ evaluation: false }, 0]]) {
+    const absent = enroll({ ...input, ...options });
+    assert.deepEqual(absent.evaluationEvidence(), []);
+    const [diagnostic] = absent.diagnostics();
+    assert.equal(diagnostic.acceptedPairs, 1);
+    assert.equal(diagnostic.productionCaptures, captures);
+    assert.equal(diagnostic.matchedCaptures, 0);
   }
   const probe = enroll(input);
   const [evidence] = probe.evaluationEvidence();
@@ -64,12 +72,23 @@ test('only genuine paired evidence with the original server capture can be evalu
   assert.ok(Object.isFrozen(evidence.frames[0].rows[0]));
   assert.doesNotMatch(JSON.stringify(evidence), /private-story|receipt|token/);
   assert.doesNotMatch(JSON.stringify(probe.results()), /originalTarget|lifetime|ray/);
+  assert.equal(probe.diagnostics()[0].comparisons, 1);
   await assert.rejects(evaluateShotRevisions([structuredClone(evidence)]), /in-process evidence/);
   const result = await evaluateShotRevisions([evidence]);
   assert.equal(result.model, 'pair-only-sampled-renderer');
   assert.match(result.rendererSha256, /^[a-f0-9]{64}$/);
   assert.equal(result.results[0].comparison, 'agree');
   assert.deepEqual(result.results[0].revisions, [1, 2]);
+});
+
+test('a missed initial publication still produces a verified comparison from the exact applied pair', async () => {
+  const rows = [actor('relocated-gunman', 0)];
+  const probe = enroll({ older: rows, newer: rows, ingress: rows, missInitialPublication: true });
+  const { results: [result] } = await evaluateShotRevisions(probe.evaluationEvidence());
+  assert.equal(result.originalTarget, 'relocated-gunman');
+  assert.deepEqual(result.revisions, [2, 3]);
+  assert.equal(result.comparison, 'agree');
+  assert.equal(probe.diagnostics()[0].matchedCaptures, 1);
 });
 
 test('moving populations expose an ingress disagreement and an ambiguous nearer crossing', async () => {

@@ -7,7 +7,7 @@ import { Lua } from 'wasmoon-lua5.1';
 import { instrumentControllers, stageShotObserver } from '../harness/shot-revision-live.mjs';
 import { buildShotRevisionOverlays } from '../harness/shot-revision-probe.mjs';
 
-test('shot timing instrumentation only touches the fresh observer and report controller copies', t => {
+test('shot timing instrumentation only touches the fresh observer and report controller copies', async t => {
   const base = mkdtempSync(join(realpathSync(tmpdir()), 'zonem-revisions-'));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const source = join(base, 'client');
@@ -58,6 +58,11 @@ test('shot timing instrumentation only touches the fresh observer and report con
   assert.match(text(join(staged,'src/scene.mjs')), /observeShot/);
   assert.match(text(join(staged,'src/simulation.mjs')), /shotRevisionAuthority/);
   assert.match(text(file), /shotRevisionAuthority/);
+  assert.match(text(join(review.out, 'payload/client/bridge.mjs')), /shotRevisionProbe\?\.received\?\.\(msg, connection\)/);
+  review.observer.client.received({ type: 'scene' }, 'b'.repeat(32));
+  const empty = await review.evaluate();
+  assert.deepEqual(empty.results, []);
+  assert.equal(empty.diagnostics[0].missingReceipts, 1);
 });
 
 test('the shot overlay preserves wounded peer dispatch in mixed native scene rows', async () => {
@@ -102,4 +107,11 @@ test('the shot overlay preserves wounded peer dispatch in mixed native scene row
   } finally {
     lua.global.close();
   }
+});
+
+test('every in-process restart retains the active playtest observer', () => {
+  const script=readFileSync(new URL('../harness/playtest.mjs',import.meta.url),'utf8');
+  assert.equal(script.match(/\brun\(root\s*,/g)?.length,1);
+  assert.match(script,/startPlaytestHost=\(\)=>run\(root,[^;]+shotRevisionProbe: shotObserver\.observer\.server/);
+  assert.match(script,/await startPlaytestHost\(\);\s*await check\([^;]+after relocation/);
 });
