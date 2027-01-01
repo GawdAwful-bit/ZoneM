@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { Lua } from 'wasmoon-lua5.1';
-import { corpseMagazineChange, compareCommonInventory, comparePostDeathItems, parseCommonCasualtyFrame, parseCommonInventoryFrame, renderCommonCasualtyProbe,
+import { corpseMagazineChange, corpseWeaponTransfer, compareCommonInventory, comparePostDeathItems, parseCommonCasualtyFrame, parseCommonInventoryFrame, renderCommonCasualtyProbe,
   renderCommonInventoryProbe, runSquadCommonRoot } from '../harness/squad-common-root.mjs';
 
 const cordon = 'l01_escape', garbage = 'l02_garbage', bar = 'l05_bar';
@@ -114,6 +114,27 @@ test('only reconciles a single measured magazine still on the original offline b
   assert.equal(corpseMagazineChange(original, owner, clone), undefined);
 });
 
+test('weapon transfer selects exactly one corpse weapon and the original owner-identified survivor', () => {
+  const original = parseCommonInventoryFrame(frameText(), { tag, epoch, actorLevel: cordon });
+  const frame = parseCommonCasualtyFrame(casualtyFrame(), { original, epoch, actorLevel: bar });
+  const inventory = { ...original, members: original.members.slice(1), squad: { ...original.squad, leaderId: 51 } };
+  const clone = { frame, inventory, items: original.members.flatMap(m => m.items.map(item => ({ ...item, state: 'same-owner' }))) };
+  const owner = structuredClone(clone);
+  Object.assign(owner.items[0], { state: 'different-owner', parentId: 51 });
+  owner.inventory.members[0].items.unshift({ ...owner.items[0] });
+  assert.deepEqual(corpseWeaponTransfer(original, owner, clone), { id: 60, name: 'weapon_60', section: 'wpn_pm',
+    recipient: 51, recipientName: 'stalker_51', recipientSection: 'sim_default_stalker_0', rounds: 7 });
+  assert.equal(corpseWeaponTransfer(original, clone, owner), undefined);
+  for (const patch of [{ rounds: 6, serverRounds: 6 }, { name: 'replacement' }, { parentId: 65535 }, { online: true }]) {
+    const invalid = structuredClone(clone);
+    Object.assign(invalid.items[0], patch);
+    assert.equal(corpseWeaponTransfer(original, owner, invalid), undefined);
+  }
+  const wrongLife = structuredClone(clone);
+  wrongLife.frame.members[1].alive = false;
+  assert.equal(corpseWeaponTransfer(original, owner, wrongLife), undefined);
+});
+
 test('private Lua export gates travel, native save, and quit to the exact request', async () => {
   const lua = await Lua.create();
   try {
@@ -219,7 +240,7 @@ test('private Lua export gates travel, native save, and quit to the exact reques
   } finally { lua.global.close(); }
 });
 
-function fixture(t, diverge = false, casualty = false, { reconcile = false, survivorDrift = false } = {}) {
+function fixture(t, diverge = false, casualty = false, { reconcile = false, survivorDrift = false, corpseTransfer = false } = {}) {
   const work = mkdtempSync(join(realpathSync(tmpdir()), 'zonem-common-root-'));
   t.after(() => rmSync(work, { recursive: true, force: true }));
   const source = join(work, 'Game'), root = join(work, 'trial');
@@ -231,6 +252,7 @@ function fixture(t, diverge = false, casualty = false, { reconcile = false, surv
   const overlap = new Set();
   const starts = [];
   const killings = [];
+  const transfers = [];
   const seedStem = 'zonem_l01_escape_' + 'a'.repeat(32);
   const read = (path) => existsSync(path) ? readFileSync(path, 'utf8') : '';
   const fingerprint = (value) => ({ size: Buffer.byteLength(value), sha256: createHash('sha256').update(value).digest('hex') });
@@ -250,6 +272,7 @@ function fixture(t, diverge = false, casualty = false, { reconcile = false, surv
     const measurement = reconcile && (clone || name === 'cordon-worker');
     const reconciledStem = `zonem_${garbage}_${'b'.repeat(32)}`;
     let actorLevel = level, sequence = 0, dead = clone && existsSync(join(saves, reconciledStem + '.scop'));
+    let moved = !clone || !corpseTransfer || dead;
     mkdirSync(saves, { recursive: true });
     writeFileSync(join(dir, 'worker-epoch.txt'), seed + '\n');
     writeFileSync(lock, name, { flag: 'wx' });
@@ -292,13 +315,37 @@ function fixture(t, diverge = false, casualty = false, { reconcile = false, surv
             new RegExp(`^${seed} ${mark} 12 50 [a-f0-9]{32} [a-f0-9]{32} 2 [a-f0-9]{32}\\n`));
           receipt('kill-sent'); dead = true; killings.push(name);
         }
-        if (actorLevel === bar && dead && step('return')) { receipt('return-sent'); actorLevel = level; receipt('returned'); }
+        if (actorLevel === bar && dead && step('return') && !step('returned')) { receipt('return-sent'); actorLevel = level; receipt('returned'); }
+        if (clone && corpseTransfer) {
+          const path = (part) => join(dir, `squad-common-transfer-${part}.txt`);
+          const command = read(path('request'));
+          const acknowledged = (part) => read(path(part)) === command;
+          if (command.startsWith(`${seed} ${mark} 12 50 `)) {
+            if (actorLevel === garbage && !acknowledged('travel-sent')) {
+              writeFileSync(path('travel-sent'), command);
+              actorLevel = bar;
+            }
+            if (actorLevel === bar && acknowledged('apply') && !acknowledged('sent')) {
+              assert.match(command, /\n60 weapon_60 wpn_pm 51 stalker_51 sim_default_stalker_0 7\n$/);
+              writeFileSync(path('sent'), command);
+              moved = true;
+              transfers.push(command);
+              writeFileSync(path('applied'), command);
+            }
+            if (actorLevel === bar && acknowledged('applied') && acknowledged('return')) {
+              writeFileSync(path('return-sent'), command);
+              actorLevel = garbage;
+              writeFileSync(path('returned'), command);
+            }
+          }
+        }
       }
       let frame = frameText({ actorLevel, mode, sequence: ++sequence, mark, seed });
       if (diverge && name === 'garbage-worker') frame = frame.replace('0.95 0.95 7 7', '0.95 0.95 8 8');
       if (measurement && dead) {
-        frame = frame.replace('50 l05_bar 3', '51 l05_bar 2').replace(/^m 50[^\n]*\ni 60[^\n]*\ni 63[^\n]*\n/m, '')
-          .replace('m 51 stalker_51 sim_default_stalker_0 0 1\n', 'm 51 stalker_51 sim_default_stalker_0 0 2\ni 60 51 weapon_60 wpn_pm 0 weapon 0.95 0.95 7 7\n');
+        frame = frame.replace('50 l05_bar 3', '51 l05_bar 2').replace(/^m 50[^\n]*\ni 60[^\n]*\ni 63[^\n]*\n/m, '');
+        if (moved) frame = frame.replace('m 51 stalker_51 sim_default_stalker_0 0 1\n',
+          'm 51 stalker_51 sim_default_stalker_0 0 2\ni 60 51 weapon_60 wpn_pm 0 weapon 0.95 0.95 7 7\n');
         if (clone && survivorDrift) frame = frame.replace('1 1 0 0', '1 1 2 2');
       }
       writeFileSync(join(dir, 'squad-inventory-out.txt'), frame);
@@ -309,7 +356,7 @@ function fixture(t, diverge = false, casualty = false, { reconcile = false, surv
           const online = Number(actorLevel === bar);
           const rounds = clone && dead && survivorDrift ? '2 2' : '0 0';
           writeFileSync(join(dir, 'squad-reconcile-items-out.txt'), [sample.split('\n')[0],
-            `60 weapon_60 wpn_pm ${dead ? 51 : 50} ${online} weapon 7 7`, `61 weapon_61 wpn_svt40 51 ${online} weapon ${rounds}`,
+            `60 weapon_60 wpn_pm ${dead && moved ? 51 : 50} ${online} weapon 7 7`, `61 weapon_61 wpn_svt40 51 ${online} weapon ${rounds}`,
             `62 weapon_62 wpn_pm 52 ${online} weapon 1 1`, dead ? '63 absent' : `63 pda_63 device_pda 50 ${online} other - -`,
             'END', ''].join('\n'));
         }
@@ -332,15 +379,16 @@ function fixture(t, diverge = false, casualty = false, { reconcile = false, surv
       return { stem: seedStem };
     } };
   }
-  return { root, source, start, starts, overlap, active, seedStem, killings };
+  return { root, source, start, starts, overlap, active, seedStem, killings, transfers };
 }
 
-async function checkNativeCasualtyLua(reconcile) {
+async function checkNativeCasualtyLua(reconcile, transfer = false) {
   const lua = await Lua.create();
   try {
     lua.ctx.control = readFileSync(new URL('../harness/squad-common-root.script', import.meta.url), 'utf8');
     lua.ctx.observer = renderCommonCasualtyProbe(undefined, { reconcile });
     lua.ctx.reconcile = reconcile;
+    lua.ctx.transfer = transfer;
     lua.ctx.tag = tag;
     lua.ctx.epoch = epoch;
     await lua.doString(String.raw`
@@ -451,8 +499,82 @@ async function checkNativeCasualtyLua(reconcile) {
       files[prefix .. 'return.txt'] = request
       drive(); drive()
       assert(travels == 2 and kills == 1 and files[prefix .. 'returned.txt'] == request)
+      if transfer then
+        local t = 'squad-common-transfer-'
+        local header = files['squad-common-reconcile-authority.txt']:match('^([^\n]+)\n')
+        local command = header .. '\n60 weapon_60 wpn_pm 51 stalker_51 sim_default_stalker_0 5\n'
+        local moves, single, capacity, distance, client_parent = 0, true, 20, 1, 50
+        local lootable = {wpn_pm = true}
+        xr_corpse_detection = {lootable_table = lootable}
+        ini_sys = {line_exist = function(_, _, field) return field ~= 'can_take' end,
+          r_bool = function(_, _, field) assert(field == 'use_single_item_rule'); return single end,
+          r_float = function(_, _, field) assert(field == 'inv_max_weight'); return capacity end}
+        weapon.parent_id, weapon.online = 50, false
+        squad.squad_members = function()
+          local i = 50
+          return function() i = i + 1; if i <= 52 then return {id = i, object = members[i]} end end
+        end
+        local make_sim = alife
+        alife = function()
+          local sim = make_sim()
+          sim.get_children = function(_, owner)
+            local emitted
+            return function()
+              if not emitted and weapon.parent_id == owner.id then emitted = true; return 60 end
+            end
+          end
+          return sim
+        end
+        local live_weapon = {id = function() return 60 end, section = weapon.section_name, is_weapon = function() return true end,
+          get_ammo_in_magazine = function() return 5 end, weight = function() return 2 end}
+        local function actor_object(id)
+          return {id = function() return id end, alive = members[id].alive,
+            position = function() return {distance_to_sqr = function() return distance end} end,
+            level_vertex_id = function() return 90 end, accessible = function() return true end,
+            deadbody_can_take_status = function() return true end, deadbody_closed_status = function() return false end,
+            get_total_weight_force_update = function() return 3 end, get_current_outfit = function() return nil end,
+            iterate_inventory = function(self, cb) if client_parent == id then cb(self, live_weapon) end end,
+            transfer_item = function(_, item, target)
+              assert(id == 50 and item == live_weapon and target:id() == 51 and files[t .. 'sent.txt'] == command)
+              moves = moves + 1
+            end}
+        end
+        live_weapon.parent = function() return actor_object(client_parent) end
+        level.object_by_id = function(id)
+          if active ~= 'l05_bar' then return end
+          if id == 60 then return live_weapon end
+          return actor_object(id)
+        end
+        local travel = change_level_now
+        change_level_now = function(pos, lvid, edge, angles)
+          assert(files[t .. (edge == 765 and 'travel-sent.txt' or 'return-sent.txt')] == command)
+          travel(pos, lvid, edge, angles)
+          weapon.online = active == 'l05_bar'
+        end
+
+        files[t .. 'request.txt'] = command:gsub('stalker_51 ', 'stalker_52 ')
+        drive(); assert(travels == 2)
+        files[t .. 'request.txt'] = command
+        drive(); assert(travels == 3 and moves == 0)
+        files[t .. 'apply.txt'] = command
+        drive(); assert(moves == 0 and not files[t .. 'sent.txt'])
+        single, capacity = false, 4
+        drive(); assert(moves == 0)
+        capacity, distance = 20, 10
+        drive(); assert(moves == 0)
+        distance, lootable.wpn_pm = 1, nil
+        drive(); assert(moves == 0)
+        lootable.wpn_pm = true
+        drive(); drive(); assert(moves == 1 and not files[t .. 'applied.txt'])
+        weapon.parent_id = 51
+        drive(); assert(moves == 1 and not files[t .. 'applied.txt'])
+        client_parent = 51
+        drive(); assert(files[t .. 'applied.txt'] == command)
+        files[t .. 'return.txt'] = command
+        drive(); drive(); assert(travels == 4 and moves == 1 and files[t .. 'returned.txt'] == command)
+      end
       files['worker-epoch.txt'] = string.rep('3', 29) .. '\n'
-      drive(); assert(travels == 2 and kills == 1)
+      drive(); assert(travels == (transfer and 4 or 2) and kills == 1)
       if reconcile then
         local quits = 0
         get_console = function() return {execute = function(_, value) assert(value == 'quit'); quits = quits + 1 end} end
@@ -467,6 +589,7 @@ async function checkNativeCasualtyLua(reconcile) {
 
 test('stock casualty Lua requires a bound live leader and executes exactly one kill', () => checkNativeCasualtyLua(false));
 test('clone Lua requires the exact roster authorization, attributes death to self and rejects its stale epoch', () => checkNativeCasualtyLua(true));
+test('native transfer uses corpse-to-survivor events once and waits for both inventory views', () => checkNativeCasualtyLua(true, true));
 
 test('forks one byte-verified checkpoint and measures advances only with two distinct active maps', async (t) => {
   const { start, starts, overlap, active, source, root, seedStem } = fixture(t);
@@ -537,6 +660,21 @@ test('withholds the clone save when its survivor rounds differ from the actual o
   assert.equal(existsSync(join(root, 'garbage-worker', 'appdata', 'zonem', 'worker-saved.txt')), false);
   assert.deepEqual(starts, ['seed', 'worker', 'cordon-worker', 'garbage-worker']);
   assert.equal(active.size, 0);
+});
+
+test('opt-in transfers one corpse weapon and verifies the same survivor on the cold clone', async (t) => {
+  const { start, source, root, transfers, active } = fixture(t, false, true, { reconcile: true, corpseTransfer: true });
+  const report = await runSquadCommonRoot({ live: true, source, root, 'reconcile-clone': true, 'transfer-corpse-weapon': true },
+    { start, timeoutMs: 3000 });
+  const { reconciliation } = report;
+  assert.equal(transfers.length, 1);
+  assert.equal(active.size, 0);
+  assert.deepEqual(reconciliation.transfer.before.differences, [{ id: 60, kind: 'parent-drift', owner: 51, clone: 50 }]);
+  assert.ok(Object.values(reconciliation.transfer.receipts).every(Boolean));
+  assert.equal(reconciliation.postDeath.cold.match, true);
+  assert.equal(reconciliation.cold.items[0].parentId, 51);
+  assert.equal(reconciliation.cold.items[0].rounds, 7);
+  assert.equal(reconciliation.handoff.status, 'fixture-only');
 });
 
 test('records branch divergence and closes both workers without accepting a pair', async (t) => {

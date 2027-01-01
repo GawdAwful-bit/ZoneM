@@ -9,7 +9,7 @@ import { stageSquadHandoff } from '../src/squad-handoff.mjs';
 import { compareInventory, inventoryCoverage, parseInventoryFrame } from './squad-inventory.mjs';
 
 const cordon = 'l01_escape', garbage = 'l02_garbage';
-const usage = 'Usage: node harness/squad-common-root.mjs --live [--casualty-split | --reconcile-clone] --source CLOSED_GAME --root NEW_DIR';
+const usage = 'Usage: node harness/squad-common-root.mjs --live [--casualty-split | --reconcile-clone [--transfer-corpse-weapon]] --source CLOSED_GAME --root NEW_DIR';
 const inventoryOut = 'squad-inventory-out.txt';
 const casualtyOut = 'squad-casualty-sample.txt';
 const reconcileItemsOut = 'squad-reconcile-items-out.txt';
@@ -263,6 +263,30 @@ export function corpseMagazineChange(original, owner, clone) {
   return { id, name: weapon.name, section: weapon.section, before: b.rounds, target: a.rounds };
 }
 
+export function corpseWeaponTransfer(original, owner, clone) {
+  const comparison = comparePostDeathItems(original, owner, clone);
+  if (comparison.differences.length !== 1 || comparison.inventory.changes.length !== 1 ||
+      comparison.inventory.sourceChanges.length || comparison.inventory.unknownRounds.length) return;
+  const [{ id, kind, owner: destination, clone: source }] = comparison.differences;
+  const [{ id: inventoryId, field, scope }] = comparison.inventory.changes;
+  const victim = original.squad.leaderId;
+  if (kind !== 'parent-drift' || source !== victim || destination === victim || id !== inventoryId || scope !== 'item' || field !== 'removed') return;
+  const weapon = original.members.find((member) => member.id === victim)?.items.find((item) => item.id === id);
+  const survivor = original.members.find((member) => member.id === destination);
+  const holder = owner.inventory.members.find((member) => member.id === destination);
+  const both = [owner, clone];
+  if (weapon?.kind !== 'weapon' || weapon.parentId !== victim || weapon.online !== false || !survivor ||
+      holder?.name !== survivor.name || holder?.section !== survivor.section ||
+      !both.every(({ frame }) => frame?.members.some((m) => m.id === victim && !m.alive && m.group === 65535) &&
+        frame?.members.some((m) => m.id === destination && m.alive && m.group === original.squad.id))) return;
+  const [a, b] = both.map(({ items }) => items.find((item) => item.id === id));
+  if (![a, b].every((item) => item?.kind === 'weapon' && item.name === weapon.name && item.section === weapon.section &&
+      item.online === false && Number.isInteger(item.rounds) && item.rounds >= 0 && item.rounds <= 65535 &&
+      item.rounds === item.serverRounds) || a.rounds !== b.rounds || a.state !== 'different-owner' || b.state !== 'same-owner') return;
+  return { id, name: weapon.name, section: weapon.section, recipient: destination, recipientName: survivor.name,
+    recipientSection: survivor.section, rounds: a.rounds };
+}
+
 export function parseCommonInventoryFrame(text, { tag, epoch, actorLevel }) {
   if (typeof text !== 'string' || text.length > maxFrame || !text.endsWith('\nEND\n') ||
       !/^[0-9]{29}$/.test(epoch) || ![cordon, garbage].includes(actorLevel)) return;
@@ -312,11 +336,13 @@ function allocate(sourcePath, rootPath) {
 }
 
 export async function runSquadCommonRoot({ live, source: sourcePath, root: rootPath, 'casualty-split': casualtySplit = false,
-  'reconcile-clone': reconcileClone = false }, {
+  'reconcile-clone': reconcileClone = false, 'transfer-corpse-weapon': transferCorpseWeapon = false }, {
   start = startWorker, timeoutMs = 100_000, signal = new AbortController().signal,
 } = {}) {
   if (live !== true || !sourcePath || !rootPath) throw Error(usage);
   requireEvidence(typeof casualtySplit === 'boolean' && typeof reconcileClone === 'boolean', 'Invalid casualty split mode');
+  requireEvidence(typeof transferCorpseWeapon === 'boolean' && (!transferCorpseWeapon || reconcileClone),
+    'Weapon transfer requires --reconcile-clone');
   requireEvidence(Number.isSafeInteger(timeoutMs) && timeoutMs > 0, 'Invalid common-root trial timeout');
   const withCasualty = casualtySplit || reconcileClone;
   signal = AbortSignal.any([signal, AbortSignal.timeout(reconcileClone ? 1_200_000 : withCasualty ? 900_000 : 600_000)]);
@@ -430,14 +456,14 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
       const reconciliation = report.reconciliation = { outcome: 'failed', owner, clone, commands: {}, inventory: {},
         ownerCommands: {}, postDeath: {}, handoff: { status: 'withheld' } };
       const stockItems = untouched.members.flatMap((member) => member.items).sort((a, b) => a.id - b.id);
-      const observeItems = (node, actorLevel, predicate, phase, after = 0) => until(() => {
+      const observeItems = (node, actorLevel, predicate, phase, after = 0, accept = () => true) => until(() => {
         const frame = sample(node, actorLevel);
         const rawItems = read(join(node.host.dir, reconcileItemsOut), maxFrame);
         if (frame) reconciliation.latest = frame;
         else reconciliation.latestRaw = read(join(node.host.dir, casualtyOut), 4096);
         if (!frame || frame.sequence <= after || !predicate(frame)) return;
         const items = readReconcileItems(rawItems, frame, stockItems, tag, id);
-        if (items) return { frame, items };
+        if (items && accept(items)) return { frame, items };
       }, () => `bound ${phase} and tracked ALife items`);
 
       const verifyAuthority = () => {
@@ -455,12 +481,12 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
         output[stage] = { ordinaryMailboxes: found };
         requireEvidence(found.length === 0, 'Unexpected gameplay command or result in a reconciliation worker');
       };
-      const readSurvivorInventory = async (node, level, phase) => {
+      const readSurvivorInventory = async (node, level, phase, accept = () => true) => {
         const frame = await until(() => {
           requireEvidence(running(node.host), 'A worker exited before its post-death survivor inventory was observed');
           const observed = parseCommonInventoryFrame(read(join(node.host.dir, inventoryOut), maxFrame),
             { tag, epoch: node.epoch, actorLevel: level });
-          return observed?.status === 'restored' && observed.members.length === 2 && observed;
+          return observed?.status === 'restored' && observed.members.length === 2 && accept(observed) && observed;
         }, () => `${phase} survivor inventory`);
         const survivors = untouched.members.filter((member) => member.id !== leaderId);
         const expected = { ...untouched, squad: { ...untouched.squad, leaderId: result.casualty.commander }, members: survivors };
@@ -478,9 +504,9 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
         output.changedPrivateReceipts = changed;
         requireEvidence(changed.length === 0, 'A branch death command or receipt changed');
       };
-      const postDeath = async (node, level, phase, after = 0) => {
-        const inventory = await readSurvivorInventory(node, level, phase);
-        const evidence = await observeItems(node, level, (frame) => split(frame, false), `${phase} post-death`, after);
+      const postDeath = async (node, level, phase, after = 0, accept, acceptItems) => {
+        const inventory = await readSurvivorInventory(node, level, phase, accept);
+        const evidence = await observeItems(node, level, (frame) => split(frame, false), `${phase} post-death`, after, acceptItems);
         return { ...evidence, inventory };
       };
       const compareBranches = (phase, ownerEvidence, cloneEvidence) => {
@@ -529,7 +555,55 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
       reconciliation.postDeath.ownerDuringReplay = comparePostDeathItems(untouched, reconciliation.ownerAfterDeath, reconciliation.ownerAtComparison);
       requireEvidence(reconciliation.postDeath.ownerDuringReplay.match, 'Owner inventory changed during clone replay');
       const change = corpseMagazineChange(untouched, reconciliation.ownerAtComparison, reconciliation.after);
-      if (change) {
+      const transfer = transferCorpseWeapon && corpseWeaponTransfer(untouched, reconciliation.ownerAtComparison, reconciliation.after);
+      let verifyTransfer = () => {};
+      if (transfer) {
+        const fields = [transfer.name, transfer.section, transfer.recipientName, transfer.recipientSection];
+        requireEvidence(fields.every((field) => /^[\w.\-]+$/.test(field)), 'Weapon transfer identities exceed the command contract');
+        const request = `${proof.split('\n')[0]}\n${transfer.id} ${transfer.name} ${transfer.section} ${transfer.recipient} ` +
+          `${transfer.recipientName} ${transfer.recipientSection} ${transfer.rounds}\n`;
+        const file = (name) => join(cloneNode.host.dir, `squad-common-transfer-${name}.txt`);
+        const exact = (name) => read(file(name), 512) === request;
+        const send = (name) => writeFileSync(file(name), request, { flag: 'wx', flush: true });
+        requireEvidence(request.length <= 512 && !entry(file('sent')), 'Invalid or reused weapon transfer request');
+        reconciliation.transfer = { change: transfer, before: comparePostDeathItems(untouched, reconciliation.ownerAtComparison, reconciliation.after) };
+        verifyAuthority();
+        checkRoute(route, reconciliation.commands);
+        checkMail(cloneNode, 'beforeTransferTravel');
+        requireEvidence(read(proofPath, 1024) === proof, 'Clone authorization changed before transfer travel');
+        send('request');
+        reconciliation.transfer.online = await observeItems(cloneNode, map, (frame) => exact('travel-sent') && split(frame),
+          'online corpse and survivor for native weapon transfer');
+        const sameWeapon = (item) => item.id === transfer.id && item.name === transfer.name && item.section === transfer.section &&
+          item.kind === 'weapon' && item.rounds === transfer.rounds && item.serverRounds === transfer.rounds;
+        requireEvidence(reconciliation.transfer.online.items.some((item) => sameWeapon(item) && item.parentId === leaderId && item.online),
+          'The original weapon moved or changed before the transfer command');
+        reconciliation.transfer.ownerBeforeApply = await postDeath(ownerNode, cordon, 'ownerBeforeTransfer', reconciliation.ownerAtComparison.frame.sequence);
+        requireEvidence(comparePostDeathItems(untouched, reconciliation.ownerAtComparison, reconciliation.transfer.ownerBeforeApply).match &&
+          read(proofPath, 1024) === proof && exact('request'), 'Owner or authorization changed before the transfer command');
+        verifyAuthority();
+        checkMail(cloneNode, 'beforeTransfer');
+        send('apply');
+        await until(() => exact('applied'), () => 'native weapon transfer confirmation');
+        const receivedWeapon = (items) => items.some((item) => sameWeapon(item) && item.parentId === transfer.recipient);
+        reconciliation.transfer.applied = await observeItems(cloneNode, map, (frame) => split(frame),
+          'native weapon holder after transfer', reconciliation.transfer.online.frame.sequence,
+          (items) => receivedWeapon(items) && items.some((item) => sameWeapon(item) && item.online));
+        send('return');
+        await until(() => exact('returned'), () => 'transfer observer to return to Garbage');
+        reconciliation.corrected = await postDeath(cloneNode, garbage, 'correctedTransfer', 0, (frame) =>
+          frame.members.some((member) => member.id === transfer.recipient && member.items.some(sameWeapon)), receivedWeapon);
+        reconciliation.ownerAfterCorrection = await postDeath(ownerNode, cordon, 'ownerAfterTransfer', reconciliation.transfer.ownerBeforeApply.frame.sequence);
+        requireEvidence(comparePostDeathItems(untouched, reconciliation.transfer.ownerBeforeApply, reconciliation.ownerAfterCorrection).match,
+          'Owner inventory changed during weapon transfer');
+        verifyTransfer = () => {
+          const receipts = ['request', 'travel-sent', 'apply', 'sent', 'applied', 'return', 'return-sent', 'returned'];
+          reconciliation.transfer.receipts = Object.fromEntries(receipts.map((name) => [name, exact(name)]));
+          requireEvidence(Object.values(reconciliation.transfer.receipts).every(Boolean), 'Weapon transfer command evidence changed');
+        };
+        verifyTransfer();
+        compareBranches('after', reconciliation.ownerAfterCorrection, reconciliation.corrected);
+      } else if (change) {
         verifyAuthority();
         checkRoute(route, reconciliation.commands);
         checkMail(cloneNode, 'beforeMagazine');
@@ -556,6 +630,7 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
         checkRoute(route, reconciliation.commands);
         checkRoute(ownerRoute, reconciliation.ownerCommands);
         requireEvidence(read(proofPath, 1024) === proof, 'Clone replay authorization changed');
+        verifyTransfer();
       };
       checkReceipts();
       verifyAuthority();
@@ -788,6 +863,7 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
 if (import.meta.main) {
   const { values } = parseArgs({ options: {
     live: { type: 'boolean' }, 'casualty-split': { type: 'boolean' }, 'reconcile-clone': { type: 'boolean' },
+    'transfer-corpse-weapon': { type: 'boolean' },
     source: { type: 'string' }, root: { type: 'string' },
   } });
   if (!values.live || !values.source || !values.root) throw Error(usage);
