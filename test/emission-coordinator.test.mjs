@@ -177,8 +177,13 @@ test('stage and poll the actual Lua observer with stock-shaped manager fixtures 
     async function pulse(at) {
       await lua.doString('pulse('+at+')');
       const sample = lua.ctx.output;
-      if (sample) writeFileSync(output,sample);
-      if (sample) return observer.poll();
+      if (!sample) return;
+      writeFileSync(output,sample);
+      // The fixture polls synchronously. Windows can stamp a just-closed
+      // file slightly ahead of Date.now(), which the observer rejects.
+      const fresh = new Date(Date.now() - 100);
+      utimesSync(output,fresh,fresh);
+      return observer.poll();
     }
     assert.equal((await pulse(0)).status,'unavailable');
     assert.equal(await pulse(100),undefined);
@@ -204,6 +209,9 @@ test('stage and poll the actual Lua observer with stock-shaped manager fixtures 
 
     await lua.doString('level_weathers.valid_levels.l01_escape=nil');
     assert.equal((await pulse(1040)).status,'unavailable');
+    const future = new Date(Date.now()+10_000);
+    utimesSync(output,future,future);
+    assert.equal(observer.poll(),undefined);
     const old = new Date(Date.now()-10_000);
     utimesSync(output,old,old);
     assert.equal(observer.poll(),undefined);
