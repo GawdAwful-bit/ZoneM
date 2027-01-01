@@ -119,10 +119,25 @@ local function split()
     end
 end
 
+local function close_reconcile_observer()
+    local request = read('squad-common-reconcile-close.txt', 96)
+    if not request or read('worker-level.txt', 32) ~= garbage .. '\n' then return end
+    local epoch, tag, group = request:match('^(%d+) ([0-9a-f]+) ([1-9]%d*)\n$')
+    if not epoch or #epoch ~= 29 or #tag ~= 32 or tonumber(group) >= 65535 or
+        read('worker-epoch.txt', 30) ~= epoch .. '\n' then return end
+    local former = read('squad-common-casualty-kill-sent.txt', 384)
+    local old_epoch, old_tag, old_group
+    if former then old_epoch, old_tag, old_group = former:match('^(%d+) ([0-9a-f]+) ([1-9]%d*) ') end
+    if old_tag ~= tag or old_group ~= group or #old_epoch ~= 29 or old_epoch == epoch then return end
+    get_console():execute('quit')
+    return true
+end
+
 local function update()
     local now = time_global()
     if last_update and now >= last_update and now - last_update < 250 then return end
     last_update = now
+    if close_reconcile_observer() then return end
     local request = read('squad-common-travel.txt', 80)
     if not request then split(); return end
     local epoch, tag, id

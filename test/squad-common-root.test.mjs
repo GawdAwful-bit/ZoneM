@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { Lua } from 'wasmoon-lua5.1';
-import { compareCommonInventory, parseCommonCasualtyFrame, parseCommonInventoryFrame, renderCommonCasualtyProbe,
+import { compareCommonInventory, comparePostDeathItems, parseCommonCasualtyFrame, parseCommonInventoryFrame, renderCommonCasualtyProbe,
   renderCommonInventoryProbe, runSquadCommonRoot } from '../harness/squad-common-root.mjs';
 
 const cordon = 'l01_escape', garbage = 'l02_garbage', bar = 'l05_bar';
@@ -13,7 +13,8 @@ const tag = 'e'.repeat(32), epoch = '1'.repeat(29);
 const frameText = ({ actorLevel = cordon, mode = 'restored', sequence = 1, mark = tag, seed = epoch } = {}) => [
   `squad-inventory-v1 ${mark} ${sequence} ${mode} ${actorLevel} ${seed}`,
   's 12 group stalker_sim_squad_novice 50 l05_bar 3',
-  'm 50 stalker_50 sim_default_stalker_1 0 1', 'i 60 50 weapon_60 wpn_pm 0 weapon 0.95 0.95 7 7',
+  'm 50 stalker_50 sim_default_stalker_1 0 2', 'i 60 50 weapon_60 wpn_pm 0 weapon 0.95 0.95 7 7',
+  'i 63 50 pda_63 device_pda 0 other 1 1 - -',
   'm 51 stalker_51 sim_default_stalker_0 0 1', 'i 61 51 weapon_61 wpn_svt40 0 weapon 1 1 0 0',
   'm 52 stalker_52 sim_default_stalker_0 0 1', 'i 62 52 weapon_62 wpn_pm 0 weapon 1 1 1 1',
   'END', '',
@@ -72,6 +73,27 @@ test('casualty evidence binds the actor, epoch, and all original member identiti
   for (const wrong of [casualtyFrame({ actorLevel: garbage }), casualtyFrame({ seed: '2'.repeat(29) }),
     casualtyFrame().replace('stalker_50 ', 'renamed_50 '), casualtyFrame().replace('50 stalker_50', '51 stalker_50'),
     casualtyFrame().replace(/^50 [^\n]+/m, '50 absent'), casualtyFrame().slice(0, -1)]) assert.equal(parse(wrong), undefined);
+});
+
+test('post-death comparison detects a duplicated native identity and distinguishes missing quantities', () => {
+  const original = parseCommonInventoryFrame(frameText(), { tag, epoch, actorLevel: cordon });
+  const inventory = { ...original, members: structuredClone(original.members.slice(1)),
+    squad: { ...original.squad, leaderId: 51 } };
+  const [weapon] = original.members[0].items;
+  const moved = { ...weapon, parentId: 51 };
+  inventory.members[0].items.unshift(moved);
+  const owner = { inventory, items: [{ ...moved, state: 'different-owner' }, ...original.members.slice(1)
+    .flatMap((member) => member.items.map((item) => ({ ...item, state: 'same-owner' }))), { id: 63, state: 'absent' }] };
+  const clone = structuredClone(owner);
+  clone.inventory.members[1].items.push({ ...moved, id: 99, parentId: 52 });
+  clone.items[1] = { ...clone.items[1], rounds: null, serverRounds: null };
+  clone.inventory.members[0].items[1].rounds = null;
+  clone.inventory.members[0].items[1].serverRounds = null;
+  const result = comparePostDeathItems(original, owner, clone);
+  assert.equal(result.match, false);
+  assert.ok(result.differences.some((difference) => difference.kind === 'duplicate' && difference.ids.join() === '60,99'));
+  assert.ok(result.differences.some(({ id, kind }) => id === 61 && kind === 'unmeasured-quantity'));
+  assert.ok(result.differences.some(({ id, kind }) => id === 61 && kind === 'changed-quantity'));
 });
 
 test('private Lua export gates travel, native save, and quit to the exact request', async () => {
@@ -175,6 +197,7 @@ function fixture(t, diverge = false, casualty = false, { reconcile = false, surv
     const seed = String(starts.length).padStart(29, '0');
     const child = { pid: starts.length, exitCode: null, signalCode: null };
     const clone = reconcile && name === 'garbage-worker';
+    const measurement = reconcile && (clone || name === 'cordon-worker');
     const reconciledStem = `zonem_${garbage}_${'b'.repeat(32)}`;
     let actorLevel = level, sequence = 0, dead = clone && existsSync(join(saves, reconciledStem + '.scop'));
     mkdirSync(saves, { recursive: true });
@@ -212,6 +235,7 @@ function fixture(t, diverge = false, casualty = false, { reconcile = false, surv
         const step = (command) => read(join(dir, `squad-common-casualty-${command}.txt`)) === split;
         const receipt = (command) => writeFileSync(join(dir, `squad-common-casualty-${command}.txt`), split);
         if (step('quit')) { close(); return; }
+        if (clone && read(join(dir, 'squad-common-reconcile-close.txt')) === `${seed} ${mark} 12\n`) { close(); return; }
         if (actorLevel === level && !dead && step('travel')) { receipt('travel-sent'); actorLevel = bar; }
         if (actorLevel === bar && !dead && step('kill')) {
           if (clone) assert.match(read(join(dir, 'squad-common-reconcile-authority.txt')),
@@ -222,26 +246,29 @@ function fixture(t, diverge = false, casualty = false, { reconcile = false, surv
       }
       let frame = frameText({ actorLevel, mode, sequence: ++sequence, mark, seed });
       if (diverge && name === 'garbage-worker') frame = frame.replace('0.95 0.95 7 7', '0.95 0.95 8 8');
-      if (clone && dead) {
-        frame = frame.replace('50 l05_bar 3', '51 l05_bar 2').replace(/^m 50[^\n]*\ni 60[^\n]*\n/m, '');
-        if (survivorDrift) frame = frame.replace('1 1 0 0', '1 1 2 2');
+      if (measurement && dead) {
+        frame = frame.replace('50 l05_bar 3', '51 l05_bar 2').replace(/^m 50[^\n]*\ni 60[^\n]*\ni 63[^\n]*\n/m, '')
+          .replace('m 51 stalker_51 sim_default_stalker_0 0 1\n', 'm 51 stalker_51 sim_default_stalker_0 0 2\ni 60 51 weapon_60 wpn_pm 0 weapon 0.95 0.95 7 7\n');
+        if (clone && survivorDrift) frame = frame.replace('1 1 0 0', '1 1 2 2');
       }
       writeFileSync(join(dir, 'squad-inventory-out.txt'), frame);
       if (casualty && existsSync(join(dir, 'squad-casualty-watch.txt'))) {
         const sample = casualtyFrame({ actorLevel, sequence, mark, seed, dead });
         writeFileSync(join(dir, 'squad-casualty-sample.txt'), sample);
-        if (clone && existsSync(join(dir, 'squad-reconcile-items.txt'))) {
+        if (measurement && existsSync(join(dir, 'squad-reconcile-items.txt'))) {
           const online = Number(actorLevel === bar);
+          const rounds = clone && dead && survivorDrift ? '2 2' : '0 0';
           writeFileSync(join(dir, 'squad-reconcile-items-out.txt'), [sample.split('\n')[0],
-            `60 weapon_60 wpn_pm ${dead ? 65535 : 50} ${online}`, `61 weapon_61 wpn_svt40 51 ${online}`,
-            `62 weapon_62 wpn_pm 52 ${online}`, 'END', ''].join('\n'));
+            `60 weapon_60 wpn_pm ${dead ? 51 : 50} ${online} weapon 7 7`, `61 weapon_61 wpn_svt40 51 ${online} weapon ${rounds}`,
+            `62 weapon_62 wpn_pm 52 ${online} weapon 1 1`, dead ? '63 absent' : `63 pda_63 device_pda 50 ${online} other - -`,
+            'END', ''].join('\n'));
         }
       }
     };
     const timer = setInterval(tick, 35);
     t.after(() => clearInterval(timer));
     return { child, dir, stop: async () => {
-      if (clone && dead && actorLevel === garbage) {
+      if (clone && dead && actorLevel === garbage && child.exitCode === null) {
         const manifest = save(reconciledStem, 'reconciled game', 'reconciled Marshal');
         writeFileSync(join(saves, `zonem-${level}.json`), JSON.stringify(manifest));
         writeFileSync(join(dir, 'worker-saved.txt'), reconciledStem + ' marshal\n');
@@ -310,11 +337,15 @@ async function checkNativeCasualtyLua(reconcile) {
       se_load_var = function() return {tag = tag, name = 'group', section = 'squad_section'} end
       IsStalker = function(obj) return members[obj.id] == obj end
       get_object_story_id = function() return nil end
-      local weapon = {parent_id = 50, online = true, name = function() return 'weapon_60' end, section_name = function() return 'wpn_pm' end}
+      local weapon = {id = 60, parent_id = 50, online = true, name = function() return 'weapon_60' end,
+        section_name = function() return 'wpn_pm' end, get_ammo_elapsed = function() return 5 end}
+      IsWeapon = function(obj) return obj == weapon end
+      IsAmmo = function() return false end
       alife = function() return {object = function(_, id) return id == 12 and squad or id == 60 and weapon or members[id] end,
         level_name = function(_, id) return id == 1 and home or 'l05_bar' end} end
       level.object_by_id = function(id)
         if active ~= 'l05_bar' then return end
+        if id == 60 then return {id = function() return 60 end, section = weapon.section_name, get_ammo_in_magazine = function() return 4 end} end
         return {id = function() return id end, section = members[id].section_name, alive = members[id].alive,
           kill = function(self, killer, bypass)
             assert(id == 50 and killer == (reconcile and self or actor) and bypass == false and files[prefix .. 'kill-sent.txt'] == request)
@@ -366,12 +397,20 @@ async function checkNativeCasualtyLua(reconcile) {
       if reconcile then files['squad-reconcile-items.txt'] = '60\n' end
       callback()
       assert(files['squad-casualty-sample.txt']:find('50 stalker_50 sim_default_stalker_1 l05_bar 0 1 1 65535 65535', 1, true))
-      if reconcile then assert(files['squad-reconcile-items-out.txt']:find('60 weapon_60 wpn_pm 65535 1', 1, true)) end
+      if reconcile then assert(files['squad-reconcile-items-out.txt']:find('60 weapon_60 wpn_pm 65535 1 weapon 4 5', 1, true)) end
       files[prefix .. 'return.txt'] = request
       drive(); drive()
       assert(travels == 2 and kills == 1 and files[prefix .. 'returned.txt'] == request)
       files['worker-epoch.txt'] = string.rep('3', 29) .. '\n'
       drive(); assert(travels == 2 and kills == 1)
+      if reconcile then
+        local quits = 0
+        get_console = function() return {execute = function(_, value) assert(value == 'quit'); quits = quits + 1 end} end
+        files['squad-common-reconcile-close.txt'] = epoch .. ' ' .. tag .. ' 12\n'
+        drive(); assert(quits == 0)
+        files['squad-common-reconcile-close.txt'] = string.rep('3', 29) .. ' ' .. tag .. ' 12\n'
+        drive(); assert(quits == 1 and kills == 1)
+      end
     `);
   } finally { lua.global.close(); }
 }
@@ -413,7 +452,7 @@ test('records a durable casualty from the owner and refuses the surviving clone'
 });
 
 test('replays one durable death only in the disposable clone and reopens it with the survivors', async (t) => {
-  const { start, source, root, active, starts, killings } = fixture(t, false, true, { reconcile: true, survivorDrift: true });
+  const { start, source, root, active, starts, killings } = fixture(t, false, true, { reconcile: true });
   const report = await runSquadCommonRoot({ live: true, source, root, 'reconcile-clone': true }, { start, timeoutMs: 3000 });
   const replay = report.reconciliation;
   assert.deepEqual(starts, ['seed', 'worker', 'cordon-worker', 'garbage-worker', 'garbage-worker']);
@@ -425,10 +464,29 @@ test('replays one durable death only in the disposable clone and reopens it with
   assert.equal(replay.cold.frame.count, 2);
   assert.notEqual(replay.cold.frame.epoch, replay.applied.frame.epoch);
   assert.deepEqual(replay.cold.frame.members.filter((member) => member.alive).map((member) => member.id), [51, 52]);
-  assert.equal(replay.cold.items[0].state, 'ground');
-  assert.deepEqual(replay.inventory.cold.comparison.changes, [{ scope: 'item', id: 61, field: 'rounds', before: 0, after: 2 }]);
+  assert.equal(replay.cold.items[0].parentId, 51);
+  assert.deepEqual(replay.inventory.cold.comparison.changes, [{ scope: 'item', id: 60, field: 'added' }]);
+  assert.deepEqual(replay.postDeath.cold.effects.owner, [{ id: 60, kind: 'transferred-to-survivor', previousParent: 50, parentId: 51 },
+    { id: 63, kind: 'disappeared', previousParent: 50 }]);
+  assert.deepEqual(replay.postDeath.cold.effects.clone, replay.postDeath.cold.effects.owner);
+  assert.equal(replay.postDeath.cold.match, true);
+  assert.deepEqual(replay.handoff, { status: 'fixture-only', ownerAndCloneMatch: true });
   assert.deepEqual(replay.commands, { before: { ordinaryMailboxes: [] }, beforeKill: { ordinaryMailboxes: [] },
     beforeStop: { ordinaryMailboxes: [] }, changedPrivateReceipts: [], afterCold: { ordinaryMailboxes: [] } });
+});
+
+test('withholds the clone save when its survivor rounds differ from the actual owner', async (t) => {
+  const { start, source, root, starts, active } = fixture(t, false, true, { reconcile: true, survivorDrift: true });
+  await assert.rejects(runSquadCommonRoot({ live: true, source, root, 'reconcile-clone': true }, { start, timeoutMs: 3000 }),
+    /Unsafe post-death owner\/clone inventory evidence at after/);
+  const { reconciliation } = JSON.parse(readFileSync(join(root, 'report.json'), 'utf8'));
+  assert.deepEqual(reconciliation.postDeath.after.differences, [{ id: 61, kind: 'changed-quantity',
+    owner: { rounds: 0, serverRounds: 0 }, clone: { rounds: 2, serverRounds: 2 } }]);
+  assert.deepEqual(reconciliation.handoff, { status: 'withheld' });
+  assert.equal(reconciliation.checkpoint, undefined);
+  assert.equal(existsSync(join(root, 'garbage-worker', 'appdata', 'zonem', 'worker-saved.txt')), false);
+  assert.deepEqual(starts, ['seed', 'worker', 'cordon-worker', 'garbage-worker']);
+  assert.equal(active.size, 0);
 });
 
 test('records branch divergence and closes both workers without accepting a pair', async (t) => {
