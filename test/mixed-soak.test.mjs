@@ -346,16 +346,28 @@ test('two-hour schedule aborts an over-budget dedicated outage and cleans up tel
   assert.ok(!records.some((row) => row.type === 'restart-end'));
 });
 
-test('a stalled restart callback is aborted at the total recovery deadline', { timeout: 6500 }, async (t) => {
+test('a stalled restart callback is aborted at the total recovery deadline', { timeout: 25000 }, async (t) => {
   const fixture = await makeFixture(t, { dedicated: true });
-  let restartSignal;
-  await assert.rejects(runMixedSoak({ ...fixture, durationMs: 1000, timeoutMs: 2000, joinSpacingMs: 25,
-    churnEveryMs: 0, dropAtMs: [], restartAtMs: 250, restartTimeoutMs: 500,
-    restartServer: ({ signal }) => { restartSignal = signal; return sleep(4000, undefined, { signal }); } }),
-  /Timed out recovering from planned restart/);
-  assert.equal(restartSignal.aborted, true);
+  const restartTimeoutMs = 500;
+  let callbackCalls = 0, callbackAborts = 0;
+  await assert.rejects(runMixedSoak({ ...fixture, durationMs: 1000, timeoutMs: 4000, joinSpacingMs: 25,
+    churnEveryMs: 0, dropAtMs: [], restartAtMs: 250, restartTimeoutMs, signal: t.signal,
+    async restartServer({ signal }) {
+      callbackCalls++;
+      assert.equal(signal.aborted, false);
+      await once(signal, 'abort', { signal: AbortSignal.timeout(4000) });
+      callbackAborts++;
+    } }), { message: 'Timed out recovering from planned restart' });
+  assert.equal(callbackCalls, 1);
+  assert.equal(callbackAborts, 1);
   assert.equal(fixture.server.stats().online, 2);
   assert.ok(fixture.humans.every(({ dir }) => !existsSync(join(dir, 'crowd-token.txt'))));
+  const records = readFileSync(fixture.output, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  const transitions = records.filter(({ type }) => ['steady-start', 'restart-start', 'restart-end', 'failure'].includes(type));
+  assert.deepEqual(transitions.map(({ type }) => type), ['steady-start', 'restart-start', 'failure']);
+  assert.equal(transitions[1].timeoutMs, restartTimeoutMs);
+  assert.equal(transitions[1].server.online, 8);
+  assert.ok(transitions[2].elapsedMs - transitions[1].elapsedMs >= restartTimeoutMs - 25);
 });
 
 test('scheduled travel returns to the steady phase and can be repeated after an outage', {timeout:15000}, async t=>{

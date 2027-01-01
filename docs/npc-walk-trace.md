@@ -45,6 +45,20 @@ Use `measuredTracks`, `qualified`, and `measuredMs` to check coverage before com
 
 - The original CoP `M_UPDATE_OBJECTS` path imports remote objects, and `CCustomMonster::net_Import` only queues newer server timestamps. Pinned Monolith retains interpolation between queued states. Its `script_attachment::GetTransform` returns the current render transform. The probe uses that read without forcing the engine to recalculate it. [CoP and Monolith movement](npc-cadence.md#reference-decisions) · [Pinned attachment getter](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/script_attachment_manager.h#L375)
 - xrRazom sends NPC snapshots with worker ticks and a source clock. `xrr_apply_npc_state_bulk` drops duplicates and small reorders, then maps the worker clock into its mirror timeline. ZoneM's Lua population renderer receives targets with a local application time. The report measures this application boundary and samples the resulting attachments on the same game clock. [xrRazom sender and receiver](npc-cadence.md#reference-decisions)
-- The [earlier replay](npc-cadence.md#observed-comparison) used authored walking paths. The [earlier native fixture](npc-cadence.md#live-monolith-walk) used a synthetic bandit feed and saw two paused frames in the adaptive 165 ms trial. Its scripted motion was useful as a cadence baseline. This probe leaves every stock AI decision in place and needs evidence from a private live trial to quantify the remaining ordinary walking stutter.
+- The [earlier replay](npc-cadence.md#observed-comparison) used authored walking paths. The [earlier native fixture](npc-cadence.md#live-monolith-walk) used a synthetic bandit feed and saw two paused frames in the adaptive 165 ms trial. Its scripted motion was useful as a cadence baseline. This probe leaves every stock AI decision in place and measures each eligible segment independently.
 
-Run `node --test --test-concurrency=1 test/npc-walk-trace.test.mjs test/npc-walk-trace-mixed.test.mjs test/npc-cadence.test.mjs test/npc-reaction-live.test.mjs` for the offline analyzer, stager, Lua hooks, steady marker and optional failure tests. The capture fixture waits for the actual arm callback and cancels and joins the asynchronous capture before deleting its temporary game. The private native trial has yet to run.
+Run `node --test --test-concurrency=1 test/npc-walk-trace.test.mjs test/npc-walk-trace-mixed.test.mjs test/npc-cadence.test.mjs test/npc-reaction-live.test.mjs` for the offline analyzer, stager, Lua hooks, steady marker and optional failure tests. The capture fixture waits for the actual arm callback and cancels and joins the asynchronous capture before deleting its temporary game. All 22 tests passed.
+
+## Cordon village under load
+
+The first capture at the northern exit had no walking tracks. A second run kept two real Monolith clients and 30 simulated connections in Cordon with the lag relay enabled. In 30 seconds the observer collected 710 visible samples per stalker for three stock stalkers.
+
+| Stalker | Qualifying intervals | Distinct input gap p95 | Measured walking | Unobserved |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 100 | 341 ms | 21.239 s | 4.380 s |
+| 2 | 115 | 345 ms | 24.456 s | 5.015 s |
+| 3 | 115 | 345 ms | 24.456 s | 5.015 s |
+
+All three tracks had zero measured time held at or behind the target and zero measured separation between body and carrier. The largest gap between samples was 177 ms. The 14.410 seconds of unobserved movement summed across the actors remain unknown. This sample cannot exclude shorter pauses, animation problems, other maps or stalls over a real internet connection.
+
+The trace sealed before the planned restart. Later the paired check timed out waiting for the downed player's zero health to reach the teammate. The overall trial failed.

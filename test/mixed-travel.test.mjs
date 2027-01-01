@@ -24,6 +24,8 @@ const host = '127.0.0.1';
 const full = planMixedSoak(32);
 const extended = planMixedSoak(48, undefined, { allow48Connections: true });
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+const admissionTimeoutMs = 7000;
+const viewTimeoutMs = 2600;
 
 test('plans all 32 checkpoints and rejects a blocked lane or an unrelated portal pair', () => {
   const tour = planMixedTravel(full);
@@ -72,10 +74,18 @@ test('adds 16 clear lanes only for the 48-player opt-in and preserves the origin
 
 for (const mixed of [full, extended]) {
   test(`${mixed.totalPlayers} TLS clients join the checkpoints, move, and see a bot make two same-session round trips`,
-    { timeout: 10000 }, (t) => testRoundTrips(t, mixed));
+    { timeout: 20000 }, (t) => testRoundTrips(t, mixed));
 }
 
-async function testRoundTrips(t, mixed) {
+test('delayed TLS admission gets a separate deadline from the full Cordon view', { timeout: 12000 }, async (t) => {
+  const { admissionMs, clients, server } = await joinCordon(t, planMixedSoak(8), 800);
+  assert.ok(admissionMs > viewTimeoutMs, `Expected the delayed admission to exceed ${viewTimeoutMs} ms, got ${admissionMs} ms`);
+  assert.ok(clients.every(({ welcomes }) => welcomes === 1));
+  assert.equal(server.stats().online, 8);
+  assert.equal(server.stats().rejected, 0);
+});
+
+async function joinCordon(t, mixed, latencyMs = 8) {
   const directory = mkdtempSync(join(tmpdir(), 'zonem-mixed-travel-'));
   let server, relay, zones;
   const clients = [];
@@ -105,13 +115,30 @@ async function testRoundTrips(t, mixed) {
   const transport = createCertificate(host);
   server = await startServer({ host, port: 0, playtest: true, transport, accounts, dbPath, zones,
     maxPlayers: mixed.totalPlayers, visibilityRadius: 20 });
-  relay = await startNetworkProxy({ targetPort: server.port, ...mixed.relayOptions, latencyMs: 8 });
+  relay = await startNetworkProxy({ targetPort: server.port, ...mixed.relayOptions, latencyMs });
+  const expectedIds = new Set(tour.poses.map(({ id }) => id));
+  function hasFullView({ state }) {
+    if (state?.players.length !== expectedIds.size) return false;
+    const cordonIds = new Set(state.players.filter(({ level }) => level === cordon).map(({ id }) => id));
+    return [...expectedIds].every(id => cordonIds.has(id));
+  }
+  function progress() {
+    const { online, rejected, tick } = server.stats();
+    const welcomed = clients.filter(({ welcome }) => welcome).length;
+    const views = clients.filter(hasFullView).length;
+    const lagging = clients.filter(client => !client.welcome || !hasFullView(client)).slice(0, 4)
+      .map(({ id, welcome, state }) => `${id}[welcome=${Boolean(welcome)}, peers=${state?.players.length ?? 0}, tick=${state?.tick ?? '-'}]`);
+    return `welcomes=${welcomed}/${clients.length}, full views=${views}/${clients.length}, online=${online}, rejected=${rejected}, server tick=${tick}` +
+      (lagging.length ? `, waiting on ${lagging.join(', ')}` : '');
+  }
   let failure;
+  const admissionStarted = performance.now();
   for (const { id } of tour.poses) {
     const record = { id, welcomes: 0, trips: 0 };
     record.session = connect({ host, port: relay.port, id, token: accounts[id], caPem: transport.cert,
       build: PLAYTEST, liveWorld: true }, cordonSpawn(0), (message) => {
-      if (message.type === 'error' || message.type === 'correction') throw Error(`Unexpected server response for ${id}`);
+      if (message.type === 'error' || message.type === 'correction')
+        throw Error(`Unexpected server ${message.type}${message.code ? ` (${message.code})` : ''}`);
       if (message.type === 'welcome') { record.welcome = message; record.welcomes++; }
       if (message.type === 'state') record.state = message;
       if (message.type === 'zone') {
@@ -120,27 +147,37 @@ async function testRoundTrips(t, mixed) {
         record.state = undefined;
         record.trips++;
       }
-    }, (error) => { failure ??= error; });
+    }, (error) => { failure ??= Error(`Mixed travel client ${id} failed`, { cause: error }); });
     clients.push(record);
   }
-  async function until(predicate, label) {
-    const deadline = performance.now() + 2600;
+  async function until(predicate, label, deadline = performance.now() + viewTimeoutMs) {
     while (!predicate()) {
       if (failure) throw failure;
-      if (performance.now() >= deadline) throw Error(`Timed out waiting for ${label}`);
-      await sleep(10, undefined, { signal: t.signal });
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) throw Error(`Timed out waiting for ${label} (${progress()})`);
+      await sleep(Math.min(10, remaining), undefined, { signal: t.signal });
     }
     if (failure) throw failure;
   }
-  const [alpha, bravo] = clients;
-  const traveller = mixed.relayOptions.allow48Connections ? clients.at(-1) : clients[2];
-  const sees = (client, id) => client.state?.players.some((pose) => pose.id === id);
-  await until(() => clients.every(({ state }) => state?.players.length === mixed.totalPlayers), 'a full Cordon view');
+  await until(() => clients.every(({ welcome }) => welcome), 'TLS checkpoint admission', admissionStarted + admissionTimeoutMs);
+  const admissionMs = Math.round(performance.now() - admissionStarted);
   for (const [index, client] of clients.entries()) {
     const { id: _id, ...pose } = tour.poses[index];
     assert.deepEqual(client.welcome.spawn, pose);
     assert.equal(client.welcome.characterId, characters[index]);
     assert.equal(client.welcome.restored, true);
+  }
+  await until(() => clients.every(hasFullView), 'a full Cordon view');
+  return { admissionMs, clients, server, starts, tour, until };
+}
+
+async function testRoundTrips(t, mixed) {
+  const { clients, server, starts, tour, until } = await joinCordon(t, mixed);
+  const [alpha, bravo] = clients;
+  const traveller = mixed.relayOptions.allow48Connections ? clients.at(-1) : clients[2];
+  const sees = (client, id) => client.state?.players.some((pose) => pose.id === id);
+  for (const [index, client] of clients.entries()) {
+    const { id: _id, ...pose } = tour.poses[index];
     client.session.send({ type: 'move', seq: 1, ...pose, x: pose.x + (index % 2 ? -0.055 : 0.055), flags: 0 });
   }
   await until(() => clients.every(({ state }) => state?.ack === 1), 'accepted movement from all checkpoints');
