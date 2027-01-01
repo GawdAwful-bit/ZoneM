@@ -67,7 +67,8 @@ local function start_next(actor, now)
         return
     end
     -- Only initial placement is forced. It is excluded from the movement samples.
-    actor:set_actor_position(active.from)
+    -- Skip teleport correction and zero velocity. Native physics settles before the first sample.
+    actor:set_actor_position(active.from, true, false)
     previous, stable, motion_start, last_sample = nil, 0, nil, now
     deadline = now + 3500
 end
@@ -94,7 +95,10 @@ local function drive()
 
     local p = actor:position()
     if not motion_start then
-        assert(now < deadline)
+        if now >= deadline then
+            error(string.format('trial-%d-settle-offset-%.3f-%.3f-%.3f', index,
+                p.x-active.from.x, p.y-active.from.y, p.z-active.from.z))
+        end
         if now - last_sample < 80 then return end
         last_sample = now
         if previous and distance(p, previous) <= 0.035 and distance(p, active.from) <= 0.4 then stable = stable + 1
@@ -127,11 +131,12 @@ local function drive()
 end
 
 local function update()
-    local ok = pcall(drive)
+    local ok, err = pcall(drive)
     if not ok then
         pcall(release)
         finished = true
-        write('error', 'wb', tag .. ' native-input-or-settle-failed\n')
+        write('error', 'wb', tag .. ' trial-' .. tostring(index or 0) .. ' ' ..
+            tostring(err):gsub('[%c]', ' '):sub(1, 240) .. '\n')
     end
 end
 

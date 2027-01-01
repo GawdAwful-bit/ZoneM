@@ -32,7 +32,7 @@ async function observe(host, tag, plan, signal, timeoutMs) {
     if (host.child.exitCode !== null || host.child.signalCode !== null) throw Error('Native worker exited before completing the movement trials');
     const error = readTrace(mailbox(host.dir, 'error'), 512);
     if (entry(join(host.dir, 'worker-error.txt')) || error?.startsWith(tag + ' ')) {
-      throw Error(error?.trim().split(' ').at(-1) ?? 'Native worker reported an error');
+      throw Error(error?.slice(tag.length + 1).trim() ?? 'Native worker reported an error');
     }
     const trace = readTrace(mailbox(host.dir, 'trace'));
     if (trace?.endsWith('\nEND\n')) {

@@ -67,6 +67,29 @@ test('sweeps both ways through a thin wall and catches grazing the corner with t
   assert.equal(geometry.sweep(pose(-0.3, 0, -1), pose(-0.3, 0, 1)).clear, true);
 });
 
+test('allows native wall compression and retreat while rejecting deeper contact and crossings', (t) => {
+  const geometry = load(t, [...floor(), ...wall(0, 2, -1, 1)]);
+  for (const side of [-1, 1]) {
+    const start = pose(side * 0.42), contact = pose(side * 0.2772);
+    assert.equal(geometry.sweep(start, contact).clear, true);
+    assert.equal(geometry.sweep(contact, start).clear, true);
+    assert.equal(geometry.sweep(contact, pose(side * 0.274)).kind, 'blocked');
+    assert.equal(geometry.sweep(contact, pose(-side * 0.42)).kind, 'blocked');
+  }
+});
+
+test('matches the narrower Monolith torso without shrinking the wheel beneath a projecting board', (t) => {
+  const rail = load(t, [...wall(1.1, 1.5), ...wall(0.315, 0.41)]);
+  const low = load(t, wall(0.1, 0.5));
+  for (const side of [-1, 1]) {
+    const approach = pose(side * 0.45), contact = pose(side * 0.24);
+    assert.equal(rail.sweep(approach, contact).clear, true);
+    assert.equal(rail.sweep(approach, pose(side * 0.23)).clear, false);
+    assert.equal(rail.sweep(approach, pose(-side * 0.45)).clear, false);
+    assert.equal(low.sweep(approach, contact).clear, false);
+  }
+});
+
 test('detects a small face entirely inside the swept axis and a crossing without endpoint overlap', (t) => {
   const geometry = load(t, [{ vertices: [[-0.02, 0.95, -0.02], [0.02, 1, 0.02], [-0.03, 1.02, 0.02]], material: 0 }]);
   assert.equal(geometry.sweep(pose(-2), pose(-2)).clear, true);

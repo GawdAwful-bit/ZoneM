@@ -61,11 +61,11 @@ test('preserves capsule audit diagnostics when a legitimate native sample would 
   assert.equal(mode.modes.enforce.rejections[0].kept.x, 0.5);
 });
 
-test('Lua uses one trial placement and drives actual stock press, hold, and release inputs', async () => {
+test('Lua places once per trial with zero initial velocity then drives stock inputs', async () => {
   const lua = await Lua.create();
   try {
     lua.ctx.source = readFileSync(new URL('../harness/movement-obstructions.script', import.meta.url), 'utf8');
-    lua.ctx.plan = encodeObstructionTrials(tag, [{ ...nominal, id: 1, kind: 'brush' }]);
+    lua.ctx.plan = encodeObstructionTrials(tag, [1, 2].map(id => ({ ...nominal, id, kind: 'brush' })));
     await lua.doString(String.raw`
       local files = { ['zonem/movement-obstructions-plan.txt'] = plan }
       local now, placements, presses, holds, releases = 0, 0, 0, 0, 0
@@ -87,7 +87,11 @@ test('Lua uses one trial placement and drives actual stock press, hold, and rele
       db = { actor = { alive = function() return true end, get_current_holder = function() end,
         position = function() return position end,
         set_actor_direction = function(_, h, p) assert(h == -1 and p == 0) end,
-        set_actor_position = function(_, p) placements = placements + 1; position = { x = p.x, y = p.y, z = p.z } end } }
+        set_actor_position = function(_, p, exact, keepSpeed)
+          placements = placements + 1
+          assert(exact and keepSpeed == false)
+          position = { x = p.x, y = p.y, z = p.z }
+        end } }
       io.open = function(path, mode)
         if mode == 'rb' then
           if not files[path] then return end
@@ -98,11 +102,14 @@ test('Lua uses one trial placement and drives actual stock press, hold, and rele
       end
       assert(loadstring(source))()
       on_game_start()
-      for i = 1, 15 do now = now + 100; callback() end
-      assert(placements == 1 and presses == 1 and holds == 4 and releases == 1)
+      for i = 1, 35 do
+        now = now + 100
+        callback()
+      end
+      assert(placements == 2 and presses == 2 and holds == 8 and releases == 2)
       assert(not files['zonem/movement-obstructions-error.txt'])
-      assert(files['zonem/movement-obstructions-trace.txt']:sub(-19) == 'stop 1 reached\nEND\n')
-      release(); assert(releases == 1)
+      assert(files['zonem/movement-obstructions-trace.txt']:sub(-19) == 'stop 2 reached\nEND\n')
+      release(); assert(releases == 2)
     `);
   } finally {
     lua.global.close();

@@ -8,7 +8,10 @@ const TILE_SIZE = 4;
 const RADIUS = 0.30;
 const SKIN = 0.015;
 const CLEARANCE_RADIUS = RADIUS - SKIN;
-const RADIUS_SQUARED = CLEARANCE_RADIUS ** 2;
+// Native Cordon wall contact briefly compresses the standing radius by about 24 mm.
+const WALL_RADIUS = RADIUS - 0.025;
+// CPHSimpleCharacter uses a smaller cylinder and head sphere above its wheel.
+const BODY_RADIUS = RADIUS / 1.20 - SKIN;
 const HEIGHTS = Object.freeze({ standing: 1.80, crouch: 1.34 });
 const WALKABLE_NORMAL_Y = Math.SQRT1_2;
 const STEP_HEIGHT = 0.30;
@@ -41,29 +44,29 @@ function insideFace(triangle, point) {
 }
 
 // The inward edge tests are unchanged when the point is projected onto the face.
-function edgeNearFace(segment, triangle) {
+function edgeNearFace(segment, triangle, radius) {
   const start = dot(triangle.normal, minus(segment.a, triangle.a));
   const end = dot(triangle.normal, minus(segment.b, triangle.a));
-  if (Math.abs(start) < CLEARANCE_RADIUS && insideFace(triangle, segment.a)) return true;
-  if (Math.abs(end) < CLEARANCE_RADIUS && insideFace(triangle, segment.b)) return true;
+  if (Math.abs(start) < radius && insideFace(triangle, segment.a)) return true;
+  if (Math.abs(end) < radius && insideFace(triangle, segment.b)) return true;
   if (start * end >= 0) return false;
   return insideFace(triangle, addScaled(segment.a, segment.direction, start / (start - end)));
 }
 
-function pointNearEdge(point, segment) {
+function pointNearEdge(point, segment, radiusSquared) {
   if (segment.lengthSquared === 0) {
     const delta = minus(point, segment.a);
-    return dot(delta, delta) < RADIUS_SQUARED;
+    return dot(delta, delta) < radiusSquared;
   }
   const offset = minus(point, segment.a);
   const along = clamp(dot(offset, segment.direction) / segment.lengthSquared, 0, 1);
   const delta = addScaled(offset, segment.direction, -along);
-  return dot(delta, delta) < RADIUS_SQUARED;
+  return dot(delta, delta) < radiusSquared;
 }
 
-function edgesNear(first, second) {
-  if (pointNearEdge(first.a, second) || pointNearEdge(first.b, second) ||
-      pointNearEdge(second.a, first) || pointNearEdge(second.b, first)) return true;
+function edgesNear(first, second, radiusSquared) {
+  if (pointNearEdge(first.a, second, radiusSquared) || pointNearEdge(first.b, second, radiusSquared) ||
+      pointNearEdge(second.a, first, radiusSquared) || pointNearEdge(second.b, first, radiusSquared)) return true;
   // Endpoint tests cover the constrained minimum if either closest point is
   // an endpoint, including parallel segments. Check the interior pair as well.
   const normal = cross(first.direction, second.direction);
@@ -74,7 +77,7 @@ function edgesNear(first, second) {
   const t = dot(cross(offset, first.direction), normal) / denominator;
   if (s < 0 || s > 1 || t < 0 || t > 1) return false;
   const separation = dot(offset, normal);
-  return separation * separation < RADIUS_SQUARED * denominator;
+  return separation * separation < radiusSquared * denominator;
 }
 
 function coreSweep(from, to, height, lift = 0) {
@@ -93,8 +96,18 @@ function coreSweep(from, to, height, lift = 0) {
 }
 
 function hitsCore(core, triangle) {
-  return core.edges.some((axis) => edgeNearFace(axis, triangle) || triangle.edges.some((side) => edgesNear(axis, side))) ||
-    core.faces.some((part) => triangle.edges.some((side) => edgeNearFace(side, part)));
+  const radius = Math.abs(triangle.normal[1]) < WALKABLE_NORMAL_Y ? WALL_RADIUS : CLEARANCE_RADIUS;
+  // FootProcess filters overhanging wheel contacts. Only the narrower body
+  // can hit a rail whose entire face lies above the moving wheel centre.
+  const highestWheelCentre = Math.max(core.bottomFrom[1], core.bottomTo[1]);
+  if (triangle.edges.some(({ a }) => a[1] <= highestWheelCentre)) {
+    const wheel = edge(core.bottomFrom, core.bottomTo);
+    if (edgeNearFace(wheel, triangle, radius) ||
+        triangle.edges.some((side) => edgesNear(wheel, side, radius * radius))) return true;
+  }
+  return core.edges.some((axis) => edgeNearFace(axis, triangle, BODY_RADIUS) ||
+    triangle.edges.some((side) => edgesNear(axis, side, BODY_RADIUS * BODY_RADIUS))) ||
+    core.faces.some((part) => triangle.edges.some((side) => edgeNearFace(side, part, BODY_RADIUS)));
 }
 
 function indexMesh(bytes, passable) {

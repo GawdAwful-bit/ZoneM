@@ -85,7 +85,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Exercise standing and crouched [capsule collision](docs/clearance.md), including in-place posture changes and optional server audit and enforcement. Verify static obstruction samples on 24 surface maps.
 - [x] [Replay movement corrections and wall contact](docs/movement-clearance.md). Check 198 foliage crossing directions in Rookie Village and eight portal departures. Keep enforcement optional while native settling is under review.
 - [x] Match stock [bush collision](docs/geometry.md#bush-collision) in the movement and capsule checks and verify both directions against Rookie Village geometry.
-- [x] Select and validate [stock Cordon brush and wall courses](docs/movement-obstructions.md) for repeated native movement. Verify the live movement traces separately.
+- [x] Verify [stock Cordon brush and wall contacts](docs/movement-obstructions.md) with 40 native walks. Match Monolith’s narrower upper body. All 1,094 real movement updates passed server replay and all 20 forged wall crossings failed in each mode. Live network corrections remain separate.
 - [ ] Expand server authority beyond Cordon spawn and speed checks to collision, level portals and movement prediction. Handle predictions, teleports, death, respawn and reconnect without duplicate actors.
 - [x] [Replay identical traces](docs/replay.md) under latency, jitter, disconnects and slow receivers. Bound simulated queues and measure recovery and correction error. Extend these measurements to external players.
 

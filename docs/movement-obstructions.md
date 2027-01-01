@@ -24,7 +24,15 @@ node harness/movement-obstructions.mjs --trace .local/movement-obstructions-run/
 node --test test/movement-obstructions.test.mjs test/movement-clearance.test.mjs test/geometry.test.mjs test/clearance.test.mjs
 ```
 
-The verifier exercises the production placement and budget decision with native samples. Network receipt timing, client bridge correction and remote interpolation are outside this trial. The dry run resolved both stock courses. The focused tests covered blocked forged movement, audit versus enforcement differences, ordered trace parsing, and the actual Lua driver's stock input calls with mocked engine bindings. The disposable native movement run is pending. No production authority change follows from the offline samples alone.
+The verifier exercises the production placement and budget decision with native samples. Network receipt timing, client bridge correction and remote interpolation are outside this trial. The dry run resolved both stock courses. The focused tests covered blocked forged movement, audit versus enforcement differences, ordered trace parsing, and the actual Lua driver's stock input calls with mocked engine bindings. The live run uses Monolith's `SetActorPosition` with initial collision adjustment skipped and retained speed disabled. Ordinary teleport correction placed the actor roughly 73 cm from one starting bank. After this single placement, unmodified native physics must settle within the existing tolerance before stock movement begins.
+
+### Native wall contact
+
+All 12 original walks completed. The earlier uniform capsule rejected 94 native updates during three approaches to one face of the wooden wall. In that direction the main wall was as close as 277 mm to the actor axis. Two boards projected another 37 mm, one starting just above wheel centre. The original effective radius of 285 mm incorrectly covered the entire actor.
+
+CoP PvP's `xrPhysics/PHSimpleCharacter.cpp` and both xrRazom and Monolith's `src/xrPhysics/PHSimpleCharacter.cpp` set the wheel to the full radius and the shell and head to the radius divided by 1.20. `CPHSimpleCharacter::FootProcess` also filters or redirects some wheel contacts based on the normal and movement state. ZoneM now checks a narrower upper body, filters overhanging faces from the lower sphere and allows 25 mm of compression for lateral wheel contact. The clearance approximation keeps the old floor tolerance and step limits. It does not reproduce the complete contact solver. The previous 12 trials passed replay with this change.
+
+A fresh Windows DX11 run completed 40 trials, ten in each direction on each course. The closest main wall contact was 276.4 mm from the axis. All 1,094 native movement updates passed replay in each of the three modes. Each rejected all 20 attempted straight wall crossings with the prior pose and acknowledgement intact. The worker exited normally. All 30 focused tests passed with the local stock geometry enabled. This evidence covers standing movement on these two courses. It does not cover the precise bush from the player report, low crouches, moving objects or corrections over the network.
 
 ## Reference comparison
 
