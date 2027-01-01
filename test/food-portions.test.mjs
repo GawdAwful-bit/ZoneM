@@ -13,8 +13,17 @@ import { cordonSpawn } from '../src/world.mjs';
 import { stockRoots } from '../harness/food-sections.mjs';
 import { foodPortionRegistry } from '../harness/food-portions-registry.mjs';
 import { verifyPortionFood } from '../harness/food-portions-stock.mjs';
+import { parseFoodPortionReply } from '../harness/food-portions-live.mjs';
 
 const object = (uses,nativeId=21) => ({count:1,uses,nativeId,nativeName:'mre_'+nativeId});
+
+test('native failures preserve the reason only for a complete matching challenge', () => {
+  const nonce = '1'.repeat(32);
+  const reply = 'FOOD_PORTION_1 ' + nonce + '\nDENIED spawn_result\nEND\n';
+  assert.throws(() => parseFoodPortionReply(reply,nonce),{nativeReason:'spawn_result'});
+  assert.equal(parseFoodPortionReply(reply,'2'.repeat(32)),undefined);
+  assert.equal(parseFoodPortionReply(reply.slice(0,-1),nonce),undefined);
+});
 
 test('the stock audit pins MRE portions, ordinary food effects and the split hook', {
   skip: !existsSync(join(stockRoots.configs,'defines.ltx')) && 'private stock extraction unavailable',
@@ -113,12 +122,16 @@ test('authenticated dispatcher scopes each debit, accepts one matching callback 
 test('the native sidecar defers stock Eat until approval and checks the exact partial and depleted objects', async () => {
   const lua = await Lua.create();
   try {
-    await lua.doString(readFileSync(new URL('../harness/food-portions-native.script',import.meta.url),'utf8'));
+    const probe = readFileSync(new URL('../harness/food-portions-native.script',import.meta.url),'utf8');
+    lua.ctx.probe = probe;
+    await lua.doString(probe);
     await lua.doString(String.raw`
 local files,hooks={},{}
 local input,output="zonem/food-portions.in","zonem/food-portions.out"
 local key="52b41f76-af99-4ebe-96a4-ab0d53052b93"
 local clock,uses,calls,held=1,3,0,false
+local map,precache,spawns="fake_start",0,0
+local array_return=false
 local item,server,online
 local actor={id=function() return 0 end,alive=function() return true end}
 item={id=function() return 21 end,name=function() return "mre_21" end,
@@ -132,7 +145,8 @@ actor.eat=function(_,object)
 end
 db={actor=actor}
 alife=function() return {object=function(_,id) if id==21 then return server end end} end
-level={name=function() return "l01_escape" end,object_by_id=function(id) if id==21 then return online end end}
+level={name=function() return map end,object_by_id=function(id) if id==21 then return online end end}
+device=function() return {precache_frame=precache} end
 _G.CInventory__eat=function() return true end
 time_global=function() return clock end
 RegisterScriptCallback=function(name,fn) hooks[name]=fn end
@@ -144,8 +158,10 @@ system_ini=function()
 end
 alife_create_item=function(section,parent,options)
     assert(section=="mre" and parent==actor and options.uses==2)
+    spawns=spawns+1
     server={id=21,parent_id=0,name=item.name,section_name=item.section}
-    return {server}
+    if array_return then return {server} end
+    return server -- ItemProcessor's non-ammo path returns the native entity itself.
 end
 printf=function(...) error(string.format(...)) end
 io.open=function(path,mode)
@@ -165,8 +181,23 @@ files["zonem/test.flag"]=""
 files["zonem/replica.txt"]="client"
 files["zonem/link.txt"]="online"
 files["zonem/scene.txt"]=key.." 0 0 0 0\nEND\n"
-assert(send(1,"sample"):find("SAMPLE 0 0 - -",1,true))
-assert(not send(2,"project 2"))
+assert(not send(1,"sample") and spawns==0)
+map,precache="l01_escape",1
+hooks.actor_on_net_destroy()
+hooks.on_game_load()
+hooks.actor_on_update()
+assert(not files[output] and spawns==0)
+precache=0
+hooks.actor_on_update()
+assert(files[output]:find("SAMPLE 0 0 - -",1,true))
+assert(loadstring(probe))()
+on_game_start()
+assert(send(2,"project 2 "..string.format("%032x",1)):find("DENIED projection_unarmed",1,true) and spawns==0)
+assert(send(3,"sample"):find("SAMPLE 0 0 - -",1,true))
+hooks.on_game_load()
+assert(send(30,"project 2 "..string.format("%032x",3)):find("DENIED projection_unarmed",1,true) and spawns==0)
+assert(send(31,"sample"):find("SAMPLE 0 0 - -",1,true))
+assert(not send(4,"project 2 "..string.format("%032x",31)) and spawns==1)
 held,online=true,item
 hooks.actor_on_update()
 assert(not files[output]) -- The default three uses are still being initialized.
@@ -175,19 +206,19 @@ hooks.actor_on_update()
 assert(files[output]:find("SAMPLE 1 2 21 mre_21",1,true))
 
 local token=string.rep("a",32)
-assert(send(3,"gate "..token.." 21 mre_21 2"):find("GATED",1,true) and calls==0)
-assert(send(4,"eat "..string.rep("b",32).." 21 mre_21 2"):find("DENIED",1,true) and calls==0)
-assert(not send(5,"eat "..token.." 21 mre_21 2"))
+assert(send(5,"gate "..token.." 21 mre_21 2"):find("GATED",1,true) and calls==0)
+assert(send(6,"eat "..string.rep("b",32).." 21 mre_21 2"):find("DENIED stock_gate",1,true) and calls==0)
+assert(not send(7,"eat "..token.." 21 mre_21 2"))
 assert(calls==1 and uses==1 and held)
 clock=clock+1
 hooks.actor_on_update()
 assert(files[output]:find("USED "..token.." 21 mre_21 2 1 1",1,true))
 token=string.rep("b",32)
-assert(not send(6,"gate "..token.." 21 mre_21 1")) -- Native food effect has not finished.
+assert(not send(8,"gate "..token.." 21 mre_21 1")) -- Native food effect has not finished.
 clock=clock+10001
 hooks.actor_on_update()
 assert(files[output]:find("GATED",1,true))
-assert(not send(7,"eat "..token.." 21 mre_21 1"))
+assert(not send(9,"eat "..token.." 21 mre_21 1"))
 assert(calls==2 and uses==0)
 clock=clock+1
 held,online=false,nil
@@ -196,7 +227,17 @@ assert(not files[output]) -- The ALife entity has not been removed.
 server=nil
 hooks.actor_on_update()
 assert(files[output]:find("USED "..token.." 21 mre_21 1 0 1",1,true))
-assert(send(8,"sample"):find("SAMPLE 0 0 - -",1,true))
+assert(send(10,"sample"):find("SAMPLE 0 0 - -",1,true))
+assert(send(11,"project 2 "..string.format("%032x",10)):find("DENIED projection_already_attempted",1,true))
+assert(spawns==1)
+
+assert(loadstring(probe))()
+on_game_start()
+array_return=true
+assert(send(12,"sample"):find("SAMPLE 0 0 - -",1,true))
+assert(send(13,"project 2 "..string.format("%032x",12)):find("DENIED spawn_result",1,true))
+assert(send(14,"project 2 "..string.format("%032x",12)):find("DENIED projection_already_attempted",1,true))
+assert(spawns==2)
 `);
   } finally {
     lua.global.close();

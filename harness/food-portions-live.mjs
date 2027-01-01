@@ -34,10 +34,19 @@ function readReply(path, nonce) {
     if (['ENOENT','EACCES','EPERM','EBUSY'].includes(error.code)) return;
     throw error;
   }
+  return parseFoodPortionReply(bytes,nonce);
+}
+
+export function parseFoodPortionReply(bytes, nonce) {
+  if (typeof bytes !== 'string' || bytes.length > 512 || !/^[a-f0-9]{32}$/.test(nonce)) return;
   const prefix = 'FOOD_PORTION_1 ' + nonce + '\n';
   if (!bytes.startsWith(prefix) || !bytes.endsWith('\nEND\n')) return;
   const row = bytes.slice(prefix.length,-5);
-  if (row === 'DENIED') throw Error('Native MRE probe rejected or could not verify the operation');
+  const denial = /^DENIED(?: ([a-z_]{1,40}))?$/.exec(row);
+  if (denial) {
+    const reason = denial[1] ?? 'legacy_denial';
+    throw Object.assign(Error('Native MRE probe denied the operation (' + reason + ')'),{nativeReason:reason});
+  }
   if (row === 'GATED') return { gated:true };
   if (row === 'SAMPLE 0 0 - -') return { count:0, uses:0 };
   const sample = /^SAMPLE 1 ([1-3]) (\d{1,5}) ([A-Za-z0-9_.-]{1,96})$/.exec(row);
@@ -76,7 +85,7 @@ export async function runFoodPortionLive(options, parent) {
   const signal = AbortSignal.any([control.signal,AbortSignal.timeout(360000),...(parent ? [parent] : [])]);
   signal.throwIfAborted();
   mkdirSync(root);
-  const report = { passed:false,stockAudit,portions:[] };
+  const report = { passed:false,stockAudit,portions:[],projections:[] };
   const path = join(root,'food-portions.sqlite');
   const db = new DatabaseSync(path);
   const token = randomBytes(32).toString('hex');
@@ -108,7 +117,7 @@ export async function runFoodPortionLive(options, parent) {
     writeFileSync(join(dir,'replica.txt'),'client',{flag:'wx'});
 
     const run = randomUUID(), results = new Map();
-    const session = current = { dir,run,results,boot:prepareGame(game) };
+    const session = current = { name,dir,run,results,boot:prepareGame(game) };
     session.bridge = startBridge(dir,{host,port:server.port,id,token,secure:true,caPem,build:PLAYTEST,run},{
       onError(error) { session.error = error; },
       onEvent(frame) {
@@ -156,13 +165,16 @@ export async function runFoodPortionLive(options, parent) {
     }
   }
 
-  async function native(session, cmd) {
-    const nonce = randomBytes(16).toString('hex');
+  async function native(session, cmd, nonce = randomBytes(16).toString('hex')) {
     const input = join(session.dir,'food-portions.in');
     const output = join(session.dir,'food-portions.out');
+    const operation = cmd.split(' ',1)[0];
     writeFileSync(input,'FOOD_PORTION_1 ' + nonce + ' ' + cmd + '\nEND\n',{flag:'wx'});
     try {
-      return await until('native MRE ' + cmd.split(' ',1)[0],() => readReply(output,nonce),25000);
+      return await until('native MRE ' + operation,() => readReply(output,nonce),25000);
+    } catch (error) {
+      report.nativeFailure = {game:session.name,operation,reason:error.nativeReason ?? error.message};
+      throw error;
     } finally {
       unlinkSync(input);
     }
@@ -177,11 +189,14 @@ export async function runFoodPortionLive(options, parent) {
   }
 
   async function project(session, uses) {
-    assert.deepEqual(await native(session,'sample'),{count:0,uses:0},'Expected zero MRE before cold projection');
+    const baselineNonce = randomBytes(16).toString('hex');
+    const baseline = await native(session,'sample',baselineNonce);
+    assert.deepEqual(baseline,{count:0,uses:0},'Expected zero MRE before cold projection');
     const state = await command(session,'state');
     assert.equal(state.uses,uses);
     assert.equal(state.bound,false);
-    const sample = await native(session,'project '+uses);
+    report.projections.push({game:session.name,baseline,requestedUses:uses});
+    const sample = await native(session,'project '+uses+' '+baselineNonce);
     assert.equal(sample.uses,uses);
     assert.equal(sample.count,1);
     assert.deepEqual(await command(session,'bind',{sample}),{...state,bound:true});

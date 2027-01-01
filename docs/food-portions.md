@@ -17,6 +17,12 @@ Use a new output directory outside the base Game. The harness starts a private l
 
 The expected sequence is `3 → 2` in the first game, a fresh native game observing exactly two portions for the same authenticated character, then `2 → 1 → 0`. The original approval is retried before native use to verify one debit. The run writes `food-portions-report.json` and a private SQLite database under the output directory. A debit committed before a process loss remains spent. A cold game receives the approved count without replaying the previous native effect.
 
+### First projection diagnosis
+
+The first Windows trial log records `fake_start`, a startup autosave, two Lua GC clears and a reload of that autosave. The run reached an empty Cordon inventory baseline and failed on the first projection. The old probe indexed `alife_create_item` as an array. Stock `_g.script::alife_create_item` delegates to `itms_manager.script::ItemProcessor:Create_Item`, which returns a single server entity for MRE. The array return belongs to the ammo branch. The probe now checks the single entity's identity and parent directly and waits for the exact native portion count to settle.
+
+The probe waits through `fake_start` and Cordon precache. Projection requires an empty baseline from the same Lua VM, actor and bridge scene. Game-load and actor-destroy callbacks retire that authorization. The probe attempts creation once per VM, including when the result is ambiguous, and leaves the original evidence for inspection. The report records each game's baseline and requested count. On failure, `nativeFailure` identifies the game, operation and reason, such as `projection_unarmed`, `spawn_result`, `spawn_ownership` or `projection_uses_unsettled`. Rerun with a new `--root` after a failed projection.
+
 ## Core API and production wiring
 
 - Open `openFoodPortions(db)` on the persistent world database. A trusted server caller uses `grant(characterId, lotId, {section:'mre',count:1,uses})` with the original grant ID and the host's exact 1–3 remaining uses. The pilot has one managed ration per character. The host currently extracts explicit uses for medical kits. A production MRE claim must add the analogous stable native before-release observation and reject a changed item or count.
@@ -36,4 +42,4 @@ node harness/food-portions-stock.mjs
 node --test test/food-portions.test.mjs test/food-sections.test.mjs test/native-use.test.mjs
 ~~~
 
-All 13 focused tests passed. The new coverage uses the real dispatcher and SQLite with offline authenticated-scope fixtures, and the native sidecar with Lua engine mocks. The Windows game proof is pending.
+All 14 focused tests passed. The coverage uses the real dispatcher and SQLite with offline authenticated-scope fixtures, and the native sidecar with Lua engine mocks. The projection regression covers the single-entity return, array rejection, startup precache, stale authorization after a VM reload or lifecycle callback, delayed native uses and a single spawn attempt. The corrected native trial passed on Windows. Anomaly projected one MRE with three uses. One consumption left two uses. A cold game restored a new native object for the same durable lot with two uses and consumed both. Each use produced one callback, and both online and ALife objects disappeared on the last use. The one-item pilot does not establish stacking or transfers.
