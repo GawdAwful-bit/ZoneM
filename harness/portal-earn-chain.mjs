@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { fare } from './portal-earn-plan.mjs';
+import { fare, starterTradeItems } from './portal-earn-plan.mjs';
 
 const saveStem = /^zonem_l01_escape_[0-9a-f]{32}$/;
 const saveFolder = dir => join(dir, 'worker', 'appdata', 'zonem_saves');
@@ -53,9 +53,12 @@ export async function runTradeChain({ source, work, timeoutMs = 120000, signal, 
     throw Error('Fresh stock start did not produce a stopped 1,000 RU trade checkpoint' + workerExit(start));
 
   const earnDir = join(work, 'earn');
-  const earn = await run('earn', earnDir, ['--save', save, '--sell']);
+  const earn = await run('earn', earnDir, ['--save', save, '--sell', ...starterTradeItems.flatMap(item => ['--item', item])]);
   const trade = earn?.trade;
-  if (trade?.status === 'shortfall') throw Error(`Stock offer fell short of ${fare} RU (${trade.before} RU plus ${trade.quote} RU). No sale was made.`);
+  if (trade?.status === 'shortfall') {
+    const deficit = fare - trade.before - trade.quote;
+    throw Error(`Stock offer fell ${deficit} RU short of ${fare} RU (${trade.before} RU plus ${trade.quote} RU). No sale was made.`);
+  }
   const funded = saveFolder(earnDir);
   if (earn?.ok !== true || earn.mode !== 'sell' || !stopped(earn) || trade?.status !== 'sold' || trade.visited !== true ||
       trade.before !== checkpoint.cash || !Number.isSafeInteger(trade.quote) || trade.quote <= 0 || trade.after !== trade.before + trade.quote ||

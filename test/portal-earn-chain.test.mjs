@@ -29,7 +29,8 @@ test('chains only the fresh stock save and newly funded checkpoint', async () =>
   const { calls, options } = fixture();
   assert.equal(await runTradeChain(options), join(work, 'purchase', 'report.json'));
   assert.deepEqual(calls.map(row => row.name), ['trade-start', 'earn', 'purchase']);
-  assert.deepEqual(calls[1].args.slice(-3), ['--save', save, '--sell']);
+  assert.deepEqual(calls[1].args.slice(7), ['--save', save, '--sell', '--item', 'wpn_svt40', '--item', 'wpn_bm16',
+    '--item', 'wpn_pm', '--item', 'ammo_7.62x54_7h1', '--item', 'ammo_12x70_buck', '--item', 'ammo_9x18_fmj']);
   assert.deepEqual(calls[2].args.slice(-2), ['--checkpoint', funded]);
   for (const [call, dir] of calls.map((call, i) => [call, ['start', 'earn', 'purchase'][i]])) {
     assert.equal(call.report, join(work, dir, 'report.json'));
@@ -43,7 +44,8 @@ for (const [name, change, message, phases] of [
     r['trade-start'] = { ok: false, stop: { code: 0xC0000005, signal: null, lockReleased: true } };
   }, /worker exit 0xC0000005, see start\/report\.json/, 1],
   ['unrelated starting save', r => { r['trade-start'].checkpoint.save = join(work, 'other.scop'); }, /Fresh stock start/, 1],
-  ['shortfall', r => { r.earn.trade.status = 'shortfall'; r.earn.trade.quote = 6999; }, /No sale was made/, 2],
+  ['shortfall', r => { r.earn.trade = { status: 'shortfall', before: 1000, quote: 6431, after: 1000 }; },
+    /fell 569 RU short of 8000 RU \(1000 RU plus 6431 RU\). No sale was made/, 2],
   ['quote only', r => { r.earn.trade.status = 'quote'; }, /qualifying sale/, 2],
   ['already funded without a sale', r => { r.earn.trade.status = 'funded'; }, /qualifying sale/, 2],
   ['underfunded sale', r => { r.earn.trade.after = 7999; r.earn.trade.quote = 6999; }, /qualifying sale/, 2],

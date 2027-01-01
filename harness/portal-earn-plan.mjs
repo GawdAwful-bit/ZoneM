@@ -30,6 +30,8 @@ const pinned = {
 export const fare = 8000;
 export const sidorovich = Object.freeze({ storyId: 'esc_m_trader', profile: 'esc_2_12_stalker_trader', section: 'm_trader' });
 export const defaultItems = Object.freeze(['wpn_svt40', 'wpn_bm16', 'wpn_pm']);
+const starterAmmo = ['ammo_7.62x54_7h1', 'ammo_12x70_buck', 'ammo_9x18_fmj'];
+export const starterTradeItems = Object.freeze([...defaultItems, ...starterAmmo]);
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const dialogueFile = 'config/configs/gameplay/dialogs.xml';
 
@@ -85,12 +87,16 @@ export function readEarnStock(unpacker) {
   const kit = lookup('loadout')?.split(',');
   requireEvidence(kit?.join(',') === 'device_pda_1,wpn_pm' && lookup('faction') === 'stalker' && !lookup('money'), 'Worker bootstrap changed');
   requireEvidence(script('ui_mm_faction_select').includes('local money = config:r_value("character_creation","new_game_money",2)') &&
+    script('ui_mm_faction_select').includes('count = (box_size < 30) and (2 * box_size) or box_size') &&
+    script('itms_manager').includes('while (num > num_in_box) do') &&
     script('itms_manager').includes('itm:set_condition(math.random(75,85)/100)') &&
     script('ui_inventory').includes('self:AddCallback("sell", ui_events.BUTTON_CLICKED, self.TMode_Sell, self)') &&
     script('utils_item').includes('math.pow((cond * 0.9 + 0.1), exponent > 0 and exponent or 0.75)'), 'Stock starting kit or trade path changed');
 
   const trader = ltx('items/trade/trade_stalker_sidorovich', 'trader');
-  const pm = ltx('items/weapons/w_pm', 'wpn_pm');
+  const weaponConfigs = Object.fromEntries(defaultItems.map(section =>
+    [section, ltx(`items/weapons/${section.replace(/^wpn_/, 'w_')}`, section)]));
+  const pm = weaponConfigs.wpn_pm;
   const ammo = ltx('items/weapons/weapon_ammo', pm.ammo_class.split(',')[0]);
   const multiplier = Number(ltx('items/trade/presets/trade_discounts', trader.discounts).buy) *
     Number(ltx('plugins/difficulty', `econ_${lookup('economy')}`).buy);
@@ -101,10 +107,26 @@ export function readEarnStock(unpacker) {
   const stockCash = Number(ltx('items/settings/new_game_loadouts', 'stalker_money').money);
   const points = Number(stalker.wpn_svt40.split(',')[2]) + Number(shared.wpn_bm16.split(',')[2]);
   const budget = Number(ltx('items/settings/new_game_loadouts', 'points').total_points_eco_1);
-  const weapons = Number(pm.cost) + Number(ltx('items/weapons/w_svt40', 'wpn_svt40').cost) + Number(ltx('items/weapons/w_bm16', 'wpn_bm16').cost);
+  const weapons = Object.values(weaponConfigs).reduce((total, weapon) => total + Number(weapon.cost), 0);
   const pmAmmoBox = Number(ammo.box_size), pmAmmoCost = Number(ammo.cost), pmMagazine = Number(pm.ammo_mag_size);
   const pmAmmoCount = pmAmmoBox < 30 ? pmAmmoBox * 2 : pmAmmoBox;
+  const ammoOverrides = ltx('items/settings/new_game_loadouts', 'ammo_type_per_wpn');
+  const ammoCounts = ltx('items/settings/new_game_loadouts', 'ammo_count');
+  const looseAmmo = defaultItems.map((weapon, index) => {
+    const section = ammoOverrides[weapon] ?? weaponConfigs[weapon].ammo_class.split(',')[0].trim();
+    requireEvidence(section === starterAmmo[index], 'Stock starter ammo section changed');
+    const { box_size, cost } = ltx('items/weapons/weapon_ammo', section);
+    const boxSize = Number(box_size);
+    const rounds = Number(ammoCounts[section] ?? (boxSize < 30 ? 2 * boxSize : boxSize));
+    const boxes = rounds / boxSize;
+    requireEvidence(Number.isInteger(boxes) && boxes > 0 && Number(cost) > 0, 'Expected full stock starter ammo boxes');
+    return { section, boxes, rounds, offerValue: boxes * Number(cost) * multiplier };
+  });
+  const looseAmmoOffer = looseAmmo.reduce((total, box) => total + box.offerValue, 0);
   const estimate = condition => stockCash + Math.floor(weapons * multiplier * (0.9 * condition + 0.1) ** Number(trader.buy_item_exponent));
+  // Match the stock start verifier's lower of nominal and decoded minimum condition.
+  const lowestSavedCondition = Math.min(0.75, Math.round(0.75 * 255) / 255.0001);
+  const savedWeaponsAndAmmoMinimum = estimate(lowestSavedCondition) + Math.floor(looseAmmoOffer);
   const upper = actorCash + Math.floor((Number(pm.cost) + pda + pmAmmoCost * ((pmAmmoCount + pmMagazine) / pmAmmoBox)) * multiplier);
   requireEvidence([upper, estimate(0.75), estimate(0.85), points, budget].every(Number.isFinite) && points <= budget,
     'Could not determine the pinned starting kit comparison');
@@ -115,7 +137,7 @@ export function readEarnStock(unpacker) {
         hasConfiguredStartingMoney: false, optimisticSpecifiedKitWithAmmo: upper, reachesFare: upper >= fare },
       ordinary: { faction: 'stalker', economy: 1, startingCash: stockCash, selectedWeapons: ['wpn_svt40', 'wpn_bm16'],
         selectedPoints: points, pointBudget: budget, weaponsAt75PercentPlusCash: estimate(0.75), weaponsAt85PercentPlusCash: estimate(0.85),
-        guaranteedByThisEstimate: estimate(0.75) >= fare } },
+        guaranteedByThisEstimate: estimate(0.75) >= fare, looseAmmo, looseAmmoOffer, savedWeaponsAndAmmoMinimum } },
     dialogue: files[dialogueFile],
     looseFiles: Object.keys(pinned).map(file => file.replace(/^config\//, '').replace(/^scripts\//, '')),
   };

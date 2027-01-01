@@ -10,14 +10,15 @@ import { defaultItems, fare, readEarnStock, renderTradeDialogue } from './portal
 const local = fileURLToPath(new URL('../.local/', import.meta.url));
 const scope = /^[a-f0-9]{32}$/;
 const token = /^[a-z0-9_]{1,128}$/;
-const itemTypes = /^[a-z0-9_]{1,80}$/;
+const itemTypes = /^[a-z0-9_]+(?:\.[a-z0-9_]+)*/;
 const saveStem = /^zonem_l01_escape_[a-f0-9]{32}$/;
 const mailbox = (dir, name) => join(dir, `portal-earn-${name}.txt`);
 const entry = path => lstatSync(path, { throwIfNoEntry: false });
 
 export function renderTradeDriver(tag, sell, items = defaultItems) {
   if (!scope.test(tag) || typeof sell !== 'boolean' || !items.length || items.length > 32 ||
-      items.some(item => !itemTypes.test(item)) || new Set(items).size !== items.length) throw Error('Invalid stock trade driver scope');
+      items.some(item => typeof item !== 'string' || item.length > 80 || item.match(itemTypes)?.[0] !== item) ||
+      new Set(items).size !== items.length) throw Error('Invalid stock trade driver scope');
   const permitted = `{ ${items.map(item => `["${item}"] = true`).join(', ')} }`;
   return readFileSync(new URL('./portal-earn.script', import.meta.url), 'utf8').replace('__EARN_TAG__', tag)
     .replace('__EARN_SELL__', String(sell)).replace('__EARN_ITEMS__', permitted);
