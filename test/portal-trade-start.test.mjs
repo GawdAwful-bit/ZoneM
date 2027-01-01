@@ -22,7 +22,7 @@ test('removes the worker bootstrap and requires immutable creation and checkpoin
   const receipt = `${tag} zonem_l01_escape_${tag} 0 40 2500 1000 10 7500 11 8400 12 8500\n`;
   assert.equal(parseTradeCheckpoint(receipt, tag, initial).distance, 2500);
   for (const changed of [receipt.replace('2500', '3001'), receipt.replace('11 8400', '13 8400'), receipt.replace('7500', '7400'),
-    receipt.replace(' 0 40 ', ' 5 40 '), receipt.replace('1000', '1')]) {
+    receipt.replace('7500', '7550'), receipt.replace(' 0 40 ', ' 5 40 '), receipt.replace('1000', '1')]) {
     assert.throws(() => parseTradeCheckpoint(changed, tag, initial));
   }
 });
@@ -34,6 +34,9 @@ test('plans only the verified default Cordon–Marsh round trip', stock, () => {
     ['mar_space_restrictor_to_escape_1', 'k00_marsh', 'l01_escape'],
   ]);
   assert.deepEqual(assets.report.ordinary.selectedWeapons, ['wpn_svt40', 'wpn_bm16']);
+  assert.equal(assets.report.ordinary.startingCash, 1000);
+  assert.equal(assets.report.trader, 'esc_m_trader');
+  assert.equal(assets.report.fare, 8000);
   assert.throws(() => renderTradeStartMenu(Buffer.from('different'), tag), /pinned stock/);
 });
 
@@ -145,7 +148,8 @@ for (const mode of ['normal', 'wrong-price', 'extra-location']) {
   });
 }
 
-for (const mode of ['ready', 'no-visit', 'missing-companion']) {
+for (const mode of ['ready', 'preknown-no-finish', 'quantized', 'different-roll', 'unexpected-wear', 'paid-open', 'paid-unknown',
+  'wrong-cash', 'missing-dialogue-eligibility', 'missing-companion']) {
   test(`actor sidecar verifies the trader save with ${mode}`, async () => {
     const lua = await Lua.create();
     try {
@@ -153,7 +157,7 @@ for (const mode of ['ready', 'no-visit', 'missing-companion']) {
       lua.ctx.tag = tag;
       lua.ctx.mode = mode;
       await lua.doString(String.raw`
-        local files, update, clock, visited, placed, save = {},nil,0,false,0,nil
+        local files, update, clock, placed, save = {},nil,0,0,nil
         function getFS() return {update_path=function(_,root,leaf)
           if root=='$game_saves$' then return leaf end
           return leaf:match('portal%-trade%-start%-(.*)%.txt')
@@ -186,30 +190,59 @@ for (const mode of ['ready', 'no-visit', 'missing-companion']) {
         mlr_utils={load_var=function() return 'stalker' end}
         alife_storage_manager={get_state=function() return {diff_game={type=1},diff_eco={type=1}} end}
         game={top_input_receiver=function() return false end}
-        txr_routes={is_route_discovered=function() return false end,is_map_discovered=function() return visited end}
+        txr_routes={is_route_discovered=function(a,b)
+          assert(a=='agr' and b=='mar')
+          if mode=='paid-unknown' then return nil end
+          return mode=='paid-open'
+        end,is_map_discovered=function(a,b)
+          assert(a=='agr' and b=='mar')
+          return mode~='missing-dialogue-eligibility'
+        end}
         level={name=function() return 'l01_escape' end,vertex_position=function(id) return id==13978 and v(13.2,0,0) or v(12.5,0,0) end,
           vertex_id=function(point) return point.x==13.2 and 13978 or 14374 end}
         local pos=v(50,0,0)
-        local function weapon(id,section,condition)
-          return {id=function() return id end,section=function() return section end,condition=function() return condition end}
+        local conditions={[10]=0.75,[11]=0.84,[12]=0.85}
+        local function weapon(id,section)
+          return {id=function() return id end,section=function() return section end,condition=function() return conditions[id] end}
         end
-        local all={weapon(10,'wpn_pm',0.75),weapon(11,'wpn_svt40',0.84),weapon(12,'wpn_bm16',0.85)}
+        local all={weapon(10,'wpn_pm'),weapon(11,'wpn_svt40'),weapon(12,'wpn_bm16')}
         local ruck={all[1]}
-        local actor={id=function() return 0 end,alive=function() return true end,money=function() return 1000 end,
+        local actor={id=function() return 0 end,alive=function() return true end,money=function() return mode=='wrong-cash' and 999 or 1000 end,
           get_current_holder=function() return nil end,is_talking=function() return false end,position=function() return pos end,
           set_actor_position=function(_,point,a,b) assert(a==false and b==false); placed=placed+1; pos=point end,
           iterate_inventory=function(self,fn) for _,item in ipairs(all) do fn(self,item) end end,
           iterate_ruck=function(self,fn) for _,item in ipairs(ruck) do fn(self,item) end end,
           move_to_ruck=function(self,item) table.insert(ruck,item) end}
         db={actor=actor}
+        if mode=='quantized' then conditions[10]=191/255.0001 end -- Rehearsal PM at creation.
+        if mode=='unexpected-wear' then conditions[10]=0.755 end
         assert(loadstring(source))(); on_game_start(); update()
+        local failed = ({['paid-open']='fresh-stock-paid-route-not-locked',['paid-unknown']='fresh-stock-paid-route-not-locked',
+          ['wrong-cash']='fresh-stock-cash-mismatch',['unexpected-wear']='stock-start-driver-callback-failed'})[mode]
+        if failed then
+          assert(not files.actor and files.error==tag..' '..failed..'\n' and placed==0 and not save)
+          return
+        end
         assert(files.actor == tag..' 0 1000 10 7500 11 8400 12 8500\n' and placed==0)
-        visited=mode~='no-visit'; files.finish=tag..'\n'
+        if mode=='preknown-no-finish' then
+          files.finish=string.rep('d',32)..'\n'
+          for i=1,8 do clock=clock+200; update() end
+          assert(placed==0 and not save and not files.saved and not files.error)
+          return
+        end
+        if mode=='quantized' then
+          conditions[10], conditions[11], conditions[12] = 0.75,214/255.0001,217/255.0001
+        elseif mode=='different-roll' then
+          conditions[10] = 194/255.0001
+        end
+        files.finish=tag..'\n'
         for i=1,20 do clock=clock+200; update() end
-        if mode=='ready' then
+        if mode=='ready' or mode=='quantized' then
           assert(placed==1 and #ruck==3 and files.saved==tag..' zonem_l01_escape_'..tag..' 0 40 2500 1000 10 7500 11 8400 12 8500\n')
-        elseif mode=='no-visit' then
+        elseif mode=='missing-dialogue-eligibility' then
           assert(placed==0 and not files.saved and files.error==tag..' round-trip-actor-or-discovery-mismatch\n')
+        elseif mode=='different-roll' then
+          assert(placed==0 and not files.saved and files.error==tag..' starting-gear-changed\n')
         else assert(placed==1 and save and not files.saved) end
       `);
     } finally { lua.global.close(); }

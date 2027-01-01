@@ -32,12 +32,14 @@ local function stop(code)
     write('error', code)
 end
 
-local function ordinary_actor(actor)
+local function stock_actor_problem(actor)
     local state = alife_storage_manager.get_state()
-    return actor:alive() and character_community(actor) == 'actor_stalker' and
-        mlr_utils.load_var('routes_faction') == 'stalker' and state.opened_routes ~= true and
-        state.diff_game and state.diff_game.type == 1 and state.diff_eco and state.diff_eco.type == 1 and
-        actor:money() == 1000 and not txr_routes.is_route_discovered('agr', 'mar')
+    if not actor:alive() then return 'actor-dead' end
+    if character_community(actor) ~= 'actor_stalker' or mlr_utils.load_var('routes_faction') ~= 'stalker' then return 'faction-mismatch' end
+    if not state.diff_game or state.diff_game.type ~= 1 or not state.diff_eco or state.diff_eco.type ~= 1 then return 'difficulty-mismatch' end
+    if actor:money() ~= 1000 then return 'cash-mismatch' end
+    if state.opened_routes == true then return 'all-routes-open' end
+    if txr_routes.is_route_discovered('agr', 'mar') ~= false then return 'paid-route-not-locked' end
 end
 
 local function gear(actor, ruck)
@@ -57,9 +59,16 @@ local function gear_values(items)
     local current = {}
     for i, section in ipairs(sections) do
         local item = assert(items[section])
-        local condition = math.floor(item:condition() * 10000 + 0.5)
-        assert(condition >= 7500 and condition <= 8500)
-        current[i] = string.format('%d %d', item:id(), condition)
+        local observed = math.floor(item:condition() * 10000 + 0.5)
+        local stock
+        for percent = 75, 85 do
+            local nominal = percent * 100
+            local q8 = math.floor(percent * 255 / 100 + 0.5)
+            local decoded = math.floor(q8 * 10000 / 255.0001 + 0.5)
+            -- Prove the same stock roll across saves. Never write a condition.
+            if observed == nominal or observed == decoded then stock = nominal; break end
+        end
+        current[i] = string.format('%d %d', item:id(), assert(stock))
     end
     return table.concat(current, ' ')
 end
@@ -89,7 +98,11 @@ local function ready_to_save(actor, npc)
 end
 
 local function finish(actor, now, actor_id, initial_gear)
-    if not ordinary_actor(actor) or tostring(actor:id()) ~= actor_id or not txr_routes.is_map_discovered('agr', 'mar') then
+    local problem = stock_actor_problem(actor)
+    if problem then stop('round-trip-' .. problem); return end
+    -- This is the stock dialogue prerequisite. The native driver proves the
+    -- two actual crossings before issuing the scoped finish command.
+    if tostring(actor:id()) ~= actor_id or not txr_routes.is_map_discovered('agr', 'mar') then
         stop('round-trip-actor-or-discovery-mismatch'); return
     end
     if gear_values(gear(actor, false)) ~= initial_gear then stop('starting-gear-changed'); return end
@@ -148,9 +161,9 @@ local function tick()
     local initial = read('actor')
     if not initial and not started then
         if not has_alife_info('start_equippment_handled') then return end
-        if not ordinary_actor(actor) or txr_routes.is_map_discovered('agr', 'mar') or actor:is_talking() or game.top_input_receiver() then
-            stop('fresh-stock-actor-mismatch'); return
-        end
+        local problem = stock_actor_problem(actor)
+        if problem then stop('fresh-stock-' .. problem); return end
+        if actor:is_talking() or game.top_input_receiver() then stop('fresh-stock-actor-not-idle'); return end
         write('actor', string.format('%d %d %s', actor:id(), actor:money(), gear_values(gear(actor, false))))
         started = true
         return

@@ -6,6 +6,8 @@ Use a new work directory on E: and an archived stock DX11 Game directory. Run fr
 
 The first rehearsal stopped in character creation with native worker exit `0xC0000005`. The stock menu handoff now leaves the close to the engine's queued start event. The chain reports a nonzero start-worker exit next to the failed checkpoint message and preserves the start report for diagnosis. Retry in a fresh work directory. The sale and purchase phases still require the verified starter checkpoint and the actual 8,000 RU stock quote and debit. [Menu handoff evidence](portal-trade-start.md#stock-menu-handoff-failure)
 
+The clean retry saved a stock Stalker with 1,000 RU and the selected three guns. Stock startup marks both destination maps known while the paid Marsh–Agroprom route stays locked. The start phase now distinguishes those states and checks native 8-bit condition values against the exact starter rolls. The completed physical round trip is still required before the sale stage can run. [Retained save evidence](portal-trade-start.md#clean-retry-and-stock-starter-verification)
+
 ```powershell
 $env:TEMP = $env:TMP = 'E:\ZoneM\.local\temp98'
 $source = 'E:/Test/DisposableZoneM/Game'

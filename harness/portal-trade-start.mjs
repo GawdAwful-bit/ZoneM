@@ -70,8 +70,9 @@ function uint(value, maximum) {
 function parseGear(values) {
   need(values.length === 6, 'Expected the three stock weapons');
   const gear = sections.map((section, i) => ({ section, id: uint(values[i * 2], 65534), condition: uint(values[i * 2 + 1], 8500) }));
-  need(gear.every(({ condition }) => condition >= 7500) && new Set(gear.map(({ id }) => id)).size === sections.length,
-    'Expected distinct stock weapons at 75–85 percent condition');
+  need(gear.every(({ condition }) => condition >= 7500 && condition % 100 === 0) &&
+    new Set(gear.map(({ id }) => id)).size === sections.length,
+    'Expected distinct stock weapons with 75–85 percent starter condition rolls');
   return gear;
 }
 
