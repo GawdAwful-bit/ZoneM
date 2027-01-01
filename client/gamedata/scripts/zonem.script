@@ -1849,6 +1849,10 @@ end
 local native_food = {}
 do
     local installed, pending, last
+    local eligible = {
+        bread=true, breadold=true, conserva=true, tushonka=true, protein=true, tomato=true, sausage=true,
+        corn=true, beans=true, chili=true, salmon=true, raisins=true, chocolate_p=true, nuts=true,
+    }
     local current,managed={},{}
     local function valid(actor,item,section)
         if not actor or not actor:alive() or not item or item:section()~=section then return false end
@@ -1890,8 +1894,9 @@ do
                 end
             end
         end
-        for section,token in data:gmatch('\nu ([a-z0-9_]+) (%x+)') do
-            if #token==32 and token~=last then
+        for line in data:gmatch('\n(u [^\n]+)') do
+            local section,token=line:match('^u ([a-z0-9_]+) ([a-f0-9]+)$')
+            if eligible[section] and #token==32 and token~=last then
                 installed=installed or install()
                 if installed then
                     managed[section]=true
@@ -1958,7 +1963,7 @@ local function native_step(lvl,now)
     local treatment
     local body,items,outcome=nil,{},nil
     local sound_poses=shot_sound_positions()
-    for line in data:gmatch('[^\n]+') do
+    for line in data:gmatch('\n(u [^\n]+)') do
         local t={}
         for v in line:gmatch('%S+') do t[#t+1]=v end
         if t[1]=='n' then

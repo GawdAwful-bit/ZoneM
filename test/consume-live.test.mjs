@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { Lua } from 'wasmoon-lua5.1';
+import { singleUseFood } from '../src/food.mjs';
 import { openWorld } from '../src/persistence.mjs';
 import { cordonSpawn, PLAYTEST } from '../src/world.mjs';
 import { startServer } from '../src/server.mjs';
@@ -149,7 +150,8 @@ test('Lua requires exact offline native use callback and later removal from all 
   } finally { lua.global.close(); }
 });
 
-for (const onlineMode of [false,true]) test(`paired ${onlineMode ? 'online use' : 'offline control'} retains one spend through reconnect`, async (t) => {
+for (const mode of ['offline control','online use','all foods']) test('paired ' + mode + ' retains exact spends through reconnect', async (t) => {
+  const onlineMode = mode !== 'offline control', allFoods = mode === 'all foods';
   const workspace = realpathSync(process.cwd());
   const scratch = mkdtempSync(join(workspace,'.consume-live-test-'));
   assert.equal(dirname(scratch),workspace);
@@ -164,7 +166,7 @@ for (const onlineMode of [false,true]) test(`paired ${onlineMode ? 'online use' 
   await assert.rejects(runConsumeLive({alpha,bravo,root}),/Usage/);
 
   const online = new Map(), native = new Map();
-  let world, db, audit, tick, reconnect, proxyResume, offered, pid = 100, nativeUses = 0;
+  let world, db, audit, tick, reconnect, proxyResume, offered, offeredSection, pid = 100, nativeUses = 0;
   const count = () => online.size;
   const peers = () => {
     for (const [id,c] of online) c.options.onEvent({type:'actor',peers:count()-1,id});
@@ -180,7 +182,7 @@ for (const onlineMode of [false,true]) test(`paired ${onlineMode ? 'online use' 
     c.options.onEvent({type:'scene'});
     peers();
   }
-  const result = await runConsumeLive({alpha,bravo,root,live:true,online:onlineMode},{
+  const result = await runConsumeLive({alpha,bravo,root,live:true,online:onlineMode,allFoods},{
     progress:() => {},
     async serve(options) {
       db = new DatabaseSync(options.dbPath);
@@ -191,16 +193,17 @@ for (const onlineMode of [false,true]) test(`paired ${onlineMode ? 'online use' 
           const row = c.gear.next()[0];
           if (row) {
             assert.equal(id,'alpha');
-            assert.equal(row.section,'bread');
-            native.set(id,{status:'SAMPLE',actorNativeId:0,count:1,itemNativeId:21,nativeName:'bread0021'});
+            assert.ok(singleUseFood.includes(row.section));
+            native.set(id,{status:'SAMPLE',actorNativeId:0,count:1,itemNativeId:21,nativeName:row.section+'0021',section:row.section});
             c.gear.acknowledge([row.id]);
             world.loot.acknowledge(c.characterId,[row.id]);
             if (onlineMode) {
               c.gear.next();
               c.gear.track();
-              c.gear.observe({bread:1});
-              offered = {token:c.gear.use().offers.bread,key:sceneKey};
-              writeFileSync(join(alpha,'Game','appdata','zonem','scene.txt'),offerFrame.replace(breadToken,offered.token));
+              offeredSection = row.section;
+              c.gear.observe({[offeredSection]:1});
+              offered = {token:c.gear.use().offers[offeredSection],key:sceneKey};
+              writeFileSync(join(alpha,'Game','appdata','zonem','scene.txt'),offerFrame.replace('u bread ','u ' + offeredSection + ' ').replace(breadToken,offered.token));
             }
           }
         }
@@ -243,29 +246,30 @@ for (const onlineMode of [false,true]) test(`paired ${onlineMode ? 'online use' 
         },
       };
     },
-    async command(directory,target) {
+    async command(directory,target,signal,section = stock.section) {
       const client = directory.includes(join('alpha','Game')) ? 'alpha' : 'bravo';
-      if (!target) return native.get(client) ?? {status:'SAMPLE',actorNativeId:0,count:0};
+      if (!target) return native.get(client)?.section === section ? native.get(client) : {status:'SAMPLE',actorNativeId:0,count:0};
       assert.equal(client,'alpha');
       if (onlineMode) {
         assert.ok(online.has('alpha') && online.has('bravo'));
         assert.deepEqual(target.offer,offered);
-        assert.equal(db.prepare('SELECT count(*) AS n FROM inventory_consumption').get().n,0);
-        assert.deepEqual(online.get('alpha').gear.use(offered.token,{bread:1}),{request:offered.token,approved:true});
+        assert.equal(db.prepare('SELECT count(*) AS n FROM inventory_consumption').get().n,nativeUses);
+        assert.deepEqual(online.get('alpha').gear.use(offered.token,{[section]:1}),{request:offered.token,approved:true});
       } else assert.ok(!online.has('alpha') && online.has('bravo'));
-      assert.equal(db.prepare('SELECT units FROM inventory_consumption').get().units,1);
+      assert.equal(db.prepare('SELECT sum(units) AS units FROM inventory_consumption').get().units,nativeUses+1);
       assert.equal(target.itemNativeId,native.get(client).itemNativeId);
       native.delete(client);
       nativeUses++;
       if (!onlineMode) setTimeout(() => { joinGame('alpha',reconnect); proxyResume(true); },20);
-      return {status:'USED',actorNativeId:0,itemNativeId:21,nativeName:'bread0021',before:1,after:0,
+      return {status:'USED',actorNativeId:0,itemNativeId:21,nativeName:section+'0021',before:1,after:0,
         ...(onlineMode && {token:offered.token,callbacks:1,hookBlocked:true})};
     },
   });
   assert.equal(result.ok,true);
-  assert.equal(nativeUses,1);
+  assert.equal(nativeUses,allFoods ? singleUseFood.length : 1);
+  if (allFoods) assert.deepEqual(result.foods.map(row => row.section),singleUseFood);
   assert.notEqual(result.pids.alphaBefore,result.pids.alphaAfter);
-  assert.equal(result.consumed.length,1);
+  assert.equal(result.consumed.length,nativeUses);
   assert.ok(JSON.parse(readFileSync(join(root,'consume-live-report.json'))).ok);
 });
 

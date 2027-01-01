@@ -1,6 +1,6 @@
 # Stock consumable across a paired reconnect
 
-The harness uses bread as a representative item. The development server and bridge exchange independent one-use tokens for [14 stock sections](food-sections.md). Use matching server and client builds. A token is issued only after the stock count matches the server ledger. Other sections retain their ordinary Anomaly path. The paired bread result below does not certify the expanded list.
+The harness uses bread as a representative item. The development server and bridge exchange independent one-use tokens for [14 stock sections](food-sections.md). Use matching server and client builds. A token is issued only after the stock count matches the server ledger. Other sections retain their ordinary Anomaly path. The paired bread result below is recorded separately from the all-food run.
 
 Run from the ZoneM checkout on Windows with Node 24 or newer and two matching, idle, disposable playtest launcher installations. Use a new report directory outside both launchers. Each launcher must start without a `Game/appdata/zonem` directory.
 
@@ -45,7 +45,7 @@ A native-use failure after the debit fails the run and keeps the committed debit
 
 ## Online native result on December 31
 
-Both real games joined Cordon with no bread. The disposable server delivered a single ledger lot to Alpha. The normal pre-use callback blocked immediate consumption until a committed server receipt, followed by one deferred native use. During a 26-second outage and reconnect Bravo stayed online. A fresh Alpha process received no replacement and SQLite retained exactly one unit spent. All five checks passed on the expanded development path. This uses bread as the representative single-use section. The other 13 sections have stock-data and automated evidence only.
+Both real games joined Cordon with no bread. The disposable server delivered a single ledger lot to Alpha. The normal pre-use callback blocked immediate consumption until a committed server receipt, followed by one deferred native use. During a 26-second outage and reconnect Bravo stayed online. A fresh Alpha process received no replacement and SQLite retained exactly one unit spent. All five checks passed on the expanded development path. This uses bread as the representative single-use section. The other 13 sections have stock-data and automated evidence, with their native run pending.
 
 ## Focused verification
 
@@ -58,3 +58,22 @@ Tests cover exact receipt validation, the production Lua gate and delayed absenc
 Add `--background SERVER_PACKAGE` to launch the disposable games under the Windows sibling monitor used in the [paired tests](playtest.md#background-paired-tests).
 
 Recheck both references, pinned Monolith and the current production path under [AGENTS.md](../AGENTS.md) on each follow-up. Record real-client evidence and limits in the roadmap or its linked notes. Keep game data, private credentials and SQLite state outside Git and retain upstream notices if reusing code or assets.
+
+## Hidden online run for all 14 foods
+
+On Windows, stage the current launcher build in two idle disposable installs. Both `Game/gamedata/scripts/zonem.script` and `payload/client/gamedata/scripts/zonem.script` must match the current script. Start with fresh game mailboxes and zero items in both actors for all [14 verified sections](food-sections.md). Point `--background` at an existing Windows dedicated package containing `WorkerWindow.exe`. The helper hides the real DX11 game windows for the two child processes. The harness uses the private loopback TLS playtest server and the same trusted fixture grant path as the bread trial. The dedicated package supplies the window helper.
+
+~~~powershell
+$env:TEMP = $env:TMP = 'E:\ZoneM\.local\temp98'
+node harness/consume-live.mjs --live --online --all-foods --alpha 'E:\ZoneM\.local\DisposableAlphaOnline' --bravo 'E:\ZoneM\.local\DisposableBravoOnline' --background 'E:\ZoneM\.local\DisposableServerPackage' --root 'E:\ZoneM\.local\consume-all-live-01'
+~~~
+
+Use a new report directory outside both disposable installs. The launcher and dedicated packaging already include their existing food-path files. Rebuild or restage the launchers for the updated `zonem.script`. The new probe and matrix tests are checkout-only.
+
+The run tests the sections sequentially. It requires one projected Alpha lot and its acknowledged receipt before requesting use, one native item with matching online and ALife ownership and one remaining use, and zero of the section on Bravo. The probe uses the production `CInventory__eat` hook. The original Anomaly predicate runs at that hook, then the matching server approval allows the deferred stock `actor:eat`. The probe reads that approval at or before the native callback, verifies exactly one callback for the object, then checks absence from the actor, online lookup and ALife. It waits ten seconds on the native clock after each callback before dispatching the next use. That covers the last 9,680 ms action in the stock `conserva` effect schedule inherited by the approved foods.
+
+The run interrupts only Alpha's connection after all 14 uses, checks both inventories after reconnect, and checks them again after a cold Alpha launch. A passing `consume-live-report.json` contains 14 `foods` entries with the exact lot, native object, approved request and one-unit allocation. SQLite must contain exactly those 14 spends, with no stock transferred to Bravo. The trial measures authorization and native use and removal. Character stat deltas and visual effect rendering are outside its automatic checks.
+
+The [reference decisions above](#reference-decisions) apply to the matrix. CoP's `CInventory::Eat` enforces native ownership and empties the item, xrRazom removes the consumed peer-held entity and its inventory row, and Monolith runs stock `CEatableItem::UseBy` with its native cleanup. ZoneM supplies the durable authorization before calling that stock path in an independent game. The client accepts online offers only for the exact [audited list](food-sections.md), and existing stock predicates still govern use.
+
+Run `node --test test/consume-food-matrix.test.mjs test/consume-live.test.mjs test/native-use.test.mjs test/food-sections.test.mjs` for the offline and local integration checks. The matrix tests cover the real production Lua gate with mocked engine objects, the two-peer orchestration with SQLite, section-bound offers and replies, exact callback identity, stock veto, pacing and repeated callback detection. The live DX11 matrix is pending.

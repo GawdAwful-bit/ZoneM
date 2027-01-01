@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { createCertificate } from '../dedicated/certificate.mjs';
+import { singleUseFood } from '../src/food.mjs';
 import { openWorld } from '../src/persistence.mjs';
 import { startServer } from '../src/server.mjs';
 import { startNetworkProxy } from './network-proxy.mjs';
@@ -15,7 +16,7 @@ import { startNetworkProxy } from './network-proxy.mjs';
 const stock = {section:'bread',count:1,ammo:0,condition:1};
 const host = '127.0.0.1';
 const ids = ['alpha','bravo'];
-const usage = 'Usage: node harness/consume-live.mjs --alpha LAUNCHER --bravo LAUNCHER --root NEW_REPORT_DIRECTORY --live [--online]';
+const usage = 'Usage: node harness/consume-live.mjs --alpha LAUNCHER --bravo LAUNCHER --root NEW_REPORT_DIRECTORY --live [--online [--all-foods]] [--background SERVER_PACKAGE]';
 const entry = (path) => lstatSync(path,{throwIfNoEntry:false});
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const name = /^[A-Za-z0-9_.-]{1,96}$/;
@@ -56,21 +57,28 @@ function number(raw,max) {
   return Number(raw);
 }
 
-export function parseBreadOffer(raw) {
-  if (!raw?.endsWith('\nEND\n') || raw.length > 65536) return;
+export function parseFoodOffer(raw, section) {
+  if (!singleUseFood.includes(section) || !raw?.endsWith('\nEND\n') || raw.length > 65536) return;
   const [header,...rows] = raw.split('\n');
   const [key,,down] = header.split(' ');
   if (!uuid.test(key) || down !== '0') return;
-  const offers = rows.filter((row) => /^u bread [0-9a-f]{32}$/.test(row));
-  if (offers.length === 1) return {key,token:offers[0].slice(8)};
+  const prefix = 'u ' + section + ' ';
+  const offers = rows.filter((row) => row.startsWith(prefix));
+  const token = offers[0]?.slice(prefix.length);
+  if (offers.length === 1 && noncePattern.test(token)) return {key,token};
 }
 
-export function parseConsumeReply(raw, nonce) {
-  if (!raw?.endsWith('\nEND\n')) return;
+export function parseBreadOffer(raw) {
+  return parseFoodOffer(raw, stock.section);
+}
+
+export function parseConsumeReply(raw, nonce, section) {
+  if (!raw?.endsWith('\nEND\n') || (section !== undefined && !singleUseFood.includes(section))) return;
   const [header, row, ...rest] = raw.slice(0,-5).split('\n');
-  if (header !== 'CONSUME1 ' + nonce) return;
+  const expected = section === undefined ? 'CONSUME1 ' + nonce : 'CONSUME2 ' + nonce + ' ' + section;
+  if (header !== expected) return;
   assert.ok(noncePattern.test(nonce) && raw.length <= 512 && row && !rest.length,'Invalid native consume reply');
-  if (row === 'DENIED') throw Error('Native bread use was denied or could not be verified');
+  if (row === 'DENIED') throw Error('Native ' + (section ?? stock.section) + ' use was denied or could not be verified');
   const parts = row.split(' ');
   const [status, actor] = parts;
   const actorNativeId = number(actor,65_534);
@@ -86,7 +94,7 @@ export function parseConsumeReply(raw, nonce) {
   }
   const online = status === 'ONLINE';
   assert.ok((online ? parts.length === 8 && noncePattern.test(parts[6]) && parts[7] === '1' :
-    status === 'USED' && parts.length === 6) && parts[4] === '1' && parts[5] === '0',
+    section === undefined && status === 'USED' && parts.length === 6) && parts[4] === '1' && parts[5] === '0',
     'Unexpected stock use evidence');
   const itemNativeId = number(parts[2],65_534);
   assert.ok(parts[3] && name.test(parts[3]) && itemNativeId !== actorNativeId,'Invalid used bread identity');
@@ -94,21 +102,22 @@ export function parseConsumeReply(raw, nonce) {
     ...(online && {token:parts[6],callbacks:1,hookBlocked:true})};
 }
 
-async function nativeCommand(dir, target, signal) {
+async function nativeCommand(dir, target, signal, section) {
   const nonce = randomBytes(16).toString('hex');
   const path = join(dir,'consume-live-command.txt');
   const output = join(dir,'consume-live-output.txt');
   const params = target ? target.offer ?
     ['online',target.itemNativeId,target.nativeName,target.offer.token,target.offer.key] :
     ['use',target.itemNativeId,target.nativeName] : ['sample','-','-'];
-  const line = ['CONSUME1',nonce,...params].join(' ') + '\nEND\n';
+  const scope = section === undefined ? ['CONSUME1',nonce] : ['CONSUME2',nonce,section];
+  const line = [...scope,...params].join(' ') + '\nEND\n';
   assert.ok(entry(join(dir,'test.flag'))?.isFile(),'Expected a disposable native session');
   writeFileSync(path,line,{flag:'wx'});
   try {
-    const deadline = performance.now()+(target?.offer ? 16500 : 8500);
+    const deadline = performance.now()+(target?.offer ? (section ? 27000 : 16500) : 8500);
     while (performance.now() < deadline) {
       signal?.throwIfAborted();
-      const result = parseConsumeReply(readOptional(output),nonce);
+      const result = parseConsumeReply(readOptional(output),nonce,section);
       if (result) {
         if (target) assert.ok(result.status === 'USED' && result.actorNativeId === target.actorNativeId
           && result.itemNativeId === target.itemNativeId && result.nativeName === target.nativeName
@@ -118,29 +127,29 @@ async function nativeCommand(dir, target, signal) {
       }
       await sleep(70,undefined,{signal});
     }
-    throw Error('Timed out waiting for native bread ' + params[0]);
+    throw Error('Timed out waiting for native ' + (section ?? stock.section) + ' ' + params[0]);
   } finally { removeOwned(path,line); }
 }
 
-function receipt(db,characterId,itemId) {
+function receipt(db,characterId,itemId,section = stock.section) {
   return db.prepare(`SELECT i.owner,r.acknowledged,p.character_id,p.run FROM inventory_items i
     JOIN loot_receipts r ON r.id=i.id AND r.character_id=i.owner AND r.section=i.section
       AND r.count=i.count AND r.ammo=i.ammo AND r.condition=i.condition
     JOIN projected_items p ON p.item_id=i.id AND p.character_id=i.owner
-    WHERE i.id=? AND i.owner=? AND i.section='bread' AND i.count=1 AND i.ammo=0 AND i.revision=0`)
-    .get(itemId,characterId);
+    WHERE i.id=? AND i.owner=? AND i.section=? AND i.count=1 AND i.ammo=0 AND i.revision=0`)
+    .get(itemId,characterId,section);
 }
 
-export function readOnlineConsumeReceipt(db, characterId, itemId, token, run) {
-  assert.ok(uuid.test(characterId) && uuid.test(itemId) && noncePattern.test(token)
+export function readOnlineConsumeReceipt(db, characterId, itemId, token, run, section = stock.section) {
+  assert.ok(singleUseFood.includes(section) && uuid.test(characterId) && uuid.test(itemId) && noncePattern.test(token)
     && typeof run === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(run));
   const request = 'use_' + token;
   const row = db.prepare('SELECT payload,result FROM inventory_requests WHERE actor=? AND request=?')
     .get(characterId,request);
   if (!row) return;
-  assert.deepEqual(JSON.parse(row.payload),['consume',stock.section,1,run]);
+  assert.deepEqual(JSON.parse(row.payload),['consume',section,1,run]);
   const result = JSON.parse(row.result);
-  assert.deepEqual(result,{section:stock.section,units:1,allocations:[{id:itemId,units:1}]});
+  assert.deepEqual(result,{section,units:1,allocations:[{id:itemId,units:1}]});
   assert.equal(db.prepare('SELECT units FROM inventory_consumption WHERE item_id=?').get(itemId)?.units,1);
   return {request,...result};
 }
@@ -167,7 +176,19 @@ export function authorizeConsume(db, inventory, {characterId,itemId,request,run,
   }
 }
 
-async function prepareClient(path, id, config, output) {
+export function renderConsumeProbe() {
+  const probe = readFileSync(new URL('./consume-live.script',import.meta.url),'utf8');
+  const eligible = singleUseFood.map(section => section + '=true').join(',');
+  return probe.replace('{bread=true} -- STOCK_FOOD_TEST_SECTIONS','{' + eligible + '}');
+}
+
+async function prepareClient(path, id, config, output, allFoods) {
+  if (allFoods) {
+    const script = readFileSync(new URL('../client/gamedata/scripts/zonem.script',import.meta.url),'utf8').replaceAll('\r\n','\n');
+    const mounted = readFileSync(join(path,'Game','gamedata','scripts','zonem.script'),'utf8').replaceAll('\r\n','\n');
+    const payload = readFileSync(join(path,'payload','client','gamedata','scripts','zonem.script'),'utf8').replaceAll('\r\n','\n');
+    assert.ok(mounted === script && payload === script,'Stage the current ZoneM script in Game and the launcher payload');
+  }
   const controller = await import(pathToFileURL(join(path,'controller.mjs')).href);
   const dir = join(path,'Game','appdata','zonem');
   const servers = join(path,'Servers');
@@ -177,7 +198,7 @@ async function prepareClient(path, id, config, output) {
   const invite = join(servers,file);
   const bytes = JSON.stringify(controller.profile(JSON.stringify(config)));
   const script = join(path,'Game','gamedata','scripts','zonem_consume_live.script');
-  const source = readFileSync(new URL('./consume-live.script',import.meta.url));
+  const source = renderConsumeProbe();
   writeFileSync(script,source,{flag:'wx'});
   try { writeFileSync(invite,bytes,{flag:'wx',mode:0o600}); }
   catch (error) { removeOwned(script,source); throw error; }
@@ -202,6 +223,9 @@ export async function runConsumeLive(options, {
   signal:parent, progress = console.log, serve = startServer, proxy = startNetworkProxy,
   prepare = prepareClient, command = nativeCommand,
 } = {}) {
+  const allFoods = options.allFoods === true;
+  if (allFoods && options.online !== true) throw Error('--all-foods requires --online');
+  const sections = allFoods ? singleUseFood : [stock.section];
   const {paths,output} = plan(options);
   const helper=options.background && resolve(options.background,'WorkerWindow.exe');
   if(helper && (process.platform!=='win32'||!entry(helper)?.isFile()))
@@ -260,7 +284,15 @@ export async function runConsumeLive(options, {
     await waitFor(() => clients.every((client) => client.welcome && client.scene && client.actor?.peers === 1),
       'two authenticated native players',150_000);
   }
-  async function sample(client) { return command(client.runtime.dir,undefined,signal); }
+  async function sample(client, section) {
+    return command(client.runtime.dir,undefined,signal,allFoods ? section : undefined);
+  }
+  async function assertEmpty() {
+    for (const section of sections) {
+      const samples = await Promise.all(clients.map(client => sample(client,section)));
+      assert.deepEqual(samples.map(item => item.count),[0,0],section);
+    }
+  }
   async function quit(client) {
     client.quitting = true;
     client.bridge.issue('quit');
@@ -293,7 +325,7 @@ export async function runConsumeLive(options, {
     relay = await proxy({targetPort:server.port});
     for (const [index,client] of clients.entries()) {
       client.runtime = await prepare(paths[index],client.id,{host,port:index === 0 ? relay.port : server.port,
-        id:client.id,token:accounts[client.id],secure:true,caPem:transport.cert},output);
+        id:client.id,token:accounts[client.id],secure:true,caPem:transport.cert},output,allFoods);
       launch(client);
     }
     await paired();
@@ -303,39 +335,55 @@ export async function runConsumeLive(options, {
     assert.equal(left.worldId,world.worldId);
     assert.equal(right.worldId,left.worldId);
     assert.notEqual(left.characterId,right.characterId);
-    assert.deepEqual((await Promise.all(clients.map(sample))).map((x) => x.count),[0,0]);
-    mark('two native Cordon accounts have no bread before the trusted fixture grant');
+    await assertEmpty();
+    mark(allFoods ? 'both native inventories start without any of the approved foods' :
+      'two native Cordon accounts have no bread before the trusted fixture grant');
 
-    const itemId = randomUUID();
-    assert.equal(world.confirmLoot(left.characterId,{...stock,id:itemId}),'queued');
-    const projection = await waitFor(() => {
-      const row = receipt(db,left.characterId,itemId);
-      return row?.acknowledged === 1 && row.run && row;
-    },'acknowledged authorized loaf');
-    const loaf = await sample(alpha);
-    assert.equal(loaf.count,1);
-    assert.equal((await sample(bravo)).count,0);
-    result.projection = {itemId,...loaf};
-    mark('one existing ledger lot is acknowledged and appears on Alpha alone');
+    const phases = [];
+    if (allFoods) result.foods = phases;
+    for (const section of sections) {
+      const itemId = randomUUID();
+      const phase = {section,itemId};
+      phases.push(phase);
+      assert.equal(world.confirmLoot(left.characterId,{...stock,section,id:itemId}),'queued');
+      const projection = await waitFor(() => {
+        const row = receipt(db,left.characterId,itemId,section);
+        return row?.acknowledged === 1 && row.run && row;
+      },'acknowledged ' + section + ' projection');
+      const object = await sample(alpha,section);
+      assert.equal(object.count,1,section);
+      assert.equal((await sample(bravo,section)).count,0,section);
+      phase.projection = {...object,run:projection.run};
+      if (!allFoods) result.projection = {itemId,...object};
 
-    if (online) {
-      const offer = await waitFor(() => parseBreadOffer(readOptional(join(alpha.runtime.dir,'scene.txt'))),
-        'server bread-use offer after Alpha acknowledges the projection');
-      result.offer = offer;
-      assert.equal(db.prepare('SELECT count(*) AS n FROM inventory_consumption').get().n,0);
-      result.use = await command(alpha.runtime.dir,{...loaf,offer},signal);
-      assert.equal(result.use.token,offer.token);
-      assert.equal(result.use.hookBlocked,true);
-      assert.equal(result.use.callbacks,1);
-      assert.equal(result.use.after,0);
-      result.spend = await waitFor(() => readOnlineConsumeReceipt(db,left.characterId,itemId,offer.token,projection.run),
-        'matching durable bread-use receipt');
-      assert.equal(alpha.welcomes,alphaWelcome);
-      assert.equal(alpha.pid,alphaPid);
-      assert.ok(admitted.has(alpha.id));
-      bravoSurvived(bravoWelcome,bravoPid);
-      mark('stock pre-use was blocked until the server receipt and one deferred native use');
+      if (online) {
+        const offer = await waitFor(() => parseFoodOffer(readOptional(join(alpha.runtime.dir,'scene.txt')),section),
+          'server ' + section + ' use offer after Alpha acknowledges the projection');
+        phase.offer = offer;
+        assert.equal(db.prepare('SELECT units FROM inventory_consumption WHERE item_id=?').get(itemId),undefined);
+        phase.use = await command(alpha.runtime.dir,{...object,offer},signal,allFoods ? section : undefined);
+        assert.equal(phase.use.token,offer.token,section);
+        assert.equal(phase.use.hookBlocked,true,section);
+        assert.equal(phase.use.callbacks,1,section);
+        assert.equal(phase.use.after,0,section);
+        phase.spend = await waitFor(() => readOnlineConsumeReceipt(db,left.characterId,itemId,offer.token,projection.run,section),
+          'matching durable ' + section + ' use receipt');
+        assert.equal(alpha.welcomes,alphaWelcome);
+        assert.equal(alpha.pid,alphaPid);
+        assert.ok(admitted.has(alpha.id));
+        bravoSurvived(bravoWelcome,bravoPid);
+        if (allFoods) progress('PASS ' + section + ' authorization, native use and durable debit');
+        else {
+          result.offer = phase.offer;
+          result.use = phase.use;
+          result.spend = phase.spend;
+        }
+      }
     }
+    mark(allFoods ? 'one existing ledger lot per section was acknowledged and appeared on Alpha alone' :
+      'one existing ledger lot is acknowledged and appears on Alpha alone');
+    if (online) mark('stock pre-use was blocked until the server receipt and one deferred native use');
+    const [{itemId,projection}] = phases;
 
     outage = relay.disconnectFor(26_000);
     outage.catch((error) => control.abort(error));
@@ -350,7 +398,7 @@ export async function runConsumeLive(options, {
       assert.equal(result.spend.replayed,false);
       result.replay = authorizeConsume(db,world.inventory,spend);
       assert.equal(result.replay.replayed,true);
-      result.use = await command(alpha.runtime.dir,loaf,signal);
+      result.use = await command(alpha.runtime.dir,result.projection,signal);
       assert.equal(result.use.after,0);
       assert.equal(admitted.has(alpha.id),false,'Alpha reconnected before native use settled');
       mark('trusted SQLite debit precedes one actual stock use during the outage');
@@ -363,7 +411,7 @@ export async function runConsumeLive(options, {
     assert.ok(sameScope(alpha.welcome,left));
     assert.equal(alpha.pid,alphaPid);
     bravoSurvived(bravoWelcome,bravoPid);
-    assert.deepEqual((await Promise.all(clients.map(sample))).map((x) => x.count),[0,0]);
+    await assertEmpty();
     mark('same Alpha process reconnects without redelivery while Bravo stays online');
 
     const beforeQuit = alpha.welcomes;
@@ -375,23 +423,28 @@ export async function runConsumeLive(options, {
     await paired();
     assert.ok(sameScope(alpha.welcome,left));
     bravoSurvived(bravoWelcome,bravoPid);
-    assert.deepEqual((await Promise.all(clients.map(sample))).map((x) => x.count),[0,0]);
-    const consumed = db.prepare('SELECT item_id,units FROM inventory_consumption').all().map((row) => ({...row}));
-    assert.deepEqual(consumed,[{item_id:itemId,units:1}]);
+    await assertEmpty();
+    const consumed = db.prepare('SELECT item_id,units FROM inventory_consumption').all().map(row => ({...row}));
+    assert.deepEqual(new Map(consumed.map(row => [row.item_id,row.units])),new Map(phases.map(row => [row.itemId,1])));
     if (online) {
-      assert.deepEqual(readOnlineConsumeReceipt(db,left.characterId,itemId,result.use.token,projection.run),result.spend);
+      for (const phase of phases) {
+        assert.deepEqual(readOnlineConsumeReceipt(db,left.characterId,phase.itemId,phase.use.token,phase.projection.run,phase.section),
+          phase.spend);
+      }
       const requests = db.prepare("SELECT actor,request FROM inventory_requests WHERE request GLOB 'use_*'").all();
-      assert.deepEqual(requests.map((row) => ({...row})),[{actor:left.characterId,request:result.spend.request}]);
+      assert.ok(requests.every(row => row.actor === left.characterId));
+      assert.deepEqual(new Set(requests.map(row => row.request)), new Set(phases.map(row => row.spend.request)));
     }
-    assert.equal(db.prepare('SELECT count(*) AS n FROM inventory_items').get().n,1);
-    assert.equal(db.prepare('SELECT count(*) AS n FROM loot_receipts').get().n,1);
-    assert.equal(db.prepare('SELECT count(*) AS n FROM projected_items').get().n,1);
-    assert.deepEqual(world.inventory.depletion.remaining(world.inventory.owned(left.characterId)[0]),[]);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM inventory_items').get().n,sections.length);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM loot_receipts').get().n,sections.length);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM projected_items').get().n,sections.length);
+    for (const lot of world.inventory.owned(left.characterId)) assert.deepEqual(world.inventory.depletion.remaining(lot),[]);
     assert.deepEqual(world.inventory.owned(right.characterId),[]);
     result.scope = {worldId:left.worldId,alpha:left.characterId,bravo:right.characterId};
     result.pids = {alphaBefore:alphaPid,alphaAfter:alpha.pid,bravo:bravoPid};
     result.consumed = consumed;
-    mark('fresh native Alpha restores no bread and SQLite retains one exact spend');
+    mark(allFoods ? 'fresh Alpha restores no spent food and SQLite retains one exact spend per section' :
+      'fresh native Alpha restores no bread and SQLite retains one exact spend');
     await Promise.all(clients.map(quit));
   } catch (error) { failure = error; }
   finally {
@@ -414,13 +467,13 @@ export async function runConsumeLive(options, {
 if (import.meta.main) {
   const { values } = parseArgs({ options: {
     alpha:{type:'string'},bravo:{type:'string'},root:{type:'string'},live:{type:'boolean'},
-    online:{type:'boolean'},background:{type:'string'},
+    online:{type:'boolean'},'all-foods':{type:'boolean'},background:{type:'string'},
   } });
   const control = new AbortController();
   const abort = () => control.abort(Error('Consumable playtest interrupted'));
   process.on('SIGINT',abort);
   process.on('SIGTERM',abort);
-  try { console.log(JSON.stringify(await runConsumeLive(values,{signal:control.signal}),null,2)); }
+  try { console.log(JSON.stringify(await runConsumeLive({...values, allFoods:values['all-foods']},{signal:control.signal}),null,2)); }
   finally {
     process.off('SIGINT',abort);
     process.off('SIGTERM',abort);

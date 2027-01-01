@@ -236,6 +236,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Connect a [single-use stock bread request](docs/consume-live.md) to the normal authenticated scene and server inventory ledger. Verify denial, identity changes, retries and delayed inventory counts in automated tests.
 - [x] Match [seven shotgun ammo box limits](docs/inventory.md#stock-shotgun-box-round-limits) to stock 1.5.3. Reject invalid grants without consuming the receipt, and verify a partial box after reconnect.
 - [x] Check all [101 eligible stock ammo sections](docs/inventory.md#stock-ammo-box-round-limits) against inherited Anomaly box sizes. Verify that overfilled grants roll back with their receipts and that partial boxes keep their round counts.
+- [x] Extend the [ordinary stock food use gate and two-client test](docs/consume-live.md) to 14 verified single-use sections. Require a stock use callback, acknowledged lot and exact debit per section. The new sequential native run is pending.
 - [ ] Reconcile use, loss and consumption of all native gear against server ownership. Keep personal game saves out of the multiplayer lifecycle.
 - [x] Inspect real corpse contents and contest one selected stock item in two games with a single acknowledged receipt. [Loot checks](docs/loot.md)
 - [x] Share the stock panel across corpse types, show the bound Search body prompt and stabilize small corpse movements for viewers and loot checks. [Evidence and limits](docs/loot.md#search-prompt-and-corpse-position)

@@ -1,6 +1,8 @@
--- Disposable probe for the preauthorized offline control and online stock gate.
-local section = "bread"
-local last_nonce, last_result, written, pending, dispatched, monitored, warmup
+-- Disposable probe for the preauthorized bread control and online stock gate.
+local eligible = {bread=true} -- STOCK_FOOD_TEST_SECTIONS
+local last_nonce, last_result, written, pending, warmup, last_effect
+local dispatched, monitored = {}, {}
+local callback_failed
 
 local function path(file)
     return getFS():update_path("$app_data_root$","zonem/" .. file)
@@ -24,20 +26,27 @@ end
 
 local function decode(raw)
     if not raw then return end
-    local n,id,name,token,key = raw:match("^CONSUME1 ([a-f0-9]+) online (%d+) (%S+) ([a-f0-9]+) ([a-f0-9%-]+)\nEND\n$")
-    local op
-    if n then
-        if #token ~= 32 or #key ~= 36 then return end
-        op = "online"
-    else
-        n,op,id,name = raw:match("^CONSUME1 ([a-f0-9]+) (%a+) (%S+) (%S+)\nEND\n$")
-        if op == "online" then return end
+    local version, nonce, body = raw:match("^(CONSUME[12]) ([a-f0-9]+) ([^\n]+)\nEND\n$")
+    if not version or #nonce ~= 32 then return end
+    local section = "bread"
+    if version == "CONSUME2" then
+        section,body = body:match("^([a-z0-9_]+) (.+)$")
+        if not eligible[section] then return end
     end
-    if not n or #n ~= 32 then return end
-    if op == "sample" and id == "-" and name == "-" then return n,op end
-    if (op ~= "use" and op ~= "online") or not id:match("^%d+$") or not valid_id(tonumber(id))
-        or #name > 96 or not name:match("^[A-Za-z0-9_.%-]+$") then return end
-    return n,op,tonumber(id),name,token,key
+    local cmd = {version=version,nonce=nonce,section=section}
+    if body == "sample - -" then cmd.op = "sample"; return cmd end
+    if version == "CONSUME1" then
+        cmd.id,cmd.name = body:match("^use (%d+) (%S+)$")
+        if cmd.id then cmd.op = "use" end
+    end
+    if not cmd.op then
+        cmd.id,cmd.name,cmd.token,cmd.key = body:match("^online (%d+) (%S+) ([a-f0-9]+) ([a-f0-9%-]+)$")
+        if not cmd.token or #cmd.token ~= 32 or #cmd.key ~= 36 then return end
+        cmd.op = "online"
+    end
+    cmd.id = tonumber(cmd.id)
+    if not valid_id(cmd.id) or #cmd.name > 96 or not cmd.name:match("^[A-Za-z0-9_.%-]+$") then return end
+    return cmd
 end
 
 local function scene(key)
@@ -56,31 +65,32 @@ local function approved(raw, token)
     return raw and raw:find("\nU " .. token .. " 1\n",1,true)
 end
 
-local function inventory(actor)
-    local count, bread = 0
+local function inventory(actor,section)
+    local count, object = 0
     actor:iterate_inventory(function(_,item)
         if item and item:section() == section then
-            count, bread = count+1,item
+            count, object = count+1,item
         end
         return false
     end,actor)
     if count ~= 1 then return count end
-    local id, name = bread:id(),bread:name()
+    local id, name = object:id(),object:name()
     if not valid_id(id) or id == actor:id() or type(name) ~= "string" or #name > 96
         or not name:match("^[A-Za-z0-9_.%-]+$") then return end
     local se = alife():object(id)
-    local parent = bread:parent()
+    local parent = object:parent()
     if not parent or parent:id() ~= actor:id() or not se or se.parent_id ~= actor:id()
-        or se:section_name() ~= section or se:name() ~= name or bread:get_remaining_uses() ~= 1 then return end
+        or se:section_name() ~= section or se:name() ~= name or object:get_remaining_uses() ~= 1 then return end
     local online = level.object_by_id(id)
     if not online or online:section() ~= section or online:name() ~= name then return end
-    return count,bread
+    return count,object
 end
 
-local function output(nonce,row)
+local function output(cmd,row)
     local stream = io.open(path("consume-live-output.txt"),"wb")
     if not stream then return end
-    local wrote = stream:write("CONSUME1 ",nonce,"\n",row,"\nEND\n")
+    local scope = cmd.version == "CONSUME2" and " " .. cmd.section or ""
+    local wrote = stream:write(cmd.version," ",cmd.nonce,scope,"\n",row,"\nEND\n")
     local closed = stream:close()
     return wrote and closed
 end
@@ -89,40 +99,45 @@ local function step()
     if not enabled() then pending = nil; return end
     local actor = db and db.actor
     if not actor or not actor:alive() or not alife() or level.name() ~= "l01_escape" then return end
-    local nonce,op,id,name,token,key = decode(read("consume-live-command.txt",256))
-    if not nonce then pending = nil; return end
+    local cmd = decode(read("consume-live-command.txt",256))
+    if not cmd or (cmd.version == "CONSUME2" and read("replica.txt",8) ~= "client") then pending = nil; return end
+    local nonce,op,id,name,token,key,section = cmd.nonce,cmd.op,cmd.id,cmd.name,cmd.token,cmd.key,cmd.section
     if nonce ~= last_nonce then
         if pending then return end
-        local count,bread = inventory(actor)
+        local count,object = inventory(actor,section)
         local link = read("link.txt",64)
         local snapshot = token and scene(key)
-        local online = op == "online" and snapshot and snapshot:find("\nu bread " .. token .. "\n",1,true)
-            and link == "online" and type(_G.CInventory__eat) == "function"
-        if online and not dispatched and count == 1 and bread:id() == id and bread:name() == name then
-            -- The bridge can publish an offer before the client has processed
-            -- it. Wait for a newer native frame from that scene before clicking.
+        local online = op == "online" and snapshot and snapshot:find("\nu " .. section .. " " .. token .. "\n",1,true)
+            and not approved(snapshot,token) and link == "online" and type(_G.CInventory__eat) == "function"
+        local exact = count == 1 and object:id() == id and object:name() == name
+        if online and not dispatched[section] and exact then
+            -- Let the previous stock food effect finish on the engine clock.
+            if cmd.version == "CONSUME2" and last_effect and time_global() - last_effect <= 10000 then return end
+            -- Wait for a newer native frame so the client has processed this offer.
             local seq = native_sequence(key)
+            if not seq then return end
             if not warmup or warmup.nonce ~= nonce then
                 warmup = {nonce=nonce,seq=seq}
                 return
             end
-            if not seq or (warmup.seq and seq <= warmup.seq) then return end
+            if seq <= warmup.seq then return end
         end
         last_nonce,last_result,written = nonce,nil,false
-        if op == "sample" and count and (not monitored or monitored.callbacks == 1) then
-            last_result = table.concat({"SAMPLE",actor:id(),count,bread and bread:id() or "-",bread and bread:name() or "-"}," ")
-        elseif not dispatched and (online or (op == "use" and link == "retry")) and count == 1
-            and bread:id() == id and bread:name() == name then
-            local p = {actor=actor,id=id,name=name,started=time_global(),callbacks=0,token=token,key=key}
+        if callback_failed then
+            last_result = "DENIED"
+        elseif op == "sample" and count then
+            last_result = table.concat({"SAMPLE",actor:id(),count,object and object:id() or "-",object and object:name() or "-"}," ")
+        elseif not dispatched[section] and exact and (online or (op == "use" and link == "retry")) then
+            local p = {actor=actor,id=id,name=name,section=section,started=time_global(),callbacks=0,token=token,key=key}
             pending = p
-            dispatched = true
+            monitored[section] = p
+            dispatched[section] = true
             if online then
-                monitored = p
-                if _G.CInventory__eat(bread) ~= false or p.callbacks ~= 0 then
+                if _G.CInventory__eat(object) ~= false or p.callbacks ~= 0 then
                     last_result,pending = "DENIED",nil
                 end
             else
-                actor:eat(bread)
+                actor:eat(object)
             end
         else
             last_result = "DENIED"
@@ -134,27 +149,29 @@ local function step()
         local link = read("link.txt",64)
         local snapshot = p.token and scene(p.key)
         if p.token and approved(snapshot,p.token) then p.receipt = true end
-        if actor ~= p.actor or link ~= (p.token and "online" or "retry") or p.callbacks > 1
+        if callback_failed or actor ~= p.actor or link ~= (p.token and "online" or "retry")
             or now - p.started > (p.token and 14000 or 6500)
             or (snapshot and snapshot:find("\nU " .. p.token .. " 0\n",1,true)) then
             last_result,pending = "DENIED",nil
-        elseif p.callbacks == 1 and (not p.token or p.receipt) and now > p.started and inventory(actor) == 0
+        elseif p.callbacks == 1 and now > p.started and inventory(actor,p.section) == 0
             and not alife():object(p.id) and not level.object_by_id(p.id) then
             last_result = table.concat({p.token and "ONLINE" or "USED",actor:id(),p.id,p.name,1,0}," ")
             if p.token then last_result = last_result .. " " .. p.token .. " " .. p.callbacks end
             pending = nil
         end
     end
-    if last_result and not written then written = output(nonce,last_result) end
+    if last_result and not written then written = output(cmd,last_result) end
 end
 
 function on_game_start()
     RegisterScriptCallback("actor_on_item_use",function(item)
-        local p = pending or monitored
-        if p and enabled() and db.actor == p.actor and item and item:id() == p.id
-            and item:section() == section and item:name() == p.name then
+        local p = item and monitored[item:section()]
+        if p and enabled() and db.actor == p.actor and item:id() == p.id and item:name() == p.name then
             p.callbacks = p.callbacks + 1
-            if p.token and approved(scene(p.key),p.token) then p.receipt = true end
+            last_effect = time_global()
+            if p.callbacks > 1 or (p.token and not (p.receipt or approved(scene(p.key),p.token))) then
+                callback_failed = true
+            end
         end
     end)
     RegisterScriptCallback("actor_on_update",function()
