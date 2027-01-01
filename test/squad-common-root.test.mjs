@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { Lua } from 'wasmoon-lua5.1';
-import { corpseMagazineChange, corpseWeaponTransfer, compareCommonInventory, comparePostDeathItems, parseCommonCasualtyFrame, parseCommonInventoryFrame, renderCommonCasualtyProbe,
+import { sameGeneration, corpseMagazineChange, corpseWeaponTransfer, compareCommonInventory, comparePostDeathItems, parseCommonCasualtyFrame, parseCommonInventoryFrame, renderCommonCasualtyProbe,
   readReconcileItems, renderCommonInventoryProbe, runSquadCommonRoot } from '../harness/squad-common-root.mjs';
 
 const cordon = 'l01_escape', garbage = 'l02_garbage', bar = 'l05_bar';
@@ -316,9 +316,10 @@ function fixture(t, diverge = false, casualty = false, { reconcile = false, surv
     const seed = String(starts.length).padStart(29, '0');
     const child = { pid: starts.length, exitCode: null, signalCode: null };
     const clone = reconcile && name === 'garbage-worker';
-    const measurement = reconcile && (clone || name === 'cordon-worker');
-    const reconciledStem = `zonem_${garbage}_${'b'.repeat(32)}`;
-    let actorLevel = level, sequence = 0, dead = clone && existsSync(join(saves, reconciledStem + '.scop'));
+    const descendant = directory.split(/[\\/]/).includes('owner-descendant');
+    const measurement = reconcile && (descendant || clone || name === 'cordon-worker');
+    const reconciledStem = `zonem_${level}_${'b'.repeat(32)}`;
+    let actorLevel = level, sequence = 0, dead = descendant || clone && existsSync(join(saves, reconciledStem + '.scop'));
     let moved = !corpseConditionDrift && (!clone || !corpseTransfer || dead);
     mkdirSync(saves, { recursive: true });
     writeFileSync(join(dir, 'worker-epoch.txt'), seed + '\n');
@@ -416,13 +417,19 @@ function fixture(t, diverge = false, casualty = false, { reconcile = false, surv
     const timer = setInterval(tick, 35);
     t.after(() => clearInterval(timer));
     return { child, dir, stop: async () => {
-      if (clone && dead && actorLevel === garbage && child.exitCode === null) {
+      if ((clone || name === 'cordon-worker') && dead && actorLevel === level && child.exitCode === null) {
         const manifest = save(reconciledStem, 'reconciled game', 'reconciled Marshal');
         writeFileSync(join(saves, `zonem-${level}.json`), JSON.stringify(manifest));
         writeFileSync(join(dir, 'worker-saved.txt'), reconciledStem + ' marshal\n');
       }
       close();
     }, snapshot: async () => {
+      if (name === 'cordon-worker' && dead) {
+        const manifest = save(reconciledStem, 'owner game', 'owner Marshal');
+        writeFileSync(join(saves, 'zonem-' + level + '.json'), JSON.stringify(manifest));
+        writeFileSync(join(dir, 'worker-snapshot-saved.txt'), reconciledStem + ' marshal\n');
+        return { stem: reconciledStem };
+      }
       assert.equal(name, 'seed');
       const manifest = save(seedStem, 'seed game', 'seed Marshal');
       writeFileSync(join(saves, `zonem-${level}.json`), JSON.stringify(manifest));
@@ -718,6 +725,32 @@ test('withholds the clone save when its survivor rounds differ from the actual o
   assert.equal(reconciliation.checkpoint, undefined);
   assert.equal(existsSync(join(root, 'garbage-worker', 'appdata', 'zonem', 'worker-saved.txt')), false);
   assert.deepEqual(starts, ['seed', 'worker', 'cordon-worker', 'garbage-worker']);
+  assert.equal(active.size, 0);
+});
+
+test('the owner checkpoint path keeps both fingerprints and never runs death on the receiver', async (t) => {
+  const { start, source, root, active, killings, transfers } = fixture(t, false, true, { reconcile: true });
+  const report = await runSquadCommonRoot({ live: true, source, root, 'owner-checkpoint': true }, { start, timeoutMs: 3000 });
+  assert.equal(report.outcome, 'passed');
+  const { lineage, authority, handoff } = report.reconciliation;
+  assert.deepEqual(lineage.phases, ['restoredOwner', 'arrival', 'exported', 'cold', 'advancing']);
+  assert.equal(handoff.status, 'verified-descendant-only');
+  assert.equal(authority.cloneAuthorized, false);
+  assert.equal(authority.revision, 2);
+  assert.deepEqual(killings, ['cordon-worker']);
+  assert.equal(transfers.length, 0);
+  assert.equal(active.size, 0);
+  const { sealed } = lineage;
+  assert.equal(sameGeneration(sealed, sealed), true);
+  for (const delta of [{ stem: 'other' }, { sha256: '1'.repeat(64) }, { companion: { ...sealed.companion, size: 0 } }])
+    assert.equal(sameGeneration(sealed, { ...sealed, ...delta }), false);
+});
+
+test('owner checkpoint recovery rejects a divergent receiver even with the correct casualty', async (t) => {
+  const { start, source, root, active, killings } = fixture(t, false, true, { reconcile: true, survivorDrift: true });
+  await assert.rejects(runSquadCommonRoot({ live: true, source, root, 'owner-checkpoint': true },
+    { start, timeoutMs: 3000 }), /Unsafe post-death owner\/clone inventory evidence at cold/);
+  assert.deepEqual(killings, ['cordon-worker']);
   assert.equal(active.size, 0);
 });
 

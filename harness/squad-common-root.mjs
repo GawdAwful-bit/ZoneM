@@ -9,7 +9,7 @@ import { stageSquadHandoff } from '../src/squad-handoff.mjs';
 import { compareInventory, inventoryCoverage, parseInventoryFrame } from './squad-inventory.mjs';
 
 const cordon = 'l01_escape', garbage = 'l02_garbage';
-const usage = 'Usage: node harness/squad-common-root.mjs --live [--casualty-split | --reconcile-clone [--transfer-corpse-weapon]] --source CLOSED_GAME --root NEW_DIR';
+const usage = 'Usage: node harness/squad-common-root.mjs --live [--casualty-split | --owner-checkpoint | --reconcile-clone [--transfer-corpse-weapon]] --source CLOSED_GAME --root NEW_DIR';
 const inventoryOut = 'squad-inventory-out.txt';
 const casualtyOut = 'squad-casualty-sample.txt';
 const reconcileItemsOut = 'squad-reconcile-items-out.txt';
@@ -371,6 +371,12 @@ export function compareCommonInventory(original, current) {
       comparison.sourceChanges.length === 0 && comparison.matchingOfflineWeapons.length > 0 };
 }
 
+export function sameGeneration(a, b) {
+  const sameFile = (x, y) => x?.size > 0 && x.size === y?.size &&
+    /^[a-f0-9]{64}$/.test(x.sha256) && x.sha256 === y.sha256;
+  return Boolean(a?.stem && a.stem === b?.stem && sameFile(a, b) && sameFile(a.companion, b.companion));
+}
+
 function checkpoint(root, level = cordon) {
   const raw = read(join(root, 'appdata', 'zonem_saves', `zonem-${level}.json`), 4096);
   requireEvidence(raw, 'Missing common-root checkpoint manifest');
@@ -394,10 +400,13 @@ function allocate(sourcePath, rootPath) {
 }
 
 export async function runSquadCommonRoot({ live, source: sourcePath, root: rootPath, 'casualty-split': casualtySplit = false,
-  'reconcile-clone': reconcileClone = false, 'transfer-corpse-weapon': transferCorpseWeapon = false }, {
+  'owner-checkpoint': ownerCheckpoint = false, 'reconcile-clone': replay = false, 'transfer-corpse-weapon': transferCorpseWeapon = false }, {
   start = startWorker, timeoutMs = 100_000, signal = new AbortController().signal,
 } = {}) {
   if (live !== true || !sourcePath || !rootPath) throw Error(usage);
+  requireEvidence(typeof ownerCheckpoint === 'boolean' && typeof replay === 'boolean' &&
+    !(ownerCheckpoint && (replay || transferCorpseWeapon || casualtySplit)), 'Use --owner-checkpoint alone');
+  const reconcileClone = ownerCheckpoint || replay;
   requireEvidence(typeof casualtySplit === 'boolean' && typeof reconcileClone === 'boolean', 'Invalid casualty split mode');
   requireEvidence(typeof transferCorpseWeapon === 'boolean' && (!transferCorpseWeapon || reconcileClone),
     'Weapon transfer requires --reconcile-clone');
@@ -413,16 +422,16 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
   const hosts = new Set();
   const probe = renderCommonInventoryProbe();
 
-  function provision(directory) {
+  function provision(directory, descendant = false) {
     provisionWorker(source, directory);
     const scripts = join(directory, 'gamedata', 'scripts');
     mkdirSync(scripts, { recursive: true });
-    const reconcile = reconcileClone && directory === garbageRoot;
+    const reconcile = descendant || (reconcileClone && directory === garbageRoot);
     const measurement = reconcile || (reconcileClone && directory === cordonRoot);
     writeFileSync(join(scripts, 'zonem_squad_inventory_probe.script'), measurement ? renderCommonInventoryProbe(undefined, { reconcile: true }) : probe, { flag: 'wx' });
     if (directory === transition || (withCasualty && directory === cordonRoot) || reconcile) copyFileSync(new URL('./squad-common-root.script', import.meta.url),
       join(scripts, 'zonem_squad_common_root.script'), constants.COPYFILE_EXCL);
-    if (withCasualty && [cordonRoot, garbageRoot].includes(directory))
+    if (withCasualty && (descendant || [cordonRoot, garbageRoot].includes(directory)))
       writeFileSync(join(scripts, 'zonem_squad_casualty_live.script'), renderCommonCasualtyProbe(undefined, { reconcile: measurement }), { flag: 'wx' });
   }
 
@@ -605,6 +614,81 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
       reconciliation.ownerAfterDeath = await postDeath(ownerNode, cordon, 'ownerAfterDeath');
       reconciliation.postDeath.ownerBaseline = comparePostDeathItems(untouched, reconciliation.ownerAfterDeath);
       requireEvidence(reconciliation.postDeath.ownerBaseline.match, 'Unsafe post-death owner inventory evidence before clone replay');
+      if (ownerCheckpoint) {
+        // This is a new whole-world descendant. Never copy over the independent branch.
+        const lineage = join(root, 'owner-descendant');
+        const bridge = join(lineage, 'worker'), receiver = join(lineage, 'garbage-worker');
+        const saved = reconciliation.lineage = { phases: [] };
+        const originalControl = checkpoint(cloneNode.directory, garbage);
+        verifyAuthority();
+        await stop(cloneNode);
+        const snapshot = await ownerNode.host.snapshot();
+        const manifest = saved.sealed = checkpoint(ownerNode.directory);
+        requireEvidence(manifest.stem === snapshot.stem && manifest.stem !== report.commonCheckpoint.manifest.stem &&
+          read(join(ownerNode.host.dir, 'worker-snapshot-saved.txt'), 96) === `${manifest.stem} marshal\n`,
+          'The casualty owner did not seal a fresh native and Marshal generation');
+        checkRoute(ownerRoute, reconciliation.ownerCommands);
+        checkMail(ownerNode, 'sealed', reconciliation.ownerCommands);
+        requireEvidence(!entry(route.file('kill')) && !entry(route.file('travel')), 'Unexpected replay on the control');
+        mkdirSync(lineage);
+        writeFileSync(join(lineage, '.squad-handoff'), tag + '\n', { flag: 'wx', flush: true });
+        for (const directory of [bridge, receiver]) provision(directory, true);
+        const observeDescendant = directory => {
+          const dir = join(directory, 'appdata', 'zonem');
+          mkdirSync(dir, { recursive: true });
+          writeFileSync(join(dir, 'squad-casualty-watch.txt'), watch, { flag: 'wx' });
+          writeFileSync(join(dir, 'squad-reconcile-items.txt'), stockItems.map(item => item.id + '\n').join(''), { flag: 'wx' });
+        };
+        await recoverWorkerSave(ownerNode.directory, bridge, { level: cordon });
+        ownerNode.casualtyRequest = ownerRoute.request;
+        await stop(ownerNode);
+        observeDescendant(bridge);
+        const copied = checkpoint(bridge);
+        requireEvidence(sameGeneration(manifest, copied), 'Restored worker does not have the owner generation');
+        const inspect = async (node, level, phase, after = 0) => {
+          const observed = await postDeath(node, level, phase, after);
+          saved[phase] = observed;
+          checkMail(node, phase);
+          requireEvidence(!['kill', 'kill-sent', 'travel', 'return'].some(name => entry(control(node).file(name))) &&
+            !['transfer', 'magazine'].some(action => entry(join(node.host.dir, 'squad-common-' + action + '-request.txt'))),
+          'A descendant received an unexpected replay command');
+          compareBranches(phase, reconciliation.ownerAfterDeath, observed);
+          verifyAuthority();
+          saved.phases.push(phase);
+          return observed;
+        };
+        const resumed = await boot(bridge, cordon, id);
+        requireEvidence(resumed.epoch !== ownerNode.epoch, 'Owner restart reused a worker epoch');
+        await inspect(resumed, cordon, 'restoredOwner');
+        const request = `${resumed.epoch} ${tag} ${id}\n`;
+        const send = name => writeFileSync(join(resumed.host.dir, 'squad-common-' + name + '.txt'), request, { flag: 'wx' });
+        send('owner');
+        send('travel');
+        resumed.request = request;
+        const arrival = await inspect(resumed, garbage, 'arrival');
+        requireEvidence(read(join(resumed.host.dir, 'squad-common-travel-sent.txt'), 80) === request, 'Missing owner travel receipt');
+        send('export');
+        await until(() => read(join(resumed.host.dir, 'squad-world-handoff-ready.txt'), 33) === tag + '\n',
+          () => 'owner Garbage export');
+        await inspect(resumed, garbage, 'exported', arrival.frame.sequence);
+        await stop(resumed);
+        saved.staged = await stageSquadHandoff(lineage, tag);
+        observeDescendant(receiver);
+        const cold = await boot(receiver, garbage, id);
+        requireEvidence(![ownerNode, cloneNode, resumed].some(node => node.epoch === cold.epoch), 'Receiver reused a worker epoch');
+        const first = await inspect(cold, garbage, 'cold');
+        await inspect(cold, garbage, 'advancing', first.frame.sequence);
+        await stop(cold);
+        requireEvidence(sameGeneration(manifest, checkpoint(ownerNode.directory)), 'Owner checkpoint changed during verification');
+        const state = verifyAuthority();
+        saved.control = { original: originalControl.stem, retainedWorld: clone.world };
+        reconciliation.authority = { revision: state.revision, owner: state.owner, dead: [...state.dead], cloneAuthorized: false };
+        reconciliation.handoff = { status: 'verified-descendant-only', ownerAndCloneMatch: false };
+        reconciliation.outcome = 'passed';
+        delete reconciliation.latest;
+        delete reconciliation.latestRaw;
+        return;
+      }
       reconciliation.before = await observeItems(cloneNode, garbage, (frame) => intact(frame, false), 'before replay');
       requireEvidence(reconciliation.before.items.every((item, index) => item.state === 'same-owner' && !item.online &&
         item.rounds === stockItems[index].rounds && item.serverRounds === stockItems[index].serverRounds &&
@@ -944,7 +1028,7 @@ export async function runSquadCommonRoot({ live, source: sourcePath, root: rootP
 if (import.meta.main) {
   const { values } = parseArgs({ options: {
     live: { type: 'boolean' }, 'casualty-split': { type: 'boolean' }, 'reconcile-clone': { type: 'boolean' },
-    'transfer-corpse-weapon': { type: 'boolean' },
+    'owner-checkpoint': { type: 'boolean' }, 'transfer-corpse-weapon': { type: 'boolean' },
     source: { type: 'string' }, root: { type: 'string' },
   } });
   if (!values.live || !values.source || !values.root) throw Error(usage);

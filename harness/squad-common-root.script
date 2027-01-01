@@ -261,7 +261,9 @@ local function update()
         return
     end
     local active = level.name()
-    if not USE_MARSHAL or not db.actor:alive() or not tagged(alife(), id, tag) then return end
+    local owner = read('squad-common-owner.txt', 80)
+    if owner and owner ~= request then return end
+    if not USE_MARSHAL or not db.actor:alive() or not tagged(alife(), id, tag, owner and 2 or 3) then return end
     if active == cordon then
         if read('squad-common-travel-sent.txt', 80) == request then return end
         local go = hop(alife(), 763, garbage)

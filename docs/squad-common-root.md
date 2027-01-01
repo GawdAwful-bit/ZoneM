@@ -90,6 +90,18 @@ Monolith's CSE `parent_id` binding is read-only. `CALifeGraphRegistry::attach` a
 
 The DX11 Bar squad replay ended with `reconciled-with-inventory-drift` (exit 2). The clone retained the recorded death through its return to Garbage and a cold reload. It never acquired authority. There were no ordinary command or reward mailboxes. One original PDA disappeared and the leader's LR-300 changed parent to a surviving squadmate. That same weapon was present with five rounds both after return and on cold reload. Both survivors' original weapons retained ten and seven rounds. The harness flags the additional rifle even though its original ID survived. These observations do not establish matching ownership on the original branch. Replaying death alone is insufficient for safe cross-worker inventory or corpse publication.
 
+### One native death across two maps
+
+```powershell
+node harness/squad-common-root.mjs --live --owner-checkpoint --source E:/fixtures/Game --root E:/fixtures/owner-test
+```
+
+This variant compares the same two live maps and refuses the stale roster as before. It stops the independent Garbage control, asks the Cordon owner for a paired snapshot and verifies both file fingerprints in a new worker. The owner exits before the new process starts. The restored worker takes the stock actor transition to Garbage and exports a new generation for a fresh receiver. The discarded control stays separate. The harness never replaces its saves. At each step it requires the original detached body, the same surviving squad, item identities, observed parents, weapon counts and conditions. No second kill, transfer or magazine correction may be dispatched. The ordinary gameplay mailboxes must stay empty.
+
+A January 1 Windows DX11 test observed one stock squad leader death in the Great Swamps. A survivor acquired the original SVD with ten rounds and 12.94% serialized condition. The other weapons kept eight and thirty rounds. The original PDA stayed absent. The owner restore, Garbage arrival, native export, cold Garbage load and advancing follow-up all matched. SQLite retained the death at revision 2 throughout. The independent Garbage world remained unauthorized. The 35 focused checkpoint, authority and publication tests passed.
+
+The same native transition and casualty reference paths described above apply here. CoP's `xrServer` dispatches `M_SAVE_GAME` and `M_CHANGE_LEVEL`. xrRazom injects a peer level request into the stock change-level path. Monolith's `CALifeUpdateManager::change_level` preserves one world, including its actor, across levels. This demonstrates continuity for a **fresh** receiver. It cannot merge a second map's independent changes. Existing live workers keep their current authority.
+
 ### Condition evidence and the owning result
 
 The two earlier native reports exposed different conflicts. `clone269` found one inherited weapon on the ground in the clone and held by a survivor in the owner. `clone270` found `0.211764619` and `0.250980288` on the same inherited sidearm. Anomaly's stock `death_manager.script:set_weapon_drop_condition` rolls a rank-based value and calls `set_condition`. The second application of a death can therefore diverge even when the item ID, owner and magazine match.
