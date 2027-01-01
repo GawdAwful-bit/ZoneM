@@ -863,12 +863,28 @@ local function head_height(body)
     if ok then return height end
 end
 
+local mutant_attack_clips = {chimera='jump_attack_0', lurker='jump_attack_1'}
+
+-- These verified cycles cover the current coarse impact and lethal handoff
+-- cues. Stock directional hit FX require native PlayFX on the active gait.
+local lethal_impacts = {
+    dog='critical_hit_torso_0', mutant_boar='critical_hit_head_0', flesh='critical_hit_torso_0',
+    controller='critical_hit_torso_0', krovosos='critical_hit_torso_0', psysucker='critical_hit_torso_0'
+}
+
+local function mutant_impact_clip(t)
+    return lethal_impacts[t.path:match("^monsters\\([^\\]+)\\")]
+end
+
 local function flinch(object,t,p,now,attack)
-    local clip=t.kind=='s' and 'norm_critical_hit_torso_0' or
-        (t.path:find('mutant_boar',1,true) and 'critical_hit_head_0' or 'critical_hit_torso_0')
+    local clip
     if attack then
-        clip=t.path:find('chimera',1,true) and 'jump_attack_0' or 'stand_attack_0'
+        local family=t.path:match("^monsters\\([^\\]+)\\")
+        clip=mutant_attack_clips[family] or 'stand_attack_0'
+    else
+        clip=t.kind=='s' and 'norm_critical_hit_torso_0' or mutant_impact_clip(t)
     end
+    if not clip then return end
     local body=object:get_attachment('body')
     local y=head_height(body)
     local ok,duration=pcall(body.play_motion,body,clip,false,1,finish_in_frame)
@@ -879,13 +895,6 @@ local function flinch(object,t,p,now,attack)
     t.resume=t.resume or t.gait or 'idle'
     t.gait,t.motion_end,t.clip=nil,nil,clip
 end
-
--- Use a real impact cycle during the physics handoff only on models
--- whose complete stock motion libraries contain that cycle.
-local lethal_impacts = {
-    dog='critical_hit_torso_0', mutant_boar='critical_hit_head_0', flesh='critical_hit_torso_0',
-    controller='critical_hit_torso_0', krovosos='critical_hit_torso_0', psysucker='critical_hit_torso_0'
-}
 
 local function population_motion(object, t, gait, now)
     if t.dead and t.kind=='m' then
@@ -1024,7 +1033,7 @@ local function update_population(object, t, p, now)
 
     if t.recover and now >= t.recover then clear_reaction(t) end
     local gait = t.resume or t.gait or "idle"
-    if hit then
+    if hit and (t.kind ~= 'm' or mutant_impact_clip(t)) then
         -- Flinch wins a simultaneous attack, and may interrupt a shot.
         if not t.recover or t.reaction.kind ~= "hit" then flinch(object,t,p,now) end
     elseif serial and not t.recover then

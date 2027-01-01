@@ -239,10 +239,12 @@ function parseCollision(bytes, level) {
     const distance = Math.hypot(dx, dy, dz);
     if (distance > range + 1e-6) return false;
     const horizontal = Math.hypot(dx, dz);
-    if (shot ? distance < 1e-8 : horizontal < 0.001) return true;
+    if (distance < 1e-8 || (!shot && !walking && horizontal < 0.001)) return true;
 
     const minX = tileX(Math.min(from.x, to.x)), maxX = tileX(Math.max(from.x, to.x));
     const minZ = tileZ(Math.min(from.z, to.z)), maxZ = tileZ(Math.max(from.z, to.z));
+    // A vertical move can still cross a steep slanted face. Use the same
+    // capped endpoint tolerance as a move with a small horizontal component.
     const grace = shot ? 1e-7 : Math.min(ENDPOINT_GRACE / horizontal, 0.2);
     const y = from.y + lift;
     for (let x = minX; x <= maxX; x++) {
