@@ -226,6 +226,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] [Confirm the online stock use path with two native games](docs/consume-live.md#online-native-result-on-december-31). One bread debit, one deferred use and no replacement after outage or fresh game process.
 - [x] Verify [14 one-use food sections](docs/food-sections.md) against the stock extraction and test independent approvals, delayed counts and retries. The expanded path passed in two games with bread. The other 13 sections still need native trials.
 - [x] Connect a [single-use stock bread request](docs/consume-live.md) to the normal authenticated scene and server inventory ledger. Verify denial, identity changes, retries and delayed inventory counts in automated tests.
+- [x] Match [seven shotgun ammo box limits](docs/inventory.md#stock-shotgun-box-round-limits) to stock 1.5.3. Reject invalid grants without consuming the receipt, and verify a partial box after reconnect.
 - [ ] Reconcile use, loss and consumption of all native gear against server ownership. Keep personal game saves out of the multiplayer lifecycle.
 - [x] Inspect real corpse contents and contest one selected stock item in two games with a single acknowledged receipt. [Loot checks](docs/loot.md)
 - [x] Share the stock panel across corpse types, show the bound Search body prompt and stabilize small corpse movements for viewers and loot checks. [Evidence and limits](docs/loot.md#search-prompt-and-corpse-position)

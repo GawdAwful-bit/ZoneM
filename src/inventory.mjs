@@ -6,6 +6,19 @@ const identifier = (value, max = 64) => typeof value === 'string' &&
   value.length >= 1 && value.length <= max && !/[^A-Za-z0-9_-]/.test(value);
 const integerIn = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max;
 
+// Anomaly 1.5.3 weapon_ammo.ltx defines ten rounds per box for these
+// shotgun sections accepted by the native AMMO_S loot delivery path.
+const shotgunBoxCapacity = 10;
+const shotgunLootSections = new Set([
+  'ammo_12x70_buck',
+  'ammo_12x70_buck_bad',
+  'ammo_12x70_buck_verybad',
+  'ammo_12x70_buck_self',
+  'ammo_12x76_zhekan',
+  'ammo_12x76_zhekan_bad',
+  'ammo_12x76_zhekan_verybad',
+]);
+
 function checkId(value) {
   if (typeof value !== 'string' || value.length !== 36 || !uuid.test(value))
     throw new RangeError('Invalid inventory character or item ID');
@@ -164,6 +177,8 @@ export function openInventory(db, { isStockSection, isTrustedStash = () => false
         }
         checkCharacter(characterId);
         if (isStockSection(section) !== true) fail('UNTRUSTED_STOCK');
+        if (shotgunLootSections.has(section) && !integerIn(ammo, 1, shotgunBoxCapacity))
+          fail('INVALID_STOCK_ROUNDS');
         return { item: itemFrom(insertItem.get(id, characterId, characterId, section, count, ammo, condition)), replayed: false };
       });
     },
