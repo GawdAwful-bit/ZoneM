@@ -37,24 +37,47 @@ function unlinkOwned(path, bytes) {
   if (info?.isFile() && info.size === bytes.length && readFileSync(path).equals(bytes)) unlinkSync(path);
 }
 
-export function stagePrivateStashScene(root, { disposable } = {}) {
+export function stagePrivateStashScene(root, { disposable, take = false } = {}) {
   assert(disposable === true,'Stash scene staging requires a private server copy');
-  const source = new URL('../src/stash-scene.mjs',import.meta.url);
-  const target = join(directory(join(directory(root),'src')),'stash-scene.mjs');
-  writeFileSync(target,readFileSync(source),{flag:'wx'});
+  assert(typeof take === 'boolean','Choose stash Take staging explicitly');
+  const dir=directory(join(directory(root),'src'));
+  const files=(take ? ['stash-scene.mjs','stash-claim.mjs','stash-claim-scene.mjs'] : ['stash-scene.mjs'])
+    .map(name=>[join(dir,name),readFileSync(new URL('../src/'+name,import.meta.url))]);
+  const owned=[];
+  try {
+    for (const [path,bytes] of files) {
+      writeFileSync(path,bytes,{flag:'wx'});
+      owned.push([path,bytes]);
+    }
+  } catch (error) {
+    for (const [path,bytes] of owned) unlinkOwned(path,bytes);
+    throw error;
+  }
 }
 
-export function privateStashUsePolicy(playerIds, current) {
+export function privateStashUsePolicy(playerIds, current, {take=false}={}) {
   assert(Array.isArray(playerIds) && playerIds.length === 2 && new Set(playerIds).size === 2 &&
-    playerIds.every(id => typeof id === 'string' && /^[\w-]{1,40}$/.test(id)) && typeof current === 'function',
-    'Read-only stash probe requires two explicit private accounts');
+    playerIds.every(id => typeof id === 'string' && /^[\w-]{1,40}$/.test(id)) && typeof current === 'function' &&
+    typeof take==='boolean','Stash probe requires two explicit private accounts');
+  let authorize;
   return {
     enabled:true,
     playerIds:[...playerIds],
     placement:()=>undefined,
     canSpend:()=>false,
-    reachable:(session,target,action)=>action==='list' && current()?.reachable(session,target)===true,
+    reachable:(session,target,action)=>(action==='list' || (take && action==='take')) && current()?.reachable(session,target)===true,
     workerFor:level=>current()?.workerFor(level),
+    ...(take && {
+      withdrawals:{
+        enabled:true,
+        nativeFor:level=>current()?.nativeFor?.(level),
+        bindAuthorization(fn) {
+          assert(typeof fn==='function','Expected the authoritative stash claim permit');
+          authorize=fn;
+        },
+      },
+      authorizeTake:command=>authorize?.(command)===true,
+    }),
     openAuthority(db,policy) {
       const {read,nearby}=openStashWorld(db,policy);
       async function place() {
@@ -130,12 +153,14 @@ function ready(peer, scope) {
   return scene.includes(`\nstashv-box ${scope.stashId} `);
 }
 
-export async function runPairedStashUse({ peers, expected, disposable, signal, timeout=15_000 }={}) {
+export async function runPairedStashUse({ peers, expected, disposable, signal, timeout=15_000, take }={}) {
   const { container,position,items } = expected ?? {};
   assert(disposable===true && Array.isArray(peers) && peers.length===2 && valid(uuid,container?.containerId) &&
     valid(world,container.worldId) && valid(map,container.level) && Number.isSafeInteger(container.revision) &&
     container.revision>=0 && position?.level===container.level && validPosition(position) && Array.isArray(items) &&
     items.length<=64 && Number.isInteger(timeout) && timeout>=1000 && timeout<=120_000,'Invalid paired stash Use setup');
+  if (take !== undefined) assert(typeof take==='function' && items.length===1 && items[0].section==='bandage',
+    'The private Take probe requires one verified bandage');
   const stashId = container.containerId;
   const active = signal ? AbortSignal.any([signal,AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout);
   const clients = peers.map(peer => {
@@ -165,11 +190,11 @@ export async function runPairedStashUse({ peers, expected, disposable, signal, t
       active.throwIfAborted();
       client.observed.drain();
       const {run,generation,worldId,characterId,level} = client.scope;
-      const bytes=Buffer.from(`${prefix} ${run} ${generation} ${worldId} ${characterId} ${level} ${stashId}\n`);
+      const bytes=Buffer.from(`${prefix} ${run} ${generation} ${worldId} ${characterId} ${level} ${stashId}${take?' TAKE':''}\n`);
       writeFileSync(client.flag,bytes,{flag:'wx'});
       client.bytes=bytes;
     }
-    return await until(() => {
+    const opened = await until(() => {
       for (const client of clients) {
         ready(client,client.scope);
         for (const event of client.observed.drain()) {
@@ -196,6 +221,8 @@ export async function runPairedStashUse({ peers, expected, disposable, signal, t
       if (clients.every(client => client.result && client.receipt))
         return {stashId,peers:clients.map(({scope,report,result,receipt}) => ({scope,report,request:result.request,...receipt}))};
     });
+    if (take) opened.take=await take({opened,expected,signal:active});
+    return opened;
   } finally {
     for (const client of clients) if (client.bytes) unlinkOwned(client.flag,client.bytes);
   }

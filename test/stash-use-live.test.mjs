@@ -186,7 +186,7 @@ test('the Lua probe registers observations without input before its private flag
   `),true);
 });
 
-test('the Lua observer checks the real panel fields, observed input, and released key in order', async t => {
+for (const take of [false,true]) test('the Lua observer checks the stock panel and Use gesture, take='+take, async t => {
   const lua=await Lua.create();
   t.after(()=>lua.global.close());
   lua.ctx.probe=probe;
@@ -196,6 +196,7 @@ test('the Lua observer checks the real panel fields, observed input, and release
   lua.ctx.char=randomUUID();
   lua.ctx.world=worldId;
   lua.ctx.run='c'.repeat(32);
+  lua.ctx.take=take;
   const result=await lua.doString(String.raw`
     local hooks,files={},{}
     local clock,pressed,released,restored=100,0,0,0
@@ -234,6 +235,7 @@ test('the Lua observer checks the real panel fields, observed input, and release
         release_action=function(k) assert(k==10); released=released+1 end}
     files['test.flag'],files['replica.txt'],files['stash-view.flag'],files['link.txt']='','client','ZM_STASH_USE_1\n','online'
     files['stash-use-probe.flag']=table.concat({'ZM_STASH_USE_PROBE_1',run,gen,world,char,'l01_escape',box},' ')..'\n'
+    if take then files['stash-use-probe.flag']=files['stash-use-probe.flag']:gsub('\n$',' TAKE\n') end
     local scene=gen..' 0 0 0 0\nstash-session '..gen..' '..world..' '..char..' l01_escape\nstashv-box '..box..' 1 0 0 2\n'
     files['scene.txt']=scene..'END\n'
     assert(loadstring(probe))(); on_game_start()
@@ -243,7 +245,34 @@ test('the Lua observer checks the real panel fields, observed input, and release
     zonem_stash_menu={GUI={IsShown=function() return true end,Close=function() zonem_stash_menu.GUI=nil end,
         cells={showcase=true,disable_drag=true,disable_stack=true,cell={{section='bandage'}}}}}
     files['scene.txt']=scene..'stashv-open 3 '..box..' 1 0 0 2 1\nstashv-item '..item..' 1 1 bandage\nEND\n'
+    local base='stash-use-probe-'..run
+    local clicked,selected=false,false
+    if take then
+        files['scene.txt']=files['scene.txt']:gsub('stashv%-open','stashv-take-enabled\nstashv-open')
+        function zonem_stash_menu.GUI:On_CC_Mouse1(bag,index)
+            assert(bag=='npc_bag' and index==1); clicked=true
+        end
+        function zonem_stash_menu.GUI:On_CC_Mouse1_DB(bag,index)
+            assert(clicked and bag=='npc_bag' and index==1); selected=true
+        end
+    end
     clock=300; hooks.actor_on_update()
+    if take then
+        assert(files[base..'.result']:find('PASS ',1,true) and not clicked)
+        files[base..'.go']=run..'\n'
+        clock=320; hooks.actor_on_update()
+        assert(selected)
+        local original=actor.iterate_inventory
+        actor.iterate_inventory=function(self,fn)
+            original(self,fn)
+            fn(nil,{id=function() return 2 end,parent=function() return actor end,
+                section=function() return 'bandage' end,name=function() return 'new' end})
+        end
+        files[base..'.finish']=run..'\n'
+        clock=340; hooks.actor_on_update()
+        clock=850; hooks.actor_on_update()
+        assert(files[base..'.taken']:find('TAKEN 1 2 1',1,true),files[base..'.taken'])
+    end
     assert(pressed==1 and released==1 and restored==1 and zonem_stash_menu.GUI==nil)
     return files['stash-use-probe-'..run..'.result']
   `);

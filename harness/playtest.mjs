@@ -65,6 +65,7 @@ const { values } = parseArgs({
     'peer-light': {type:'boolean'},
     'stash-pair': {type:'boolean'},
     'stash-use': {type:'boolean'},
+    'stash-take': {type:'boolean'},
     spawn: { type: 'string' },
     garbage: { type: 'string' },
     duplicate: { type: 'boolean', default: false },
@@ -112,7 +113,9 @@ if(values.family){
   values.mutant=true;
 }
 const stashPair=values['stash-pair'];
-const stashUse=values['stash-use'];
+const stashTake=!!values['stash-take'];
+if(stashTake && values['stash-use']) throw Error('Use --stash-take without --stash-use');
+const stashUse=values['stash-use'] || stashTake;
 if((stashPair || stashUse) && (!values.native || !values.worker || values.internet || values.garbage || values.stash ||
     values.mixed || values.combat || values.dual || values.patrols || values.incoming || values.rejoin ||
     values.gear || values.lag || values.mutant || values.bandit || values.contest || values.reactions ||
@@ -203,7 +206,7 @@ if(stashUse || existsSync(receiptRuntime)) copyFileSync(receiptRuntime,join(root
 if (values.background) copyFileSync(windowHelper,join(root,'WorkerWindow.exe'));
 copyFileSync(join(root, 'server.cfg.example'), join(root, 'server.cfg'));
 const stashUseTools=stashUse && await import('./stash-use-live.mjs');
-if(stashUse) stashUseTools.stagePrivateStashScene(root,{disposable:true});
+if(stashUse) stashUseTools.stagePrivateStashScene(root,{disposable:true,take:stashTake});
 const { run, loadConfig } = await load(join(root, 'server.mjs'));
 const { provision } = await load(join(root, 'provision.mjs'));
 const probe = net.createServer().listen(0, '127.0.0.1');
@@ -285,7 +288,7 @@ let compactWatch;
 let host, worker, simulation, motionTimer, relay, storyWorld, removeStashWorker;
 let lethalTools, lethalAudit;
 let stashNetwork;
-const stashPlacement=stashUse && stashUseTools.privateStashUsePolicy(clients.map(c=>c.id),()=>stashNetwork);
+const stashPlacement=stashUse && stashUseTools.privateStashUsePolicy(clients.map(c=>c.id),()=>stashNetwork,{take:stashTake});
 const startPlaytestHost=()=>run(root,{simulation,...(stashUse && {stashPlacement})});
 const initialPositions = new Map();
 const bodies = () =>
@@ -403,7 +406,7 @@ try {
       const {provisionWorker}=await load(join(values.server,'worker.mjs'));
       const {stageStashPairWorker}=await import('./stash-pair-worker.mjs');
       workerGame=provisionWorker(values.worker,join(report,'stash-worker'));
-      removeStashWorker=stageStashPairWorker(workerGame,{disposable:true});
+      removeStashWorker=stageStashPairWorker(workerGame,{disposable:true,take:stashTake});
     }
     if (lethalPair) {
       const {provisionWorker}=await load(join(values.server,'worker.mjs'));
@@ -548,6 +551,7 @@ try {
     if(stashUse) {
       c.removeStashUse=stashUseTools.stageDisposableStashUseProbe(join(c.path,'Game'),{disposable:true});
       c.stashObserved=stashUseTools.observeStashUse();
+      if(stashTake) c.claimObserver=(await import('./stash-take-worker.mjs')).observeStashTake();
     }
     if (values.joints)
       c.removeJoints = stageNpcReactionLive(join(c.path,'Game'), {disposable:true});
@@ -562,7 +566,7 @@ try {
     }
     c.launch=()=>c.controller
       .play(file, {
-        ...(stashUse && {stashView:{disposable:true}}),
+        ...(stashUse && {stashView:{disposable:true,take:stashTake}}),
         profileDir: c.profileDir,
         catalogRoot: c.catalogRoot,
         signal,
@@ -574,6 +578,8 @@ try {
         },
         onEvent(m) {
           c.stashObserved?.onEvent(m);
+          c.claimObserver?.onEvent(m);
+          if(c.takeEvents && ['scene','native','stash-result'].includes(m.type)) c.takeEvents.push(m);
           if (m.type === 'retry') c.retries++;
           if (m.type === 'welcome') {
             c.welcomes++;
@@ -870,15 +876,24 @@ try {
           near(c,pose(c)) && near(c,plan.poses[i])),20000);
       }
       const pair=await openStashPairWorker({host:worker,clients,database,disposable:true,signal,geometry,plan,
-        serverWorld:!!stashUse});
+        serverWorld:!!stashUse,take:stashTake,authorizeTake:stashPlacement?.authorizeTake});
       try {
         if(stashUse) {
           stashNetwork=pair.network;
           result.stashUse=await stashUseTools.runPairedStashUse({
             peers:pair.peers.map((p,i)=>({...p,observed:clients[i].stashObserved})),
-            expected:pair.verified,disposable:true,signal,
+            expected:stashTake ? pair.take.expected : pair.verified,disposable:true,signal,
+            ...(stashTake && {timeout:45000,take:async options=>{
+              const {contestStashTake}=await import('./stash-take-live.mjs');
+              return contestStashTake(clients,options);
+            }}),
           });
           await check('both clients open one authoritative stock stash panel',()=>!!result.stashUse);
+          if(stashTake) {
+            result.stashClaim=await pair.take.verify(clients.map(c=>c.claimObserver),{signal});
+            await check('one native retirement and one matching player inventory increase',()=>
+              clients[result.stashClaim.winner]?.id===result.stashUse.take.winner);
+          }
         } else {
           const {runPairedStashProjection}=await import('./stash-projection.mjs');
           result.stashProjection=await runPairedStashProjection({
@@ -1710,7 +1725,7 @@ try {
       const { rmdirSync } = await import('node:fs');
       for (const file of readdirSync(c.dir)) {
         if((stashPair && /^stash-projection-[a-f0-9]{32}\.(check|report)$/.test(file)) ||
-            (stashUse && /^stash-use-probe-[a-f0-9]{32}\.result$/.test(file)) ||
+            (stashUse && /^stash-use-probe-[a-f0-9]{32}\.(?:result|taken)$/.test(file)) ||
             (values.joints && /^npc-reaction-live-[a-f0-9]{32}\.txt$/.test(file))){
           const archived=join(report,c.id+'-'+file);
           copyFileSync(join(c.dir,file),archived);

@@ -9,6 +9,7 @@ import { cordonSpawn, validPosition, validYaw } from '../src/world.mjs';
 import { openCustodyLiveChannel, stageCustodyLive } from './custody-live.mjs';
 import { openStashCustody } from './stash-custody.mjs';
 import { openStashWorker, openStashWorld, stageStashHost } from './stash-world.mjs';
+import { openPairedStashTakeWorker, stageStashTakeWorker } from './stash-take-worker.mjs';
 
 const level = 'l01_escape';
 const stock = Object.freeze({ section: 'itm_backpack', count: 1, ammo: 0, condition: 1 });
@@ -31,16 +32,19 @@ function requireWorker(host, disposable) {
   'Use a running, provisioned disposable worker with persistence enabled');
 }
 
-export function stageStashPairWorker(root, { disposable } = {}) {
+export function stageStashPairWorker(root, { disposable, take=false } = {}) {
+  assert(typeof take==='boolean','Choose native Take staging explicitly');
   const unstageStash = stageStashHost(root, { disposable });
+  let unstageCustody, unstageTake;
   try {
-    const unstageCustody = stageCustodyLive(resolve(root));
+    unstageCustody = stageCustodyLive(resolve(root));
+    if (take) unstageTake=stageStashTakeWorker(root,{disposable});
     return () => {
-      try { unstageCustody(); }
-      finally { unstageStash(); }
+      try { unstageTake?.(); }
+      finally { try { unstageCustody(); } finally { unstageStash(); } }
     };
   } catch (error) {
-    unstageStash();
+    try { unstageCustody?.(); } finally { unstageStash(); }
     throw error;
   }
 }
@@ -210,11 +214,13 @@ function openFixtureDatabase(source, worldId, participants) {
 }
 
 export async function openStashPairWorker({
-  host, clients, database, disposable, signal, geometry, plan, serverWorld = false,
-} = {}, { connectStash = openStashWorker, connectCustody = openCustodyLiveChannel } = {}) {
+  host, clients, database, disposable, signal, geometry, plan, serverWorld = false, take=false, authorizeTake,
+} = {}, { connectStash = openStashWorker, connectCustody = openCustodyLiveChannel, connectTake=openPairedStashTakeWorker } = {}) {
   requireWorker(host,disposable);
   signal?.throwIfAborted();
   assert(typeof serverWorld === 'boolean','Choose explicitly whether to seed the server world');
+  assert(typeof take==='boolean' && (!take || (serverWorld && typeof authorizeTake==='function')),
+    'Paired Take requires the admitted server world and its native claim permit');
   assert(Array.isArray(clients) && clients.length === 2 && (!geometry || typeof geometry.clearShot === 'function'),
     'A stash pair needs two admitted private clients');
   const pair = clients.map(admittedClient);
@@ -231,7 +237,7 @@ export async function openStashPairWorker({
 
   const bridge = connectStash(host,{ level });
   const reads = new Set();
-  let fixture, channel, anchor, closing;
+  let fixture, channel, claimWorker, anchor, closing;
   function live(index) {
     if (closing || signal?.aborted || !pair[index]) return;
     const rows = pair.map((participant) => participant.live());
@@ -241,10 +247,13 @@ export async function openStashPairWorker({
   function close() {
     return closing ??= (async () => {
       await Promise.allSettled(reads);
-      try { await channel?.close(); }
+      try { await claimWorker?.close(); }
       finally {
-        try { await bridge.close(); }
-        finally { fixture?.db.close(); }
+        try { await channel?.close(); }
+        finally {
+          try { await bridge.close(); }
+          finally { fixture?.db.close(); }
+        }
       }
     })();
   }
@@ -314,6 +323,7 @@ export async function openStashPairWorker({
     const stashId = placed.container.containerId;
     assert(inventory.depletion.hasConsumption(backpackId) && !placed.items.length,
       'The private fixture must spend one backpack and place an empty stash');
+    if (take) claimWorker=await connectTake({db,host,placed,sourceCharacterId:characterId,authorize:authorizeTake,disposable,signal});
     const peers = pair.map(({ mailbox,admission },index) => ({
       mailbox, admission,
       async readApproved(id, received, { signal: readSignal } = {}) {
@@ -325,21 +335,26 @@ export async function openStashPairWorker({
         try {
           const result = await pending;
           readSignal?.throwIfAborted();
-          assert(live(index) && !result.items.length,'The requested stash is no longer an approved empty projection');
+          assert(live(index) && (take || !result.items.length),'The requested stash is no longer an approved projection');
           return result;
         } finally { reads.delete(pending); }
       },
     }));
     const verified = await peers[1].readApproved(stashId,peers[1].admission,{ signal });
     assert.equal(verified.checkpoint,placed.checkpoint);
+    const takeSetup=claimWorker && {
+      expected:claimWorker.verifySeed([await peers[0].readApproved(stashId,peers[0].admission,{signal}),verified]),
+      verify: (observed,options={})=>claimWorker.verify({...options,peers,observed,live}),
+    };
     const network = serverWorld ? {
       reachable(session,target) {
         const viewer = pair.findIndex(peer => peer.id === session.id);
         return live(viewer)?.characterId === session.characterId && reachable(session,target);
       },
       workerFor: map => !closing && map === level ? bridge : undefined,
+      ...(take && {nativeFor:map=>!closing ? claimWorker.nativeFor(map) : undefined}),
     } : undefined;
-    return { peers, stashId, close, anchor: placed.position, fixtureDatabase: fixture.path, network, verified };
+    return { peers, stashId, close, anchor: placed.position, fixtureDatabase: fixture.path, network, verified, take:takeSetup };
   } catch (error) {
     try { await close(); }
     catch (cleanup) { throw new AggregateError([error,cleanup],'Stash fixture failed and could not close'); }

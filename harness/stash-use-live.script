@@ -22,12 +22,12 @@ local function inventory(actor)
     actor:iterate_inventory(function(_,object)
         local id,parent=object:id(),object:parent()
         assert(not seen[id] and parent and parent:id()==actor:id() and #rows<512,'unverified inventory')
-        seen[id]=true
-        rows[#rows+1]=id..':'..object:section()..':'..object:name()
+        seen[id]=id..':'..object:section()..':'..object:name()
+        rows[#rows+1]=seen[id]
         return false
     end,actor)
     table.sort(rows)
-    return table.concat(rows,'\n'),#rows
+    return table.concat(rows,'\n'),#rows,seen
 end
 local function report(message)
     local done=job
@@ -37,7 +37,8 @@ local function report(message)
     if done.window and panel()==done.window then pcall(done.window.Close,done.window) end
     if done.direction and db and db.actor==done.actor
         and not pcall(done.actor.set_actor_direction,done.actor,done.direction) then message='FAIL aim restore' end
-    local f=io.open(path('stash-use-probe-'..done.run..'.result'),'wb')
+    local suffix=done.offered and '.taken' or '.result'
+    local f=io.open(path('stash-use-probe-'..done.run..suffix),'wb')
     if f then
         f:write(prefix,' ',done.run,' ',done.generation,' ',done.id,'\n',message,'\nEND\n')
         f:close()
@@ -48,9 +49,12 @@ local function read_request()
         or read('stash-view.flag',32)~='ZM_STASH_USE_1\n' or read('link.txt',32)~='online' then return end
     local raw=read('stash-use-probe.flag',256)
     if not raw then return end
+    local take=raw:match(' TAKE\n$')
+    local original=raw
+    if take then raw=raw:gsub(' TAKE\n$','\n') end
     local run,gen,world,char,map,id=raw:match('^'..prefix..' ([a-f0-9]+) ([a-f0-9%-]+) ([a-f0-9]+) ([a-f0-9%-]+) ([a-z0-9_]+) ([a-f0-9%-]+)\n$')
     if run and #run==32 and #gen==36 and #world==32 and #char==36 and #id==36 then
-        return {raw=raw,run=run,generation=gen,world=world,character=char,map=map,id=id}
+        return {raw=original,take=take,run=run,generation=gen,world=world,character=char,map=map,id=id}
     end
 end
 local function snapshot(scene,current)
@@ -84,6 +88,26 @@ local function verify_local(current,name)
         return false
     end)
 end
+-- The paired take probe uses the stock panel's existing callbacks.
+-- It can neither create inventory objects nor direct the server to grant one.
+local function finish_take(current)
+    local _,count,after=inventory(current.actor)
+    local added=0
+    for id,item in pairs(current.before) do assert(after[id]==item,'original inventory changed') end
+    for id,item in pairs(after) do
+        if not current.before[id] then
+            assert(item:match('^%d+:bandage:'),'unexpected inventory addition')
+            added=added+1
+        end
+    end
+    assert(added<=1 and count==current.items+added,'duplicate stash delivery')
+    local done=read('stash-use-probe-'..current.run..'.finish',64)
+    if not done then return end
+    assert(done==current.run..'\n','foreign completion')
+    if not current.finish then current.finish=time_global(); return end
+    if time_global()-current.finish<500 then return end
+    report(('TAKEN %d %d %d'):format(current.items,count,added))
+end
 local function step()
     local now=time_global()
     local request=read_request()
@@ -98,11 +122,12 @@ local function step()
     local current=job
     assert(current.raw==request.raw and db.actor==current.actor and current.actor:alive()
         and not current.actor:get_current_holder() and level.name()==current.map
-        and now>=current.started and now-current.started<6500,'actor or admission changed, or native probe timed out')
+        and now>=current.started and now-current.started<(current.take and 45000 or 6500),'actor or admission changed, or native probe timed out')
     local scene=read('scene.txt',65536)
     if not scene or scene:sub(-5)~='\nEND\n' then return end
     assert(scene:match('^([^ ]+) %d+ 0 ') == current.generation and scene:find('\nstash-session '
         ..current.generation..' '..current.world..' '..current.character..' '..current.map..'\n',1,true),'wrong native admission')
+    if current.selected then finish_take(current); return end
     local point,name=projection(scene,current)
     if not point then assert(not current.pressed,'projection lost during Use'); return end
     local origin,dir=device().cam_pos,device().cam_dir
@@ -113,7 +138,7 @@ local function step()
         assert(stock_idle() and not panel() and not level.is_input_captured(),'an inventory menu is already open')
         assert(not snapshot(scene,current),'unexpected existing snapshot')
         current.direction=current.actor:get_actor_direction()
-        current.inventory,current.items=inventory(current.actor)
+        current.inventory,current.items,current.before=inventory(current.actor)
         current.actor:set_actor_direction(-aim:getH(),-math.atan2(aim.y,math.sqrt(aim.x^2+aim.z^2)))
         return
     end
@@ -142,6 +167,25 @@ local function step()
         assert(window.cells.cell[index].section==section,'stock panel showed a different stock section')
     end
     verify_local(current,name)
+    if current.take then
+        assert(scene:find('\nstashv-take-enabled\n',1,true) and #sections==1 and sections[1]=='bandage',
+            'expected one approved bandage on a take-enabled session')
+        local file='stash-use-probe-'..current.run
+        if not current.offered then
+            local out=assert(io.open(path(file..'.result'),'wb'))
+            out:write(prefix,' ',current.run,' ',current.generation,' ',current.id,'\n',
+                ('PASS %.0f %.0f %d %d %d'):format(seq,revision,#sections,current.items,current.keys),'\nEND\n')
+            out:close()
+            current.offered=true
+        end
+        local go=read(file..'.go',64)
+        if not go then return end
+        assert(go==current.run..'\n','foreign take command')
+        current.selected=true
+        window:On_CC_Mouse1('npc_bag',1)
+        window:On_CC_Mouse1_DB('npc_bag',1)
+        return
+    end
     window:Close()
     assert(not panel() and stock_idle(),'stock panel did not close')
     report(('PASS %.0f %.0f %d %d %d'):format(seq,revision,#sections,current.items,current.keys))
