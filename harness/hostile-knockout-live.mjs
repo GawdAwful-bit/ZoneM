@@ -43,7 +43,9 @@ export function stageHostileKnockout({disposable,alpha,bravo,worker,report}={}) 
       throw Error('Stop both disposable launcher sources before copying');
     const installed=directory(join(game,'gamedata','scripts'));
     const scripts=directory(join(payload,'client','gamedata','scripts'));
-    const names=readdirSync(scripts).filter(name=>/^zonem\w*\.script$/.test(name));
+    // The launcher carries optional modules (e.g. the stash panel) that a
+    // regular Game does not install. Preserve the installed set in the copy.
+    const names=readdirSync(installed).filter(name=>/^zonem\w*\.script$/.test(name));
     if (!names.includes('zonem.script')) throw Error('Missing the stock ZoneM client script');
     for (const name of names) {
       const contents=path=>readFileSync(regular(join(path,name),1024*1024));

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -87,7 +87,9 @@ test('private owner retains one MRE lot through database reopen, failed writes a
   assert.equal(db.prepare('SELECT count(*) AS n FROM food_split_evidence').get().n, 5);
 });
 
-test('pinned native sidecar dispatches the real Lua split and drag callbacks and waits for both registries', async () => {
+test('pinned native sidecar dispatches the real Lua split and drag callbacks and waits for both registries', {
+  skip: !existsSync(stockRoots.configs) && !existsSync(stockRoots.scripts) && 'private stock extraction unavailable',
+}, async () => {
   await verifyFoodSplitStock();
   const lua = await Lua.create();
   try {

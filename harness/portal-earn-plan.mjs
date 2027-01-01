@@ -5,6 +5,7 @@ import { join } from 'node:path';
 const pinned = {
   'config/configs/gameplay/dialogs.xml': 'aff63a6a07199a5e69ff354a63a8cea0ab939d39313c27cc78d9a5a22ed47a73',
   'config/configs/gameplay/character_desc_escape.xml': '3ee734324d8d492e9da2fd0d7ecd3eecba758a2d7902e0617d9ffd9666299924',
+  'config/configs/gameplay/npc_profile.xml': '21ee51e0d4db4a01b7a252c5225c608df49b734231f8be75d16c84664e083fc5',
   'scripts/scripts/ui_inventory.script': '01eeb2b22bb128916342cf1ccfee06034f9ff459aac546a3ea47a001b7cc4288',
   'scripts/scripts/actor_menu_inventory.script': '18152cb171f09b6a474fb268a8709769869616f0eb56ea2f8dbb94b5e50f5258',
   'scripts/scripts/dialogs.script': 'd045c0a645f486f8c0967a15950c3d54cc6ab5fa66de813b38a0a04835c6fbc2',
@@ -79,6 +80,11 @@ export function readEarnStock(unpacker) {
   requireEvidence(profile.startsWith(`<specific_character id="${sidorovich.profile}"`) &&
     profile.includes('<actor_dialog>dm_init_trader</actor_dialog>') && profile.includes('<actor_dialog>buy_route</actor_dialog>'),
     'Stock Sidorovich profile is missing trade or route dialogue');
+  const mappings = files['config/configs/gameplay/npc_profile.xml'].toString('latin1');
+  const mapping = mappings.slice(mappings.indexOf(`<character id="${sidorovich.profile}">`)).split('</character>', 1)[0];
+  requireEvidence(mapping.startsWith(`<character id="${sidorovich.profile}">`) &&
+    mapping.includes(`<specific_character>${sidorovich.profile}</specific_character>`) &&
+    /<money\b[^>]*\binfinitive="1"[^>]*\/>/.test(profile), 'Expected the pinned infinite-money Sidorovich profile');
   const script = name => files[`scripts/scripts/${name}.script`].toString('latin1');
   const ltx = (file, section) => fields(files[`config/configs/${file}.ltx`].toString('latin1'), section);
   const controller = readFileSync(new URL('../launcher/controller.mjs', import.meta.url), 'utf8');
@@ -131,7 +137,7 @@ export function readEarnStock(unpacker) {
   requireEvidence([upper, estimate(0.75), estimate(0.85), points, budget].every(Number.isFinite) && points <= budget,
     'Could not determine the pinned starting kit comparison');
   return {
-    report: { fare, trader: sidorovich.storyId, traderProfile: sidorovich.profile,
+    report: { fare, trader: sidorovich.storyId, traderProfile: sidorovich.profile, traderInfiniteMoney: true,
       stockBuyFactor: multiplier, minimumCondition: Number(trader.buy_item_condition_factor),
       worker: { faction: lookup('faction'), economy: Number(lookup('economy')), kit, actorConfigMoney: actorCash,
         hasConfiguredStartingMoney: false, optimisticSpecifiedKitWithAmmo: upper, reachesFare: upper >= fare },

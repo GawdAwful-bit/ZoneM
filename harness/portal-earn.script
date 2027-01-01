@@ -4,6 +4,7 @@ local commit = __EARN_SELL__
 local permitted = __EARN_ITEMS__
 local fare = 8000
 local seller = 'esc_m_trader'
+local seller_profile = '__EARN_SELLER_PROFILE__'
 local phase, actor, npc, deadline, caption_seen, trader_reply, debt, failure
 local result, offer, exchanges, menu, money, npc_money, quote, visited
 
@@ -35,16 +36,25 @@ local function close()
     end
 end
 
-local function fail(reason)
+local function fail(reason, detail)
     if failure then return end
     failure = true
-    write('error', reason .. '\n')
+    write('error', reason .. (detail and (' ' .. detail) or '') .. '\n')
     pcall(close)
 end
 
 local function at_seller()
     return npc and npc:section() == 'm_trader' and npc:alive() and actor and actor:position():distance_to(npc:position()) <= 3 and
-        get_story_object(seller) and get_story_object(seller):id() == npc:id()
+        npc:profile_name() == seller_profile and get_story_object(seller) and get_story_object(seller):id() == npc:id()
+end
+
+local function check_sale_balances(stage)
+    local actor_after, seller_after = actor:money(), npc:money()
+    -- The pinned specific character has infinitive=1. Monolith's set_money clamps the debit at the current balance.
+    if actor_after == money + quote and seller_after == npc_money then return true end
+    fail('sale-balance-mismatch', string.format('%s %d %d %d %d %d %d %d',
+        stage, actor:id(), npc:id(), money, quote, actor_after, npc_money, seller_after))
+    return false
 end
 
 local function talk_partner()
@@ -133,32 +143,38 @@ local function sell_offer()
     if count ~= #offer or math.floor(total) ~= quote then fail('live-offer-quote-changed'); return end
     for _, item in ipairs(offer) do
         local object = level.object_by_id(item.id)
-        if not sale.indx_id[item.id] or not object or not utils_item.in_actor_inv(object) then fail('live-offer-item-changed'); return end
+        if not sale.indx_id[item.id] or not object or object:section() ~= item.section or not utils_item.in_actor_inv(object) then
+            fail('live-offer-item-changed'); return
+        end
     end
     phase, exchanges = 'selling', {}
     -- This is the stock sell button callback on the real open inventory.
     menu:TMode_Sell()
-    if actor:money() - money ~= quote or npc_money - npc:money() ~= quote then fail('sale-balance-mismatch'); return end
+    if not check_sale_balances('callback') then return end
     phase, deadline = 'settle', time_global() + 10000
 end
 
 local function settled()
+    if not check_sale_balances('settle') then return end
     local count = 0
     for _ in pairs(exchanges) do count = count + 1 end
     if count ~= #offer then fail('stock-exchange-count-mismatch'); return end
     for _, item in ipairs(offer) do
         local object = level.object_by_id(item.id)
         if exchanges[item.id] ~= item.section then fail('stock-exchange-item-mismatch'); return end
+        if object and object:section() ~= item.section then fail('stock-exchange-item-mismatch'); return end
         if not object or utils_item.in_actor_inv(object) or not utils_item.in_npc_inv(npc, object) then return end
     end
     result, phase = 'sold', 'close'
 end
 
 local function finish()
+    if result == 'sold' and not check_sale_balances('close') then return end
     local after = actor:money()
-    if after ~= money + (result == 'sold' and quote or 0) then fail('final-actor-balance-mismatch'); return end
-    local lines = { string.format('%s %d %d %d %d %d %d %d', result, actor:id(), npc:id(), money, quote, after,
-        visited and 1 or 0, #offer) }
+    local seller_after = npc:money()
+    if result ~= 'sold' and (after ~= money or seller_after ~= npc_money) then fail('uncommitted-offer-balance-mismatch'); return end
+    local lines = { string.format('%s %d %d %d %d %d %d %d %d %d %s', result, actor:id(), npc:id(), money, quote, after,
+        visited and 1 or 0, #offer, npc_money, seller_after, npc:profile_name()) }
     for _, item in ipairs(offer) do lines[#lines+1] = string.format('%d %s', item.id, item.section) end
     write('proof', table.concat(lines, '\n') .. '\n')
     phase = 'done'

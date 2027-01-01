@@ -46,6 +46,7 @@ for (const [name, change, message, phases] of [
   ['unrelated starting save', r => { r['trade-start'].checkpoint.save = join(work, 'other.scop'); }, /Fresh stock start/, 1],
   ['shortfall', r => { r.earn.trade = { status: 'shortfall', before: 1000, quote: 6431, after: 1000 }; },
     /fell 569 RU short of 8000 RU \(1000 RU plus 6431 RU\). No sale was made/, 2],
+  ['balance mismatch', r => { r.earn = { ok: false, error: 'sale-balance-mismatch' }; }, /observed balances/, 2],
   ['quote only', r => { r.earn.trade.status = 'quote'; }, /qualifying sale/, 2],
   ['already funded without a sale', r => { r.earn.trade.status = 'funded'; }, /qualifying sale/, 2],
   ['underfunded sale', r => { r.earn.trade.after = 7999; r.earn.trade.quote = 6999; }, /qualifying sale/, 2],

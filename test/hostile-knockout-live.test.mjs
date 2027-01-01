@@ -35,7 +35,11 @@ test('private copies preserve the rescuer and change only the recipient script, 
     write(game,'fsgame.ltx','$app_data_root$ = true | false | $fs_root$ | appdata\\\n');
   }
   for (const source of [alpha,bravo]) {
-    for (const script of [payload,installed]) write(source,script,clientScript);
+    for (const script of [payload,installed]) {
+      write(source,script,clientScript);
+      write(source,script.replace('zonem.script','zonem_render.script'),'renderer');
+    }
+    write(source,payload.replace('zonem.script','zonem_stash_view.script'),'optional');
     for (const file of ['node.exe','controller.mjs','Servers/invite.json','Profile/key']) write(source,file);
   }
   const options={disposable:true,alpha,bravo,worker,report};
@@ -45,6 +49,11 @@ test('private copies preserve the rescuer and change only the recipient script, 
   assert.throws(()=>stageHostileKnockout(options),/stopped/);
   rmSync(join(worker,'.zonem-host.lock'));
   const stage=stageHostileKnockout(options);
+  for (const path of stage.paths) {
+    assert.equal(readFileSync(join(path,installed.replace('zonem.script','zonem_render.script')),'utf8'),'renderer');
+    assert.equal(readFileSync(join(path,payload.replace('zonem.script','zonem_stash_view.script')),'utf8'),'optional');
+    assert.equal(existsSync(join(path,installed.replace('zonem.script','zonem_stash_view.script'))),false);
+  }
   assert.equal(readFileSync(join(stage.paths[0],installed),'utf8'),clientScript);
   const observer=readFileSync(join(stage.paths[1],installed),'utf8');
   assert.equal(observer,readFileSync(join(stage.paths[1],payload),'utf8'));

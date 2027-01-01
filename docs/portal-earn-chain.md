@@ -10,6 +10,8 @@ The retained `chain385` run created the stock Stalker, completed the Cordon–Ma
 
 The same economy-1 starter loadout consumes exactly 1,000 points and includes six loose ammunition boxes. At stock full-box prices their combined offer is 1,355 RU. Two full SVT-40 boxes would add 700 RU to the retained quote. With all six boxes available, the offline lower estimate for a fresh run is 8,030 RU including starting cash and the lowest native saved condition roll. The native menu determines the actual quote and reflects any rounds used, partial boxes or refused items. [Stock offer calculation](portal-earn.md)
 
+The retained `chain399` run passed the live 8,000 RU funding check and returned from the stock sell callback. The previous verifier required a merchant debit and stopped with `sale-balance-mismatch`. Stock Sidorovich has an infinite till, so Monolith retains his pre-sale balance. The run stopped cleanly and published no funded checkpoint. The retained report and engine log contain no observed post-sale balances. The updated report records expected and observed balances for both accounts on a mismatch. [Balance diagnosis](portal-earn.md#stock-sidorovich-balance-check)
+
 ```powershell
 $env:TEMP = $env:TMP = 'E:\ZoneM\.local\temp98'
 $source = 'E:/Test/DisposableZoneM/Game'
@@ -20,8 +22,8 @@ node harness/portal-earn-chain.mjs --live --source $source --work $work
 To rerun only the sale on the retained checkpoint, use the same archived stock source and a fresh work directory.
 
 ```powershell
-$start = Get-Content -Raw '.local/chain385/start/report.json' | ConvertFrom-Json
-$earnWork = 'E:/ZoneM/.local/portal-earn-ammo-retry'
+$start = Get-Content -Raw '.local/chain399/start/report.json' | ConvertFrom-Json
+$earnWork = 'E:/ZoneM/.local/portal-earn-infinite-till-retry'
 node harness/portal-earn.mjs --live --source $source --work $earnWork --save $start.checkpoint.save --sell `
   --item wpn_svt40 --item wpn_bm16 --item wpn_pm `
   --item ammo_7.62x54_7h1 --item ammo_12x70_buck --item ammo_9x18_fmj
@@ -33,7 +35,7 @@ Require `ok: true`, `trade.status: "sold"`, `trade.after` of at least 8,000, and
 
 - Stock `all.spawn` object 15335 is an `m_trader` with `[story_object] story_id = esc_m_trader` and serialized specific character `esc_2_12_stalker_trader`. The stock Lua registry in `story_objects.script` reads the spawn INI and `_g.script::get_story_object` resolves the registered ID to an online object. The pinned `character_desc_escape.xml` profile grants `dm_init_trader` and `buy_route`. The focused fixture reads just that pinned spawn packet. Pinned Monolith `CSE_ALifeTraderAbstract::STATE_Read` reads the separate specific-character field, and `valid_saved_game` provides the native save check. [Monolith trader packet](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrServerEntities/xrServer_Objects_ALife_Monsters.cpp#L218) · [Monolith save binding](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/saved_game_wrapper_script.cpp#L34)
 - CoP `CTrade::TransferItem` sends the native buy and sell events, and `xrServer::Process_event` routes ownership take and reject. xrRazom's `xrr_handle_trader_intent` derives the avatar from the sender, and `xrr_host_process_sell` checks host-known inventory and restores refused predictions. Pinned Monolith `CUIGameSP::StartTrade` delegates to the configured Lua menu before falling back to the engine trade menu. The isolated workers preserve the target Anomaly menu, sale and dialogue callbacks. Neither multiplayer reference uses this stock Anomaly fare or carries its stock dialogue state through a stopped worker save. [CoP transfer](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/trade2.cpp#L64) · [CoP ownership events](https://github.com/OpenXRay/xray-16/blob/39c7348e42ff94b45c0924d093100af588664268/xrGame/xrServer_process_event.cpp#L86) · [xrRazom trader intent](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom/net/xrr_rpc_npc_trade.cpp#L569) · [xrRazom host sale](https://github.com/Riabkov/xray-monolith-xrRazom/blob/8fe4b7aacecf40817bf87e05c1e63d1f57285dcc/src/xrGame/xrRazom/sync/xrr_trade_sync.cpp#L220) · [Monolith trade startup](https://github.com/themrdemonized/xray-monolith/blob/5bfd2f82bd1f90800c9d40ca5b8e260e83c5cf12/src/xrGame/UIGameSP.cpp#L167)
-- The focused tests cover the stock identity fixture, full-box price calculation, a Lua fixture with both boxes in one sale cell, early stops and phase order. The native record reaches the trade quote with the original weapons-only offer. The next native run needs a qualifying ammo-inclusive quote, verified ownership transfers and balances, a committed funded checkpoint, and a fresh worker that proves the exact debit and finishes the paid crossings.
+- The focused tests cover the stock identity fixture, full-box prices, two boxes in one sale cell, exact credit with an unchanged infinite till, and refusal on a wrong profile, balance or owner. The next native run needs verified ownership transfers and balances, a committed funded checkpoint, and a fresh worker that proves the exact fare debit and finishes the paid crossings.
 
 ```powershell
 node --test --test-concurrency=1 test/portal-trade-start.test.mjs test/portal-earn.test.mjs test/portal-earn-chain.test.mjs test/portal-purchase.test.mjs test/portal-gated-drive.test.mjs

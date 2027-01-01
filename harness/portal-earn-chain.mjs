@@ -55,6 +55,7 @@ export async function runTradeChain({ source, work, timeoutMs = 120000, signal, 
   const earnDir = join(work, 'earn');
   const earn = await run('earn', earnDir, ['--save', save, '--sell', ...starterTradeItems.flatMap(item => ['--item', item])]);
   const trade = earn?.trade;
+  if (earn?.error === 'sale-balance-mismatch') throw Error('Stock sale balance mismatch. See earn/report.json for the observed balances.');
   if (trade?.status === 'shortfall') {
     const deficit = fare - trade.before - trade.quote;
     throw Error(`Stock offer fell ${deficit} RU short of ${fare} RU (${trade.before} RU plus ${trade.quote} RU). No sale was made.`);

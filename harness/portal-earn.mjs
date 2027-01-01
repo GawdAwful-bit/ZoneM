@@ -5,15 +5,16 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { provisionWorker, startWorker } from '../dedicated/worker.mjs';
-import { defaultItems, fare, readEarnStock, renderTradeDialogue } from './portal-earn-plan.mjs';
+import { defaultItems, fare, readEarnStock, renderTradeDialogue, sidorovich } from './portal-earn-plan.mjs';
 
 const local = fileURLToPath(new URL('../.local/', import.meta.url));
 const scope = /^[a-f0-9]{32}$/;
-const token = /^[a-z0-9_]{1,128}$/;
+const failureCode = /^[a-z0-9-]{1,128}$/;
 const itemTypes = /^[a-z0-9_]+(?:\.[a-z0-9_]+)*/;
 const saveStem = /^zonem_l01_escape_[a-f0-9]{32}$/;
 const mailbox = (dir, name) => join(dir, `portal-earn-${name}.txt`);
 const entry = path => lstatSync(path, { throwIfNoEntry: false });
+const uint = (word, max = 4294967295) => /^\d{1,10}$/.test(word) && Number(word) <= max;
 
 export function renderTradeDriver(tag, sell, items = defaultItems) {
   if (!scope.test(tag) || typeof sell !== 'boolean' || !items.length || items.length > 32 ||
@@ -21,18 +22,20 @@ export function renderTradeDriver(tag, sell, items = defaultItems) {
       new Set(items).size !== items.length) throw Error('Invalid stock trade driver scope');
   const permitted = `{ ${items.map(item => `["${item}"] = true`).join(', ')} }`;
   return readFileSync(new URL('./portal-earn.script', import.meta.url), 'utf8').replace('__EARN_TAG__', tag)
-    .replace('__EARN_SELL__', String(sell)).replace('__EARN_ITEMS__', permitted);
+    .replace('__EARN_SELL__', String(sell)).replace('__EARN_ITEMS__', permitted)
+    .replace('__EARN_SELLER_PROFILE__', sidorovich.profile);
 }
 
 export function parseEarnReceipt(text, tag, commit, permitted = defaultItems) {
   const invalid = () => { throw Error('Invalid stock trade receipt'); };
   if (!scope.test(tag) || typeof text !== 'string' || text.length > 8192 || !text.endsWith('\n')) return invalid();
   const [head, ...rows] = text.slice(0, -1).split('\n');
-  const [stamp, status, ...numbers] = head.split(' ');
-  const [actor, seller, before, quote, after, visited, count] = numbers.map(Number);
-  if (stamp !== tag || !['quote', 'shortfall', 'sold', 'funded'].includes(status) || numbers.length !== 7 ||
-      numbers.some((word, index) => !/^\d+$/.test(word) || !Number.isSafeInteger(Number(word)) || Number(word) > 4294967295 ||
-        (index < 2 && Number(word) > 65534)) || actor === seller || visited > 1 || count > 64 || count !== rows.length ||
+  const [stamp, status, ...fields] = head.split(' ');
+  const sellerProfile = fields.pop();
+  const [actor, seller, before, quote, after, visited, count, sellerBefore, sellerAfter] = fields.map(Number);
+  if (stamp !== tag || !['quote', 'shortfall', 'sold', 'funded'].includes(status) || fields.length !== 9 ||
+      fields.some((word, index) => !uint(word, index < 2 ? 65534 : undefined)) || actor === seller ||
+      sellerProfile !== sidorovich.profile || sellerAfter !== sellerBefore || visited > 1 || count > 64 || count !== rows.length ||
       (status === 'quote') === commit || (commit && visited !== 1)) return invalid();
   const ids = new Set();
   const items = rows.map(row => {
@@ -42,10 +45,26 @@ export function parseEarnReceipt(text, tag, commit, permitted = defaultItems) {
     ids.add(id);
     return { id, section };
   });
-  if (status === 'sold' ? (!count || !quote || after !== before + quote || after < fare) : after !== before) return invalid();
+  if (status === 'sold' ? (!count || !quote || quote > sellerBefore || after !== before + quote || after < fare) : after !== before)
+    return invalid();
   if ((status === 'funded' && (before < fare || count || quote)) ||
       (status === 'shortfall' && before + quote >= fare) || (quote > 0 && !count)) return invalid();
-  return { status, actor, seller, before, quote, after, visited: visited === 1, items };
+  return { status, actor, seller, sellerProfile, before, quote, after, sellerBefore, sellerAfter, visited: visited === 1, items };
+}
+
+export function parseEarnFailure(text, tag) {
+  if (!scope.test(tag) || typeof text !== 'string' || text.length > 256 || !text.endsWith('\n')) return;
+  const [stamp, reason, stage, ...fields] = text.slice(0, -1).split(' ');
+  if (stamp !== tag) return;
+  const invalid = () => Error('Invalid stock trade failure evidence');
+  if (!failureCode.test(reason ?? '')) return invalid();
+  if (reason !== 'sale-balance-mismatch') return stage === undefined ? Error(reason) : invalid();
+  if (!['callback', 'settle', 'close'].includes(stage) || fields.length !== 7 ||
+      fields.some((word, index) => !uint(word, index < 2 ? 65534 : undefined))) return invalid();
+  const [actor, seller, actorBefore, quote, actorAfter, sellerBefore, sellerAfter] = fields.map(Number);
+  if (actor === seller || quote === 0 || (actorAfter === actorBefore + quote && sellerAfter === sellerBefore)) return invalid();
+  return Object.assign(Error(reason), { saleBalance: { stage, actor, seller, quote, actorBefore, actorAfter,
+    expectedActorAfter: actorBefore + quote, sellerBefore, sellerAfter, expectedSellerAfter: sellerBefore } });
 }
 
 export function requireEarnedSave(manifest, loadedStem) {
@@ -108,7 +127,8 @@ async function waitForTrade(host, tag, sell, items, signal, timeout) {
     signal.throwIfAborted();
     if (host.child.exitCode !== null || host.child.signalCode !== null) throw Error('Native worker exited before trade evidence');
     const error = safeReceipt(mailbox(host.dir, 'error'), 256);
-    if (error?.startsWith(tag + ' ')) throw Error(error.slice(tag.length + 1).trim());
+    const failure = parseEarnFailure(error, tag);
+    if (failure) throw failure;
     const result = safeReceipt(mailbox(host.dir, 'proof'), 8192);
     if (result) return parseEarnReceipt(result, tag, sell, items);
     await delay(150, undefined, { signal });
@@ -149,6 +169,7 @@ async function runTrade({ source, save, work, sell, items, timeout, stock }) {
     report.ok = report.trade.status !== 'shortfall';
   } catch (error) {
     report.error = error.message;
+    if (error.saleBalance) report.saleBalance = error.saleBalance;
   } finally {
     if (host) {
       if (!report.trade) {

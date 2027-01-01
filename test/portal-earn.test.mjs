@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { closeSync, existsSync, openSync, readSync } from 'node:fs';
 import { test } from 'node:test';
 import { Lua } from 'wasmoon-lua5.1';
-import { parseEarnReceipt, renderTradeDriver, requireEarnedSave } from '../harness/portal-earn.mjs';
+import { parseEarnFailure, parseEarnReceipt, renderTradeDriver, requireEarnedSave } from '../harness/portal-earn.mjs';
 import { readEarnStock, renderTradeDialogue, sha256, sidorovich, starterTradeItems } from '../harness/portal-earn-plan.mjs';
 
 const tag = 'd'.repeat(32);
@@ -18,7 +18,9 @@ test('the pinned stock trader spawn binds the placed story ID to the dialogue pr
     const text = packet.toString('latin1');
     assert.ok(text.slice(4).startsWith(`${sidorovich.section}\0${sidorovich.storyId}\0`));
     assert.ok(text.includes(`[story_object]\nstory_id = ${sidorovich.storyId}\n`));
-    assert.ok(text.includes(`\0${sidorovich.profile}\0`));
+    // STATE_Read places the profile before the community, rank and reputation fields.
+    assert.equal(text.slice(246, 270), `${sidorovich.profile}\0`);
+    assert.deepEqual([270, 274, 278].map(offset => packet.readInt32LE(offset)), [-1, -2147483647, -2147483647]);
   } finally { closeSync(fd); }
 });
 
@@ -27,6 +29,7 @@ test('stock starter comparison includes condition loss and leaves the trader dia
     const stock = readEarnStock('.local/unpacker');
     assert.equal(stock.report.trader, 'esc_m_trader');
     assert.equal(stock.report.traderProfile, 'esc_2_12_stalker_trader');
+    assert.equal(stock.report.traderInfiniteMoney, true);
     assert.equal(stock.report.worker.optimisticSpecifiedKitWithAmmo, 2572);
     assert.equal(stock.report.worker.reachesFare, false);
     assert.equal(stock.report.ordinary.selectedPoints, stock.report.ordinary.pointBudget);
@@ -43,12 +46,15 @@ test('stock starter comparison includes condition loss and leaves the trader dia
     assert.throws(() => renderTradeDialogue(Buffer.from('<xml/>')), /pinned stock/);
   });
 
-test('sale receipts require the exact balances, scope, authorized items, and visited endpoint', () => {
-  const sale = `${tag} sold 0 82 1000 7500 8500 1 2\n20 wpn_svt40\n21 wpn_pm\n`;
-  assert.deepEqual(parseEarnReceipt(sale, tag, true).items.map(row => row.id), [20, 21]);
+test('sale receipts require exact credit and infinite till balance, stock seller profile, and owned item IDs', () => {
+  const sale = `${tag} sold 0 82 1000 7500 8500 1 2 10000 10000 ${sidorovich.profile}\n20 wpn_svt40\n21 wpn_pm\n`;
+  const receipt = parseEarnReceipt(sale, tag, true);
+  assert.deepEqual(receipt.items.map(row => row.id), [20, 21]);
+  assert.deepEqual([receipt.sellerProfile, receipt.sellerBefore, receipt.sellerAfter], [sidorovich.profile, 10000, 10000]);
   assert.throws(() => parseEarnReceipt(sale, tag, false), /Invalid/);
   for (const bad of [sale.replace('8500', '8499'), sale.replace('8500 1', '8500 0'), sale.replace('21 wpn_pm', '20 wpn_pm'),
-    sale.replace('wpn_pm', 'device_pda_1'), sale.replace(tag, 'c'.repeat(32))]) {
+    sale.replace('wpn_pm', 'device_pda_1'), sale.replace(tag, 'c'.repeat(32)), sale.replace(sidorovich.profile, 'default'),
+    sale.replace('10000 10000', '10000 2500'), sale.replace('10000 10000', '7400 7400')]) {
     assert.throws(() => parseEarnReceipt(bad, tag, true), /Invalid/);
   }
   assert.throws(() => renderTradeDriver(tag, true, ['wpn_pm', 'wpn_pm']), /scope/);
@@ -58,6 +64,17 @@ test('sale receipts require the exact balances, scope, authorized items, and vis
   for (const name of ['ammo..bad', '../wpn_pm', 'wpn_pm\n', 'wpn_pm"', 'a'.repeat(81)]) {
     assert.throws(() => renderTradeDriver(tag, true, [name]), /scope/);
   }
+});
+
+test('scoped balance failures retain the quote and expected and observed account balances', () => {
+  const failure = `${tag} sale-balance-mismatch callback 0 82 1000 7500 8499 10000 2500\n`;
+  const error = parseEarnFailure(failure, tag);
+  assert.equal(error.message, 'sale-balance-mismatch');
+  assert.deepEqual(error.saleBalance, { stage: 'callback', actor: 0, seller: 82, quote: 7500, actorBefore: 1000, actorAfter: 8499,
+    expectedActorAfter: 8500, sellerBefore: 10000, sellerAfter: 2500, expectedSellerAfter: 10000 });
+  assert.equal(parseEarnFailure(failure, 'e'.repeat(32)), undefined);
+  assert.equal(parseEarnFailure(failure.replace('8499', 'bogus'), tag).message, 'Invalid stock trade failure evidence');
+  assert.equal(parseEarnFailure(`${tag} stock-trader-debt-blocks-trade\n`, tag).message, 'stock-trader-debt-blocks-trade');
 });
 
 test('only a new committed generation with script state can hand off a funded trade', () => {
@@ -71,7 +88,8 @@ test('only a new committed generation with script state can hand off a funded tr
     assert.throws(() => requireEarnedSave({ ...final, ...invalid }, loadedStem), /stock script state/);
 });
 
-for (const mode of ['quote', 'sold', 'starter-ammo', 'shortfall', 'no-visit', 'debt', 'blocked-item', 'wrong-owner', 'wrong-seller']) {
+for (const mode of ['quote', 'sold', 'starter-ammo', 'shortfall', 'no-visit', 'debt', 'blocked-item', 'wrong-owner', 'wrong-seller',
+  'wrong-profile', 'wrong-credit', 'changed-till', 'late-balance']) {
   test(`uses the scoped stock trade menu with ${mode}`, async () => {
     const lua = await Lua.create();
     try {
@@ -104,6 +122,7 @@ for (const mode of ['quote', 'sold', 'starter-ammo', 'shortfall', 'no-visit', 'd
           run_talk_dialog=function(_,who) assert(who==npc); talking=true; assert(trade_caption(nil,'dm_init_trader','0')=='st_trader_dialog_init') end}
         npc={id=function() return 82 end,alive=function() return true end,money=function() return trader_cash end,
           section=function() return mode=='wrong-seller' and 'stalker' or 'm_trader' end,
+          profile_name=function() return mode=='wrong-profile' and 'default' or 'esc_2_12_stalker_trader' end,
           position=actor.position,is_talk_enabled=function() return true end,is_talking=function() return false end}
         db={actor=actor}
         local function item(id,name,cost)
@@ -126,7 +145,10 @@ for (const mode of ['quote', 'sold', 'starter-ammo', 'shortfall', 'no-visit', 'd
         end}
         ui_inventory={UIInventory=stock,is_enabled=function() return true end}
         gui=setmetatable({mode='trade', CC={actor_trade_bag=bag,actor_trade=offer},IsShown=function() return shown end,
-          GetPartner=function() return npc end,Close=function() shown=false end,
+          GetPartner=function() return npc end,Close=function()
+            if shown and mode=='late-balance' then trader_cash=trader_cash+1 end
+            shown=false
+          end,
           player_trade_sell={IsEnabled=function() button_checks=button_checks+1; return button_checks>1 end},
           Cond_Move=function(_,obj,from,_,to) assert(from=='actor_trade_bag' and to=='actor_trade'); return mode~='blocked-item' end,
           Action_Move=function(_,obj,from)
@@ -137,10 +159,13 @@ for (const mode of ['quote', 'sold', 'starter-ammo', 'shortfall', 'no-visit', 'd
           end,
           TMode_Sell=function(self)
             assert(shown); sale_calls=sale_calls+1
+            local total=0
             for id in pairs(offer.indx_id) do
               local obj=objects[id]; assert(id~=22); self:On_Item_Exchange(actor,npc,obj)
-              cash=cash+obj.cost; trader_cash=trader_cash-obj.cost
+              total=total+obj.cost
             end
+            cash=cash+total-(mode=='wrong-credit' and 1 or 0)
+            if mode=='changed-till' then trader_cash=trader_cash-total end
           end},{__index=stock})
         ui_inventory.GUI=gui
         dialogs_mlr={check_no_debt=function() return mode~='debt' end}
@@ -155,14 +180,20 @@ for (const mode of ['quote', 'sold', 'starter-ammo', 'shortfall', 'no-visit', 'd
         assert(loadstring(source))(); on_game_start()
         for i=1,10 do tick() end
         if mode=='sold' then
-          assert(sale_calls==1 and cash==8500 and not shown and files.proof:find(' sold 0 82 1000 7500 8500 1 2\n',1,true))
+          assert(sale_calls==1 and cash==8500 and trader_cash==10000 and not shown)
+          assert(files.proof:find(' sold 0 82 1000 7500 8500 1 2 10000 10000 esc_2_12_stalker_trader\n',1,true))
         elseif mode=='starter-ammo' then
-          assert(sale_calls==1 and cash==8131 and not shown and files.proof:find(' sold 0 82 1000 7131 8131 1 4\n',1,true))
+          assert(sale_calls==1 and cash==8131 and not shown)
+          assert(files.proof:find(' sold 0 82 1000 7131 8131 1 4 10000 10000 esc_2_12_stalker_trader\n',1,true))
           assert(files.proof:find('23 ammo_7.62x54_7h1\n24 ammo_7.62x54_7h1\n',1,true))
         elseif mode=='quote' or mode=='shortfall' then
           assert(sale_calls==0 and cash==1000 and not shown and files.proof:find(' '..mode..' ',1,true))
         elseif mode=='wrong-owner' then
           assert(sale_calls==1 and not files.proof)
+        elseif mode=='wrong-credit' or mode=='changed-till' or mode=='late-balance' then
+          local stage=mode=='late-balance' and 'close' or 'callback'
+          local suffix=string.format(' sale-balance-mismatch %s 0 82 1000 7500 %d 10000 %d\n',stage,cash,trader_cash)
+          assert(sale_calls==1 and not files.proof and files.error==tag..suffix)
         else
           assert(sale_calls==0 and cash==1000 and not files.proof and files.error)
         end
