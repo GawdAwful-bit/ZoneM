@@ -30,6 +30,21 @@ node harness/worker-footprint.mjs --live --loading-draw --source .local/dx113-so
 
 The report's `comparison.warp-load-skip.loadingDraw` contains `fresh` and `restore` comparisons from the respective closed logs. Each must have an eligible control draw repeated in a matching load and omitted device attempts in the candidate while retaining its initial eligible draw. The checker requires both offscreen workers to reach steady simulation and close normally, and it verifies that each load-draw log belongs to the owned native PID. The report also retains per-boot counts and memory deltas against `warp-load-control`. A valid draw count measures skipped frame attempts. Sampled process memory and the gameplay assertions provide separate evidence.
 
+## Focused detail-graphics comparison
+
+`--detail-graphics` is reserved for CI run `53158535610` at commit `dd5935b`. The worker archive matched the GitHub artifact SHA-256. The driver requires executable SHA-256 `0E5B08532104F1DCF0C8B866B8117C1486A4A2FC0C02DBC627C02ADAA43D4AEE` for both the input and staged copy. The loading-draw and fog comparisons keep their existing build pins.
+
+Use the directory containing the verified `AnomalyDX11.exe` and `License.txt` for `--build` once the pin is filled.
+
+```powershell
+$env:TEMP=$env:TMP='E:\ZoneM\.local\temp98'
+node harness/worker-footprint.mjs --live --detail-graphics --source .local/dx113-source --build .local/worker-detail-53158535610 --out .local/worker-footprint-53158535610
+```
+
+`warp-detail-control` and `warp-detail-skip` run only that pair, with `ZONEM_WORKER_NO_DETAILS` set to `0` and `1` respectively. Both keep the baseline target size, shadow meshes, reduced precache and stock fog. `comparison.warp-detail-skip.detailGraphics` contains separate `fresh` and `restore` comparisons. For each boot, the checker verifies the log's native PID, matching detail loads, measured allocation in the control, and the recorded bypass in the candidate. The native save and cold restore assertions and the existing offscreen readiness checks also apply to each profile. The report preserves per-boot memory sampling and uses the detail control as the memory reference.
+
+CoP's dedicated device loop separates frame updates from renderer dispatch. xrRazom loads detail assets through R4, separately from CPU collision and game objects. Pinned Monolith's empty detail manager skips decorative render work and leaves the other world resources available. These differences are why the footprint comparison checks both the renderer allocation records and the native gameplay scenario. [Detail graphics reference audit](worker-detail-graphics.md#reference-path-and-safety-boundary)
+
 ## Evidence and stop conditions
 
 The driver uses one PowerShell sampler and two instrumented native boot handles per profile. At approximately 500 ms intervals it measures private bytes and working set for the exact owned executable and process creation time. It does not enumerate other games. Sampling records startup, the first observed native population, combat and shutdown when a sample is available during that phase. A short phase can finish between samples. Peaks are sampled bounds, and process memory includes ordinary allocations beyond the DX11 resources. The report compares mesh omission with `warp`, the smaller target with `warp-mesh`, and optional fog bypass with `warp`.
@@ -47,5 +62,7 @@ The storage guard checks free space before staging and at short intervals during
 `node --test test/worker-footprint.test.mjs test/worker-offscreen.test.mjs test/worker-precache.test.mjs test/worker-renderer-fog.test.mjs test/worker-fast-geometry.test.mjs` passed 13 tests. The private sampler was also exercised against an owned PowerShell process. No game was launched while adding the driver. Native memory and both boot results remain to be measured with the command above.
 
 The loading-draw follow-up passed 16 offline tests, including both build pins, profile isolation, owned PID matching and distinct closed log fixtures for fresh and restore. The supplied build compiled in CI. Native frame counts and footprint deltas for the focused pair remain pending.
+
+Nine focused offline tests passed for the detail-graphics follow-up and existing comparisons. The checks cover the verified build pin, profile isolation, native PID matching and separate fresh and restore resource comparisons. Native detail allocation and memory evidence for the focused pair remain pending.
 
 Before follow-ups, recheck both multiplayer references and pinned Monolith under [AGENTS.md](../AGENTS.md). Keep the worker assets, executable, license and native evidence in the disposable private roots.

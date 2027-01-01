@@ -8,6 +8,7 @@ import { loadGeometry } from '../src/geometry.mjs';
 import { createPopulation } from '../src/population.mjs';
 import { connectSimulation } from '../src/simulation.mjs';
 import { checkSchedule, copyFixture } from './native-duel.mjs';
+import { finishGunmanPose, stageGunmanPose } from './gunman-range-pose.mjs';
 
 const level = 'l01_escape';
 const npcId = (row) => Number(/^e(\d{1,5})_\d+$/.exec(row?.id)?.[1]);
@@ -240,7 +241,7 @@ function populationProbe(dir) {
   };
 }
 
-async function measure({ worker, link, npc, lane, seconds, cameraMin, trial, signal, controlled, peerVision }) {
+async function measure({ worker, link, npc, lane, seconds, cameraMin, trial, signal, controlled, peerVision, poseEpoch }) {
   const { pose, range } = lane;
   const source = npcId(npc);
   let proxy, ack, newest, newestAt, bulletSerial = 0, impactSerial = 0;
@@ -318,6 +319,7 @@ async function measure({ worker, link, npc, lane, seconds, cameraMin, trial, sig
       await delay(100, undefined, { signal });
     }
   } finally {
+    if (poseEpoch) trial.proxyPose = await finishGunmanPose(worker.dir, poseEpoch, proxy?.id, bullets, signal);
     link.leave(pose.id);
     Object.assign(trial, gunmanEvidence({ range, source, frames, bullets, strikes, cameraMin }));
     trial.aimDiagnostics = summarizeAimDiagnostics({ range, source, proxy: proxy?.id, bullets, impacts, strikes, cameraMin });
@@ -327,7 +329,7 @@ async function measure({ worker, link, npc, lane, seconds, cameraMin, trial, sig
 
 export async function runGunmanRange({ live, source: sourcePath, checkpoint: checkpointPath, root: rootPath, geometry,
   spawn, distances = '12,30,55', seconds = '24', npc, section, 'camera-min': cameraMin = '0', 'peer-vision': peerVision = false,
-  controlled = false, repeat = controlled ? '2' : '1', 'active-objects': activeObjects = false } = {}, interrupt) {
+  controlled = false, repeat = controlled ? '2' : '1', 'active-objects': activeObjects = false, 'proxy-pose': proxyPose = false } = {}, interrupt) {
   if (live !== true || ![sourcePath, checkpointPath, rootPath, geometry, spawn].every((p) => typeof p === 'string' && /^[a-z]:[\\/]/i.test(p)))
     throw Error('Use --live --source STOPPED_WORKER --checkpoint STOPPED_WORKER --root NEW_DIR --geometry CORDON --spawn STOCK_ALL_SPAWN');
   if (process.platform !== 'win32') throw Error('The native range probe requires Windows');
@@ -373,7 +375,15 @@ export async function runGunmanRange({ live, source: sourcePath, checkpoint: che
       const scripts = join(game, 'gamedata', 'scripts');
       mkdirSync(scripts, { recursive: true });
       copyFileSync(new URL('./gunman-range.script', import.meta.url), join(scripts, 'zonem_gunman_range.script'), constants.COPYFILE_EXCL);
-      const options = { level, persist: true, spawnPath: spawn, peerVision, authorizeBoot: () => !signal.aborted };
+      let poseEpoch;
+      const options = { level, persist: true, spawnPath: spawn, peerVision, authorizeBoot: ({ epoch }) => {
+        if (signal.aborted) return false;
+        if (proxyPose) {
+          stageGunmanPose(game, epoch);
+          poseEpoch = epoch;
+        }
+        return true;
+      } };
       const worker = controlled ? await startControlledWorker(game, options, activeObjects) : await startWorker(game, options);
       let link;
       try {
@@ -398,7 +408,7 @@ export async function runGunmanRange({ live, source: sourcePath, checkpoint: che
         if (!target) throw Error(`No matching undistracted stock gunman for the ${range} m lane`);
         report.plan = plan;
         await measure({ worker, link, npc: target, lane: plan.lanes[lane], seconds: +seconds, cameraMin: +cameraMin, trial, signal,
-          controlled, peerVision });
+          controlled, peerVision, poseEpoch });
       } catch (error) {
         trial.error = error.message;
         throw error;
@@ -435,7 +445,8 @@ if (import.meta.main) {
     const { values } = parseArgs({ options: { live: { type: 'boolean' }, source: { type: 'string' }, checkpoint: { type: 'string' },
       root: { type: 'string' }, geometry: { type: 'string' }, spawn: { type: 'string' }, distances: { type: 'string' },
       seconds: { type: 'string' }, npc: { type: 'string' }, section: { type: 'string' }, 'camera-min': { type: 'string' },
-      'peer-vision': { type: 'boolean' }, controlled: { type: 'boolean' }, repeat: { type: 'string' }, 'active-objects': { type: 'boolean' } } });
+      'peer-vision': { type: 'boolean' }, controlled: { type: 'boolean' }, repeat: { type: 'string' }, 'active-objects': { type: 'boolean' },
+      'proxy-pose': { type: 'boolean' } } });
     const report = await runGunmanRange(values, controller.signal);
     console.log(JSON.stringify(report.trials.map(({ range, repeat, outcome, aimed, routed }) => ({ range, repeat, outcome, aimed, routed }))));
   } catch (error) { console.error(error.message); process.exitCode = 1; }

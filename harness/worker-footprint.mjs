@@ -16,6 +16,8 @@ import { marker as loadDrawMarker } from '../native/worker-load-draw.mjs';
 import { marker as offscreenMarker } from '../native/worker-offscreen.mjs';
 import { marker as precacheMarker } from '../native/worker-precache.mjs';
 import { marker as softwareMarker } from '../native/worker-software.mjs';
+import { marker as detailGraphicsMarker } from './worker-detail-graphics-patch.mjs';
+import { compareWorkerDetailGraphics,readWorkerDetailGraphics } from './worker-detail-graphics.mjs';
 import { compareFastGeometry } from './worker-fast-geometry.mjs';
 import { compareWorkerLoadDraw,readWorkerLoadDraw } from './worker-load-draw.mjs';
 import { analyzeWorkerOffscreen } from './worker-offscreen.mjs';
@@ -26,6 +28,8 @@ const temp = join(local,'temp98');
 const engineExe = 'AnomalyDX11.exe';
 const baselineBuild = { id:'53139429043',sha256:'2FA2B347E2F55B1B5D6B8F3219B357400C3D41B29F51181497B0EEF1BEA915C9' };
 const loadDrawBuild = { id:'53154018543',sha256:'1ED0F03403BB745FDAE57081C6392935A4DEAA967516A70BB2410527344A4E4C' };
+// Use only the verified executable hash from run 53158535610 at dd5935b.
+const detailGraphicsBuild = { id:'53158535610',sha256:'0E5B08532104F1DCF0C8B866B8117C1486A4A2FC0C02DBC627C02ADAA43D4AEE' };
 const samplerPath = fileURLToPath(new URL('./worker-footprint-sample.ps1',import.meta.url));
 const nativeSave = fileURLToPath(new URL('./native-save.mjs',import.meta.url));
 const adapter = new URL('./worker-footprint-worker.mjs',import.meta.url).href;
@@ -35,7 +39,7 @@ const reserve = { system:8n*GiB,temp:GiB,output:2n*GiB };
 const entry = (path)=>lstatSync(path,{throwIfNoEntry:false});
 const reportNames=['fresh','restore'];
 const maxSamples = 1000;
-const evidenceTags = [fogMarker,geometryMarker,offscreenMarker,precacheMarker,softwareMarker,loadDrawMarker,
+const evidenceTags = [fogMarker,geometryMarker,offscreenMarker,precacheMarker,softwareMarker,loadDrawMarker,detailGraphicsMarker,
   '[x-ray]: Starting Main Loop','ZoneM worker: steady-state scene drawing and presentation disabled'];
 
 function workerEnvironment(extra={}) {
@@ -43,17 +47,24 @@ function workerEnvironment(extra={}) {
     !/^(?:ZONEM_|ZM_FOOTPRINT_|TEMP$|TMP$)/i.test(key))),...extra,TEMP:temp,TMP:temp };
 }
 
-export function workerFootprintProfiles(fogBypass=false,{ loadingDraw=false }={}) {
+export function workerFootprintProfiles(fogBypass=false,{ loadingDraw=false,detailGraphics=false }={}) {
+  if ([fogBypass,loadingDraw,detailGraphics].filter(Boolean).length>1)
+    throw Error('Choose one of --loading-draw, --detail-graphics or --fog-bypass for their respective pinned builds');
   const base={
     ZONEM_WORKER_SOFTWARE:'1',ZONEM_WORKER_OFFSCREEN:'1',ZONEM_WORKER_PRECACHE:'1',
     ZONEM_WORKER_DX11_PROBE:'1',ZONEM_WORKER_NO_FAST_GEOMETRY:'0',ZONEM_WORKER_SMALL_SURFACE:'0',
     ZONEM_WORKER_NO_FOG_VOLUMES:'0',ZONEM_SHOW_WORKER:'0',
   };
   if (loadingDraw) {
-    if (fogBypass) throw Error('Choose --loading-draw or --fog-bypass for their respective pinned builds');
     return [
       { name:'warp-load-control',env:{...base,ZONEM_WORKER_LOAD_DRAW:'0'} },
       { name:'warp-load-skip',env:{...base,ZONEM_WORKER_LOAD_DRAW:'1'} },
+    ];
+  }
+  if (detailGraphics) {
+    return [
+      { name:'warp-detail-control',env:{...base,ZONEM_WORKER_NO_DETAILS:'0'} },
+      { name:'warp-detail-skip',env:{...base,ZONEM_WORKER_NO_DETAILS:'1'} },
     ];
   }
   return [
@@ -64,8 +75,9 @@ export function workerFootprintProfiles(fogBypass=false,{ loadingDraw=false }={}
   ];
 }
 
-export function workerFootprintPlan({ fogBypass=false,loadingDraw=false }={}) {
-  return { ...(loadingDraw ? loadDrawBuild : baselineBuild),profiles:workerFootprintProfiles(fogBypass,{loadingDraw}) };
+export function workerFootprintPlan({ fogBypass=false,loadingDraw=false,detailGraphics=false }={}) {
+  const selected=loadingDraw ? loadDrawBuild : detailGraphics ? detailGraphicsBuild : baselineBuild;
+  return { ...selected,profiles:workerFootprintProfiles(fogBypass,{loadingDraw,detailGraphics}) };
 }
 
 export function measureFootprintStorage(paths,stat=statfsSync) {
@@ -149,21 +161,33 @@ export function verifyFootprintLog(text,profile,pid) {
   const loadDraw=profile.env.ZONEM_WORKER_LOAD_DRAW;
   const loadingDraw=loadDraw===undefined ? undefined : readWorkerLoadDraw(text,loadDraw==='1' ? 'skip' : 'control');
   if (loadingDraw) assert.equal(loadingDraw.pid,pid,'Loading draw markers must match the owned native boot');
+  const noDetails=profile.env.ZONEM_WORKER_NO_DETAILS;
+  const detailGraphics=noDetails===undefined ? undefined : readWorkerDetailGraphics(text,noDetails==='1' ? 'skip' : 'control');
+  if (detailGraphics) assert.equal(detailGraphics.pid,pid,'Detail graphics markers must match the owned native boot');
   return { featureLevel:offscreen.featureLevel,smallSurface:offscreen.smallSurface,targets:offscreen.targets,
-    reducedDeviceTicks:precache.plans.reduce((sum,p)=>sum+p.cpu,0),fog:fog[0],...(loadingDraw && {loadingDraw}) };
+    reducedDeviceTicks:precache.plans.reduce((sum,p)=>sum+p.cpu,0),fog:fog[0],
+    ...(loadingDraw && {loadingDraw}),...(detailGraphics && {detailGraphics}) };
 }
 
-export async function compareFootprintLoadDraw(controlOutput,skipOutput) {
+async function compareBootLogs(controlOutput,skipOutput,compare,label) {
   const comparisons={};
   for (const name of reportNames) {
     try {
       const [control,skip]=await Promise.all([readLog(controlOutput,name),readLog(skipOutput,name)]);
-      comparisons[name]=compareWorkerLoadDraw(control,skip);
+      comparisons[name]=compare(control,skip);
     } catch (error) {
-      throw Error('Loading draw '+name+' comparison failed: '+error.message,{cause:error});
+      throw Error(label+' '+name+' comparison failed: '+error.message,{cause:error});
     }
   }
   return comparisons;
+}
+
+export function compareFootprintLoadDraw(controlOutput,skipOutput) {
+  return compareBootLogs(controlOutput,skipOutput,compareWorkerLoadDraw,'Loading draw');
+}
+
+export function compareFootprintDetailGraphics(controlOutput,skipOutput) {
+  return compareBootLogs(controlOutput,skipOutput,compareWorkerDetailGraphics,'Detail graphics');
 }
 
 function sampler() {
@@ -346,11 +370,12 @@ function memoryDeltas(base,run) {
 }
 
 export async function runWorkerFootprint({
-  live,source,build,destination,fogBypass=false,loadingDraw=false,signal,progress=()=>{},
+  live,source,build,destination,fogBypass=false,loadingDraw=false,detailGraphics=false,signal,progress=()=>{},
 } = {}) {
   if (process.platform!=='win32' || live!==true || !source || !build || !destination)
     throw Error('Use --live on Windows with a stopped source, verified binary directory and fresh output');
-  const plan=workerFootprintPlan({fogBypass,loadingDraw});
+  const plan=workerFootprintPlan({fogBypass,loadingDraw,detailGraphics});
+  if (!/^[A-F0-9]{64}$/.test(plan.sha256??'')) throw Error('Verified executable SHA-256 is pending for build '+plan.id);
   const referenceProfile=plan.profiles[0].name;
   const game=resolve(source),binary=resolve(build),root=resolve(destination);
   for (const path of [game,binary,root,temp]) checkPath(path);
@@ -427,6 +452,9 @@ export async function runWorkerFootprint({
         if (profile.env.ZONEM_WORKER_LOAD_DRAW==='1') {
           comparison.loadingDraw=await compareFootprintLoadDraw(join(root,referenceProfile),join(root,profile.name));
         }
+        if (profile.env.ZONEM_WORKER_NO_DETAILS==='1') {
+          comparison.detailGraphics=await compareFootprintDetailGraphics(join(root,referenceProfile),join(root,profile.name));
+        }
         const baseline=profile.name==='warp-mesh-640' ? report.runs[1] : report.runs[0];
         comparison.memoryReference=baseline.name;
         comparison.memoryDeltas=memoryDeltas(baseline,run);
@@ -447,7 +475,7 @@ export async function runWorkerFootprint({
 if (import.meta.main) {
   const {values}=parseArgs({options:{
     live:{type:'boolean'},source:{type:'string'},build:{type:'string'},out:{type:'string'},
-    'fog-bypass':{type:'boolean'},'loading-draw':{type:'boolean'},
+    'fog-bypass':{type:'boolean'},'loading-draw':{type:'boolean'},'detail-graphics':{type:'boolean'},
   }});
   const stop=new AbortController();
   const cancel=()=>stop.abort(Error('Private footprint run interrupted'));
@@ -455,7 +483,8 @@ if (import.meta.main) {
   process.on('SIGTERM',cancel);
   try {
     const result=await runWorkerFootprint({live:values.live,source:values.source,build:values.build,destination:values.out,
-      fogBypass:values['fog-bypass'],loadingDraw:values['loading-draw'],signal:stop.signal,progress:console.log});
+      fogBypass:values['fog-bypass'],loadingDraw:values['loading-draw'],detailGraphics:values['detail-graphics'],
+      signal:stop.signal,progress:console.log});
     console.log('Evidence written to '+join(result.root,'worker-footprint.json'));
   } finally {
     process.off('SIGINT',cancel);

@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os';
 import { join,relative,resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { compareFootprintLoadDraw,measureFootprintStorage,recordFootprintSample,verifyFootprintLog,
-  workerFootprintPlan,workerFootprintProfiles } from '../harness/worker-footprint.mjs';
+import { compareFootprintDetailGraphics,compareFootprintLoadDraw,measureFootprintStorage,recordFootprintSample,
+  runWorkerFootprint,verifyFootprintLog,workerFootprintPlan,workerFootprintProfiles } from '../harness/worker-footprint.mjs';
+import { marker as detail } from '../harness/worker-detail-graphics-patch.mjs';
 import { compareFastGeometry } from '../harness/worker-fast-geometry.mjs';
 import { enginePin } from '../native/worker-mode.mjs';
 import { marker as fog } from '../native/worker-renderer-fog.mjs';
@@ -17,7 +18,7 @@ import { marker as precache } from '../native/worker-precache.mjs';
 import { marker as software } from '../native/worker-software.mjs';
 
 const GiB=1024n**3n;
-function trace({ small=false,omit=false,fogDisabled=false,fogConfigured=true,loadingDraw }={}) {
+function trace({ small=false,omit=false,fogDisabled=false,fogConfigured=true,loadingDraw,detailGraphics }={}) {
   return [
     `${offscreen} ${enginePin} capability-skipped`,
     `${software} ${enginePin} warp device-created software B100`,
@@ -28,6 +29,7 @@ function trace({ small=false,omit=false,fogDisabled=false,fogConfigured=true,loa
     '* [x-ray]: Starting Main Loop',
     `${offscreen} ${enginePin} frame-end`,
     ...(loadingDraw ? [`${loadDraw} ${enginePin} ${loadingDraw}`] : []),
+    ...(detailGraphics ? [`${detail} ${enginePin} ${detailGraphics}`] : []),
     `${precache} ${enginePin} bypass plan 1 0 0 3`,
     `${precache} ${enginePin} bypass device 1 1 3 2`,
     `${precache} ${enginePin} bypass cpu 1 2 2 1`,
@@ -102,6 +104,53 @@ test('footprint loads both closed log pairs and requires separate fresh and rest
   assert.equal(result.restore.skip.pid,54);
   write(skip,'restore','54 skip 1 3 3 0 0 1 2');
   await assert.rejects(compareFootprintLoadDraw(control,skip),/restore comparison failed: No corresponding/);
+});
+
+test('focused detail graphics selects the verified executable and isolates detail graphics',async()=>{
+  const prior=workerFootprintPlan();
+  const plan=workerFootprintPlan({detailGraphics:true});
+  assert.equal(plan.id,'53158535610');
+  assert.deepEqual(plan.profiles,[
+    {name:'warp-detail-control',env:{...prior.profiles[0].env,ZONEM_WORKER_NO_DETAILS:'0'}},
+    {name:'warp-detail-skip',env:{...prior.profiles[0].env,ZONEM_WORKER_NO_DETAILS:'1'}},
+  ]);
+  assert.ok([prior,workerFootprintPlan({loadingDraw:true}),workerFootprintPlan({fogBypass:true})].every(
+    item=>item.profiles.every(profile=>!Object.hasOwn(profile.env,'ZONEM_WORKER_NO_DETAILS'))));
+  for (const other of [{loadingDraw:true},{fogBypass:true}]) {
+    assert.throws(()=>workerFootprintPlan({detailGraphics:true,...other}),/respective pinned builds/);
+  }
+  assert.equal(plan.sha256,'0E5B08532104F1DCF0C8B866B8117C1486A4A2FC0C02DBC627C02ADAA43D4AEE');
+  const [control,skip]=plan.profiles;
+  const log=trace({detailGraphics:'71 control 1 1 0 12 720000 8 522240 8'});
+  assert.equal(verifyFootprintLog(log,control,71).detailGraphics.loads[0].bufferBytes,'522240');
+  assert.throws(()=>verifyFootprintLog(log,control,72),/owned native boot/);
+  assert.throws(()=>verifyFootprintLog(log,skip,71),/mixed detail graphics trace/);
+  assert.throws(()=>verifyFootprintLog(trace(),control,71),/No completed detail graphics/);
+});
+
+test('detail graphics pairs verify fresh and restore allocations from separate closed logs',async(t)=>{
+  const parent=realpathSync.native(tmpdir());
+  const root=mkdtempSync(join(parent,'worker-detail-footprint-test-'));
+  t.after(()=>{
+    const path=realpathSync.native(root);
+    assert.match(relative(parent,path),/^worker-detail-footprint-test-[A-Za-z0-9]+$/);
+    rmSync(path,{recursive:true,force:true,maxRetries:3});
+  });
+  const control=join(root,'control'),skip=join(root,'skip');
+  mkdirSync(control);
+  mkdirSync(skip);
+  const write=(directory,boot,detailGraphics)=>writeFileSync(join(directory,boot+'.log'),trace({detailGraphics}));
+  write(control,'fresh','71 control 1 1 0 12 720000 8 522240 8');
+  write(skip,'fresh','72 skip 1 1 1 0 0 0 0 0');
+  write(control,'restore','73 control 1 1 0 11 710000 8 522240 8');
+  await assert.rejects(compareFootprintDetailGraphics(control,skip),/Detail graphics restore comparison failed/);
+  write(skip,'restore','74 skip 1 1 1 0 0 0 0 0');
+  const result=await compareFootprintDetailGraphics(control,skip);
+  assert.equal(result.fresh.loads[0].instanceBufferBytesOmitted,'522240');
+  assert.equal(result.restore.loads[0].slotBytesOmitted,'710000');
+  assert.equal(result.restore.skip.pid,74);
+  write(skip,'restore','74 skip 1 1 0 11 710000 8 522240 8');
+  await assert.rejects(compareFootprintDetailGraphics(control,skip),/restore comparison failed: Missing complete control allocation or detail bypass/);
 });
 
 test('system guard stops at or below eight GiB and needs valid volume evidence',()=>{

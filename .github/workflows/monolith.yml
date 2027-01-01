@@ -67,6 +67,9 @@ jobs:
       - name: Trace stock aim and dispersion on request
         if: matrix.mode == 'worker'
         run: node native/worker-aim-trace.mjs engine --apply
+      - name: Correlate native AI prediction with gunman shots on request
+        if: matrix.mode == 'worker'
+        run: node native/worker-sight-trace.mjs engine --apply
       - name: Add opt-in startup markers to the diagnostic worker only
         if: matrix.mode == 'traced'
         run: node native/renderer-worker.mjs engine worker --apply
