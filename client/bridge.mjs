@@ -301,7 +301,10 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     session.send({type:'playtestAck', request:pendingMod, ok:text.endsWith(' ok')});
     clearMod();
   }
+  let lastMoveSeq = 0, previousPlacement;
   function resetScene() {
+    lastMoveSeq = 0;
+    previousPlacement = undefined;
     stopUI();
     clearMod();
     connection = randomUUID();
@@ -416,6 +419,8 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
     clearMod();
     if (loading) rmSync(transferFile, { force: true });
     serverLevel = loading = pendingTravel = undefined;
+    lastMoveSeq = 0;
+    previousPlacement = undefined;
     stashScope = undefined;
     stash?.reset();
     scene = connection = lastScene = undefined;
@@ -455,7 +460,18 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
       )
         throw Error('Invalid server placement');
       if (msg.type === 'correction') {
-        if (!correction && !loading && p.level === actor.level) place(p);
+        if (!loading && p.level === actor.level) {
+          // Several predicted moves may already be in flight when the first
+          // correction arrives. Their replies can outlive the native place ACK.
+          const seq = msg.rejectedSeq;
+          const stamped = Number.isSafeInteger(seq) && seq > 0 && seq <= lastMoveSeq;
+          const duplicate = stamped && previousPlacement && seq <= previousPlacement.through &&
+            ['level','x','y','z','yaw'].every(key => previousPlacement.pose[key] === p[key]);
+          if (!duplicate && (!correction || (stamped && previousPlacement))) {
+            place(p);
+            previousPlacement = stamped ? { through: lastMoveSeq, pose: p } : undefined;
+          }
+        }
       } else {
         serverLevel = p.level;
         pendingTravel = undefined;
@@ -598,6 +614,7 @@ export function startBridge(directory, config, { onEvent = () => {}, onError = c
       }
     } else if (ready) {
       const { seq, x, y, z, yaw } = actor;
+      lastMoveSeq = seq;
       session.send({ type: 'move', seq, x, y, z, yaw, flags: actor.flags });
       nativePoll();
     }

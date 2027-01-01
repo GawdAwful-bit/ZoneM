@@ -498,14 +498,14 @@ export async function startServer({
         if (scene?.down(player.pose.id) && validPosition(m)) {
           const p = player.pose;
           if (Math.hypot(m.x - p.x, m.y - p.y, m.z - p.z) > 0.45)
-            return send({ type: 'correction', pose: p });
+            return send({ type: 'correction', pose: p, rejectedSeq: Number.isSafeInteger(m.seq) ? m.seq : undefined });
           Object.assign(m, { x: p.x, y: p.y, z: p.z, flags: (p.flags ?? 0) | 1 });
         }
         const code = move(player, m, now, player.noclip ? undefined : geometryFor(player.pose.level), player.noclip === true);
         if (playtest && (code === 'TOO_FAST' || code === 'OBSTRUCTED')) {
           if (zones && (portals??{enteringChanger}).enteringChanger(player.pose, m)) return;
           metrics.rejected++;
-          send({ type: 'correction', pose: player.pose });
+          send({ type: 'correction', pose: player.pose, rejectedSeq: m.seq });
           return;
         }
         if (code) return reject(code);

@@ -49,7 +49,7 @@ test(
         { ...invite, run: 'one', build: PLAYTEST, ...options },
         { level, x: 1, y: 2, z: 3, yaw: 0 },
         (m) => {
-          if (m.type === 'correction') correction.resolve(m.pose);
+          if (m.type === 'correction') correction.resolve(m);
           first.resolve(m);
         },
         (e) => first.reject(e),
@@ -67,7 +67,8 @@ test(
     const x = first.spawn.x + 0.5;
     conn.send({ ...first.spawn, type: 'move', seq: 1, x });
     conn.send({ ...first.spawn, type: 'move', seq: 2, x: x + 500 });
-    assert.equal((await correction).x, x);
+    assert.equal((await correction).pose.x, x);
+    assert.equal((await correction).rejectedSeq, 2);
     conn.close();
     while (server.stats().online) await sleep(10);
     const resumed = await open();
