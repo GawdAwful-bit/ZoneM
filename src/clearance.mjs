@@ -12,6 +12,8 @@ const CLEARANCE_RADIUS = RADIUS - SKIN;
 const WALL_RADIUS = RADIUS - 0.025;
 // CPHSimpleCharacter uses a smaller cylinder and head sphere above its wheel.
 const BODY_RADIUS = RADIUS / 1.20 - SKIN;
+// Preserve the configured standing/crouching headroom when narrowing the sweep.
+const HEAD_OFFSET = BODY_RADIUS + SKIN;
 const HEIGHTS = Object.freeze({ standing: 1.80, crouch: 1.34 });
 const WALKABLE_NORMAL_Y = Math.SQRT1_2;
 const STEP_HEIGHT = 0.30;
@@ -83,8 +85,8 @@ function edgesNear(first, second, radiusSquared) {
 function coreSweep(from, to, height, lift = 0) {
   const bottomFrom = [from.x, from.y + RADIUS + lift, from.z];
   const bottomTo = [to.x, to.y + RADIUS + lift, to.z];
-  const topFrom = [from.x, from.y + height - RADIUS, from.z];
-  const topTo = [to.x, to.y + height - RADIUS, to.z];
+  const topFrom = [from.x, from.y + height - HEAD_OFFSET, from.z];
+  const topTo = [to.x, to.y + height - HEAD_OFFSET, to.z];
   if (from.x === to.x && from.z === to.z) {
     const bottom = from.y <= to.y ? bottomFrom : bottomTo;
     const top = from.y <= to.y ? topTo : topFrom;
