@@ -123,6 +123,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Verify [two simultaneous lethal shot attempts and one contested loot transfer](docs/lethal-pair.md) in two rendered Windows games. Both pistols debited one round. The shots were admitted 1.037 ms apart, followed by a single death and one acknowledged stalker patch.
 - [x] Audit [stock motion selections on all 120 creature models](docs/creature-clip-coverage.md). Use the stock lurker jump attack and preserve movement when a hit has no verified animation cycle. Only 42 models have a verified nonlethal cycle. Additive hit effects require separate engine support.
 - [x] Add an experimental [native additive hit effect](docs/attachment-hit-fx.md) for 43 stock models. Require a verified direction and matching lifetime before playing a reaction.
+- [x] Carry [stock impact direction](docs/creature-hit-fx-flow.md) through worker, scene, bridge and renderer, matching the latest counter for that creature. The [native binding compiled](https://github.com/GawdAwful-bit/ZoneM/actions/runs/53139429043). Verify the blend during a real two-client engagement.
 - [ ] Verify additional creature families. Match attack and corpse poses to host motion, including terrain.
 - [x] Verify that a stock bandit can hit one player on the host and only that client takes native damage. [Experimental targeting](docs/targeting.md).
 - [x] Verify actual ranged return fire from a wounded bandit. Only the exposed game received a ballistic hit and lost health. [Targeting and limits](docs/targeting.md).

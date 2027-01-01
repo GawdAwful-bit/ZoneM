@@ -866,7 +866,7 @@ end
 local mutant_attack_clips = {chimera='jump_attack_0', lurker='jump_attack_1'}
 
 -- These verified cycles cover the current coarse impact and lethal handoff
--- cues. Stock directional hit FX require native PlayFX on the active gait.
+-- cues. Stock directional hit FX use the optional native additive binding.
 local lethal_impacts = {
     dog='critical_hit_torso_0', mutant_boar='critical_hit_head_0', flesh='critical_hit_torso_0',
     controller='critical_hit_torso_0', krovosos='critical_hit_torso_0', psysucker='critical_hit_torso_0'
@@ -874,6 +874,15 @@ local lethal_impacts = {
 
 local function mutant_impact_clip(t)
     return lethal_impacts[t.path:match("^monsters\\([^\\]+)\\")]
+end
+
+local function try_creature_hit_fx(body,side)
+    if side~='front' and side~='back' and side~='left' and side~='right' then return false end
+    local ok,played=pcall(function()
+        local play=body and body.play_creature_hit_fx
+        return type(play)=='function' and play(body,side)==true
+    end)
+    return ok and played==true
 end
 
 local function flinch(object,t,p,now,attack)
@@ -1003,6 +1012,7 @@ local function update_population(object, t, p, now)
     if hit then t.impact = impact end
     population_held(body, t, p)
     if transition or dt < 0 or horizontal + dy*dy > snap_distance_squared then
+        t.hit_fx=nil
         t.recover,t.resume,t.dying,t.fall=nil,nil,nil,nil
         t.start, t.moved_at, t.gait, t.clip = nil, nil, nil, nil
         t.motion_sample,t.period,t.window,t.turn = now,nil,nil,nil
@@ -1033,7 +1043,9 @@ local function update_population(object, t, p, now)
 
     if t.recover and now >= t.recover then clear_reaction(t) end
     local gait = t.resume or t.gait or "idle"
-    if hit and (t.kind ~= 'm' or mutant_impact_clip(t)) then
+    local additive=hit and t.kind=='m' and try_creature_hit_fx(body,p.impactSide)
+    if additive then t.hit_fx={serial=impact,side=p.impactSide,at=now} end
+    if hit and not additive and (t.kind ~= 'm' or mutant_impact_clip(t)) then
         -- Flinch wins a simultaneous attack, and may interrupt a shot.
         if not t.recover or t.reaction.kind ~= "hit" then flinch(object,t,p,now) end
     elseif serial and not t.recover then
@@ -1174,6 +1186,16 @@ function inspect_population()
             local r=t.reaction
             if r then rows[#rows]=rows[#rows]..string.format(" %d %s %d %.5f %d %s", r.serial,r.clip,r.length,r.peak,r.samples,t.dying and "dying" or t.dead and "dead" or t.recover and "hit" or t.gait or "idle") end
         end
+    end
+    table.sort(rows)
+    return rows
+end
+
+function inspect_creature_hit_fx()
+    local rows={}
+    for id,t in pairs(population) do
+        local fx=t.hit_fx
+        if fx then rows[#rows+1]=string.format('%s %.0f %s %.0f %s',id,fx.serial,fx.side,fx.at,t.path) end
     end
     table.sort(rows)
     return rows

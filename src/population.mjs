@@ -9,6 +9,7 @@ const maxFrameChars = 2 * 1024 * 1024;
 const idToken = /^[A-Za-z0-9_.:-]{1,96}$/;
 const sectionToken = /^[A-Za-z0-9_.-]{1,96}$/;
 const storyToken = /^story=(-|0|[1-9][0-9]{0,9}):([A-Za-z0-9_.-]{1,80})$/;
+const impactToken = /^hit=([1-9][0-9]{0,9}):(front|back|left|right)$/;
 const numberToken = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 const visualPath = /^[A-Za-z0-9_-]+(?:[\\/][A-Za-z0-9_-]+)*(?:\.ogf)?$/i;
 const cell = (value) => Math.floor(value / radius);
@@ -16,7 +17,7 @@ const cellKey = (x, z) => `${x}:${z}`;
 const validPoint = (pose) => pose && [pose.x, pose.y, pose.z].every(Number.isFinite);
 const validId = (id) => idToken.test(id) && id !== '-' && id !== 'actor';
 const hasTarget = ({ target }, rows) => target === '-' || target === 'actor' || rows.has(target);
-const observedFields = ['x', 'y', 'z', 'yaw', 'hp', 'kind', 'section', 'model', 'impact', 'attack', 'held'];
+const observedFields = ['x', 'y', 'z', 'yaw', 'hp', 'kind', 'section', 'model', 'impact', 'impactSide', 'attack', 'held'];
 const authorityFields = ['nativeStoryId', 'scriptStoryId', 'storyKey', 'migrationRevision'];
 
 function parseRow(line) {
@@ -31,6 +32,11 @@ function parseRow(line) {
     }
     if (story[2] !== '-') scriptStoryId = story[2];
   }
+  let directional;
+  if (fields.length > 11 && fields.at(-1).startsWith('hit=')) {
+    directional = impactToken.exec(fields.pop());
+    if (!directional) return;
+  }
   if (fields.length !== 11 && fields.length !== 12) return;
   const [prefix, id, sx, sy, sz, syaw, shp, kind, section, model, target, events] = fields;
   if (events!==undefined && !/^(?:[1-9][0-9]{0,9}|(?:0|[1-9][0-9]{0,9}):(?:[1-9][0-9]{0,9}|(?:0|[1-9][0-9]{0,9}):wpn_[a-z0-9_]{1,59}))$/.test(events)) return;
@@ -43,7 +49,9 @@ function parseRow(line) {
   if (!numbers.every((value) => numberToken.test(value))) return;
   const [x, y, z, yaw, hp] = numbers.map(Number);
   if (![x, y, z, yaw, hp].every(Number.isFinite) || Math.abs(yaw) > Math.PI + 0.000001 || hp < 0 || hp > 1) return;
+  if (directional && (kind !== 'm' || hp === 0 || directional[1] !== hit)) return;
   return Object.freeze({ id, x, y, z, yaw, hp, kind, section, model, target, ...(+hit && {impact:Number(hit)}), ...(+attack && {attack:Number(attack)}), ...(held && {held}),
+    ...(directional && { impactSide: directional[2] }),
     ...(nativeStoryId !== undefined && { nativeStoryId }), ...(scriptStoryId !== undefined && { scriptStoryId }) });
 }
 

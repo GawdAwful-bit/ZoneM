@@ -342,11 +342,32 @@ local function melee_state(npc)
         s==monster_state.eStateAttack_Attack_On_Run or s==monster_state.eStateBurerAttack_Melee)
 end
 
-local function worker_wounded(npc,amount)
+local function worker_impact_side(npc,direction,bone)
+    -- CEntity skips BI_NONE. CBaseMonster receives a signed bone and skips
+    -- negative elements and dead creatures before emitting this callback.
+    if not worker_number(bone,32767) or bone<0 or bone%1~=0 or not npc:alive() or not direction then return end
+    local x,y,z=direction.x,direction.y,direction.z
+    if not worker_number(x,2) or not worker_number(y,2) or not worker_number(z,2) or x*x+y*y+z*z<1e-12 then return end
+    -- Fvector::getH is the heading component of getHP used by HitSignal.
+    local yaw=direction:getH()
+    if not worker_number(yaw,2*math.pi) then return end
+    yaw=yaw%(2*math.pi)
+    if yaw>=math.pi/4 and yaw<=3*math.pi/4 then return 'left' end
+    if yaw>=3*math.pi/4 and yaw<=5*math.pi/4 then return 'back' end
+    if yaw>=5*math.pi/4 and yaw<=7*math.pi/4 then return 'right' end
+    return 'front'
+end
+
+local function worker_wounded(npc,amount,direction,bone)
     if not worker_in_zone() or not npc or not worker_number(amount,10000) or amount<=0 then return end
     if worker_id(npc) then
         local record=worker_records[npc:id()]
         record.impact=(record.impact or 0)+1
+        record.impact_side=nil
+        if record.kind=='m' and direction then
+            local ok,side=pcall(worker_impact_side,npc,direction,bone)
+            if ok then record.impact_side=side end
+        end
     end
 end
 
@@ -429,6 +450,7 @@ local function worker_sample(sim, engine_id)
         key = key, x = p.x, y = p.y, z = p.z, yaw = record.yaw or 0,
         hp = math.max(0, math.min(1, hp)), kind = record.kind, section = record.section,
         model = record.model, target = target, held = held, impact = record.impact, attack = record.attack,
+        impact_side = alive and hp > 0 and record.impact_side or nil,
         story = story_ok and story or nil,
         squad = squad_epoch and zonem_squad_publication.evidence(sim,engine_id,record.section,squad_enrollment,worker_story_token,targets) or nil,
     }
@@ -529,8 +551,10 @@ local function worker_step(now)
             end
         end)
         pcall(RegisterScriptCallback,'bullet_on_init', function(bullet) pcall(shot_fired,bullet) end)
-        RegisterScriptCallback('npc_on_hit_callback', worker_wounded)
-        RegisterScriptCallback('monster_on_hit_callback', worker_wounded)
+        RegisterScriptCallback('npc_on_hit_callback', function(npc,amount) worker_wounded(npc,amount) end)
+        RegisterScriptCallback('monster_on_hit_callback', function(npc,amount,direction,_,bone)
+            worker_wounded(npc,amount,direction,bone)
+        end)
         worker_callbacks = true
     end
 
@@ -554,8 +578,9 @@ local function worker_step(now)
     local lines = { string.format('%.0f', next_seq) .. (squad_epoch and ' squad-v1 '..squad_epoch or '') }
     for _, row in ipairs(rows) do
         local target = row.target == actor_id and 'actor' or identities[row.target] or '-'
-        local line = string.format('n %s %.4f %.4f %.4f %.8f %.5f %s %s %s %s',
-            row.key, row.x, row.y, row.z, row.yaw, row.hp, row.kind, row.section, row.model, target)
+        local hp = string.format('%.5f', row.hp)
+        local line = string.format('n %s %.4f %.4f %.4f %.8f %s %s %s %s %s',
+            row.key, row.x, row.y, row.z, row.yaw, hp, row.kind, row.section, row.model, target)
         if row.held then
             line = line .. ' ' .. (row.impact or 0) .. ':' .. (row.attack or 0) .. ':' .. row.held
         elseif row.attack then
@@ -563,6 +588,7 @@ local function worker_step(now)
         elseif row.impact then
             line = line .. ' ' .. row.impact
         end
+        if row.impact_side and hp ~= '0.00000' then line = line .. ' hit=' .. row.impact .. ':' .. row.impact_side end
         lines[#lines + 1] = line .. (row.story or '') .. (row.squad or '')
     end
     if not worker_publish(lines) then return false end

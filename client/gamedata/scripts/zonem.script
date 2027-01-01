@@ -1920,6 +1920,19 @@ do
     end
 end
 
+local function population_row(t)
+    local impact=tonumber(t[12])
+    if not impact or impact<0 or impact>9999999999 or impact%1~=0 then impact=0 end
+    local side
+    if t[8]=='m' and impact>0 and t[14]=='-' and t[15] and not t[16] then
+        local serial,value=t[15]:match('^hit=([1-9]%d*):([a-z]+)$')
+        if serial==t[12] and (value=='front' or value=='back' or value=='left' or value=='right') then side=value end
+    end
+    return {id=t[2],x=number(t[3]),y=number(t[4]),z=number(t[5]),yaw=number(t[6]),hp=number(t[7]),
+        kind=t[8],section=t[9],model=t[10],target=t[11],impact=impact,attack=number(t[13]) or 0,
+        held=t[14]~='-' and t[14] or nil,impactSide=side,aim=t[11]~='-'}
+end
+
 local scene_interval = 165
 local function native_step(lvl,now)
     if not supported_level(lvl) or not refreshed or read_file('link.txt',32)~='online' then
@@ -1967,7 +1980,7 @@ local function native_step(lvl,now)
         local t={}
         for v in line:gmatch('%S+') do t[#t+1]=v end
         if t[1]=='n' then
-            rows[#rows+1]={id=t[2],x=number(t[3]),y=number(t[4]),z=number(t[5]),yaw=number(t[6]),hp=number(t[7]),kind=t[8],section=t[9],model=t[10],target=t[11],impact=number(t[12]) or 0,attack=number(t[13]) or 0,held=t[14],aim=t[11]~='-'}
+            rows[#rows+1]=population_row(t)
         elseif t[1]=='b' then body={id=t[2],revision=number(t[3]),request=number(t[4])}
         elseif t[1]=='i' then items[#items+1]={token=t[2],section=t[3],count=number(t[4]),condition=number(t[5]),ammo=number(t[6])}
         elseif t[1]=='c' then outcome={seq=number(t[2]),token=t[3],ok=t[4]=='1'}
@@ -1991,7 +2004,8 @@ local function native_step(lvl,now)
     end
     if treatment then aid.spend(treatment) end
     nearest_body,aim_target=nil,nil
-    local aim=read_file('test.flag',1024) and read_file('aim.txt',64)
+    local diagnostics=read_file('test.flag',1024)
+    local aim=diagnostics and read_file('aim.txt',64)
     local origin,best=db.actor:position(),2.5^2
     for _,row in ipairs(rows) do
         local d2=(row.x-origin.x)^2+(row.y-origin.y)^2+(row.z-origin.z)^2
@@ -2004,6 +2018,10 @@ local function native_step(lvl,now)
     end
     update_loot(now,body,items,outcome)
     zonem_render.accept_population(rows,now)
+    if diagnostics=='creature-hit-fx' and zonem_render.inspect_creature_hit_fx then
+        local items=zonem_render.inspect_creature_hit_fx()
+        mark_receipt('creature-hit-fx.txt',table.concat(items,'\n')..'\nEND\n')
+    end
     replica_probe()
     drops_update(drops,now,tonumber(ack))
     native_food.step(data,now)

@@ -9,6 +9,7 @@ import { validPosition, validYaw, PLAYTEST } from '../src/world.mjs';
 
 const equipment=id=>typeof id==='string' && /^wpn_[a-z0-9_]{1,59}$/.test(id);
 const sceneID = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id);
+const impactSides = new Set(['front', 'back', 'left', 'right']);
 function readScene(data, connection) {
   if (data.length > 4096 || !data.endsWith('END\n')) return;
   const [header, ...lines] = data.trimEnd().split('\n');
@@ -47,7 +48,7 @@ function readScene(data, connection) {
   if (JSON.stringify(message).length <= 3900) return message;
 }
 
-function writeScene(frame, connection, pending, loot, vitals, pm, kits, stashRows) {
+export function writeScene(frame, connection, pending, loot, vitals, pm, kits, stashRows) {
   const lines = [
     [connection, frame?.ack ?? 0, frame?.down ? 1 : 0, frame?.revives ?? 0, frame?.recover ?? 0].join(' '),
   ];
@@ -89,9 +90,11 @@ function writeScene(frame, connection, pending, loot, vitals, pm, kits, stashRow
         (p.target && !sceneID(p.target)) || (p.attack!==undefined && (!Number.isSafeInteger(p.attack) || p.attack<0 || p.attack>9999999999)) || (p.impact !== undefined && (!Number.isSafeInteger(p.impact) || p.impact<0 || p.impact>9999999999))
       )
         throw Error('Invalid NPC identity');
-      lines.push(
-        ['n', p.id, p.x, p.y, p.z, p.yaw, p.hp, p.kind, p.section, p.model, p.target || '-', p.impact ?? 0,p.attack??0,...(equipment(p.held)?[p.held]:[])].join(' '),
-      );
+      const npc = ['n', p.id, p.x, p.y, p.z, p.yaw, p.hp, p.kind, p.section, p.model, p.target || '-', p.impact ?? 0, p.attack ?? 0];
+      if (p.kind === 'm' && p.hp > 0 && p.impact > 0 && impactSides.has(p.impactSide))
+        npc.push('-', `hit=${p.impact}:${p.impactSide}`);
+      else if (equipment(p.held)) npc.push(p.held);
+      lines.push(npc.join(' '));
     }
     for (const d of frame.drops) {
       if (
