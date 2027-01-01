@@ -26,8 +26,8 @@ test('instrumentation preserves native setters and fails closed on changed or du
     const variant = instrumentGunmanPose(targets,host,observer,epoch,true);
     assert.equal(staged.targets.includes('math.abs(actual.y - pos.y)'),false);
     const rule = variant.targets.match(/if (dx\*dx .*?) then/)[1];
-    const reassert=instrumentGunmanPose(targets,host,observer,epoch,false,true);
-    assert.match(reassert.targets,/npc:set_enable_movement_collision\(false\)\s+npc:set_npc_position\(pos\)/);
+    const reassert=staged;
+    assert.match(reassert.targets,/npc:set_enable_movement_collision\(false\)\s+pcall\(gunpose_correction, true\)\s+npc:set_npc_position\(pos\)/);
     assert.equal(reassert.targets.includes('math.abs(actual.y - pos.y)'),false);
     lua.ctx.reassert=reassert.targets;
     await lua.doString('assert(loadstring(reassert))');

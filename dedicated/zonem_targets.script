@@ -377,7 +377,12 @@ function start(host_active, capacity)
     local function refresh_pose(npc, pos)
         -- Stock combat-ignore scheme resets can replace the enemy filter.
         npc:set_enemy_callback(target_no_enemy)
-        if target_distance(npc:position(), pos) > 0.0004 then npc:set_npc_position(pos) end
+        if target_distance(npc:position(), pos) > 0.0004 then
+            -- Native spawn can recreate this proxy's movement body after on_spawn.
+            -- Remove it before ForceTransform checks the destination for collisions.
+            npc:set_enable_movement_collision(false)
+            npc:set_npc_position(pos)
+        end
         return target_distance(npc:position(), pos) <= 0.65^2
     end
 

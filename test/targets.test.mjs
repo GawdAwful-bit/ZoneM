@@ -139,7 +139,7 @@ test('range comparisons distinguish vertical settlement from self-collision duri
   const host = readFileSync(new URL('../dedicated/zonem_host.script',import.meta.url),'utf8');
   const observe = readFileSync(new URL('../harness/gunman-range-pose.script',import.meta.url),'utf8');
   for (const mode of ['control','settle','reassert']) {
-    const { targets } = instrumentGunmanPose(source,host,observe,'1'.repeat(29),mode==='settle',mode==='reassert');
+    const { targets } = instrumentGunmanPose(source,host,observe,'1'.repeat(29),mode==='settle',mode==='control');
     await scenario(t,`
       controller.update(rows,0)
       local proxy = assert(controller.object('guest'))

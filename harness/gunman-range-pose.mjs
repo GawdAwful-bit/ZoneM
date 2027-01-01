@@ -16,7 +16,7 @@ function replaceOnce(source, anchor, replacement) {
   return source.slice(0,index) + replacement + source.slice(index+anchor.length);
 }
 
-export function instrumentGunmanPose(targets, host, observer, epoch, settle = false, reassert = false) {
+export function instrumentGunmanPose(targets, host, observer, epoch, settle = false, baseline = false) {
   if (!epochPattern.test(epoch)) throw Error('Invalid gunman pose worker epoch');
   let targetSource = targets.replaceAll('\r\n','\n');
   let hostSource = host.replaceAll('\r\n','\n');
@@ -26,27 +26,22 @@ export function instrumentGunmanPose(targets, host, observer, epoch, settle = fa
     'local function refresh_pose(npc, pos, record, revision, vertex)');
   targetSource = replaceOnce(targetSource, 'pcall(refresh_pose, npc, pos)',
     'pcall(refresh_pose, npc, pos, record, revision, vertex)');
-  targetSource = replaceOnce(targetSource,
-    '        if target_distance(npc:position(), pos) > 0.0004 then npc:set_npc_position(pos) end',
-    [
-      '        pcall(gunpose_mark, npc, pos, record, revision, vertex)',
-      '        if target_distance(npc:position(), pos) > 0.0004 then',
-      '            pcall(gunpose_correction, true)',
-      '            npc:set_npc_position(pos)',
-      '            pcall(gunpose_correction, false)',
-      '        end',
-    ].join('\n'));
+  const gate='        if target_distance(npc:position(), pos) > 0.0004 then';
+  const suppress='            npc:set_enable_movement_collision(false)\n';
+  const setter='            npc:set_npc_position(pos)';
+  targetSource=replaceOnce(targetSource,gate,
+    '        pcall(gunpose_mark, npc, pos, record, revision, vertex)\n'+gate);
+  targetSource=replaceOnce(targetSource,suppress+setter,[
+    (baseline || settle ? '' : suppress)+'            pcall(gunpose_correction, true)',
+    setter,
+    '            pcall(gunpose_correction, false)',
+  ].join('\n'));
   if (settle) {
     targetSource = replaceOnce(targetSource,
       '        if target_distance(npc:position(), pos) > 0.0004 then',
       `        local actual = npc:position()
         local dx, dz = actual.x - pos.x, actual.z - pos.z
         if dx*dx + dz*dz > 0.0004 or math.abs(actual.y - pos.y) > 0.05 then`);
-  }
-  if (reassert) {
-    targetSource = replaceOnce(targetSource,
-      '            npc:set_npc_position(pos)',
-      '            npc:set_enable_movement_collision(false)\n            npc:set_npc_position(pos)');
   }
   const camera = [
     '                db.actor:set_actor_position(v,false,false)',
@@ -63,7 +58,7 @@ export function instrumentGunmanPose(targets, host, observer, epoch, settle = fa
   };
 }
 
-export function stageGunmanPose(game, epoch, settle = false, reassert = false) {
+export function stageGunmanPose(game, epoch, settle = false, baseline = false) {
   const scripts = join(realpathSync(game), 'gamedata', 'scripts');
   if (realpathSync(scripts) !== scripts) throw Error('Gunman pose needs a private script directory');
   const names = { targets:'zonem_targets.script', host:'zonem_host.script' };
@@ -78,7 +73,7 @@ export function stageGunmanPose(game, epoch, settle = false, reassert = false) {
     originals[key] = current.toString('utf8');
   }
   const observer = readFileSync(new URL('./gunman-range-pose.script', import.meta.url), 'utf8');
-  const patched = instrumentGunmanPose(originals.targets, originals.host, observer, epoch, settle, reassert);
+  const patched = instrumentGunmanPose(originals.targets, originals.host, observer, epoch, settle, baseline);
   for (const [key,name] of Object.entries(names)) {
     const path = join(scripts,name);
     writeFileSync(path + '.gunman-pose', patched[key], { flag:'wx' });
