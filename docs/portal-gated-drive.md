@@ -41,7 +41,11 @@ The dry plan resolves both exact stock directions. Focused tests exercise exteri
 
 The short Cordon–Darkscape run passed both directions, including the keyboard confirmations, native arrivals and clean shutdown. Extending the tour exposed a diagonal approach at Pole, a gap at the center of a Marsh trigger and a roughly four-metre offset to navigable ground at the second Cordon–Garbage entrance. The driver now searches interior graph cells at multiple bearings and requires an exterior approach with consecutive floor samples. It never changes the stock trigger.
 
-The first six legs passed together in a run that then stopped at the second Cordon–Garbage entrance. With the wider interior search a fresh six-leg run passed both directions of that entrance, Cordon–Darkscape and Darkscape–Dark Valley. All three workers exited cleanly and released their locks. These are single-worker gate tests. They do not enable additional maps on a running multiplayer server.
+The first six legs passed together in a run that then stopped at the second Cordon–Garbage entrance. With the wider interior search a fresh six-leg run passed both directions of that entrance, Cordon–Darkscape and Darkscape–Dark Valley. All three workers exited cleanly and released their locks.
+
+The Dark Valley return initially landed on the silent changer before reaching the prompt. The driver now checks separation from the handoff. The second Agroprom approach required a wider vertical search. At the Garbage exit to Bar a valid prompt was more than 12 metres from its trigger origin due to the height of the restrictor. The observer now records its live origin after checking the actor with `inside()` when the stock prompt appears. Distant contacts require the timestamp of the prompt and the audited trigger origin within 5 cm. Older traces without the extra evidence still enforce the earlier distance limit. Packet destination, enabled changer, position, waypoint, movement and arrival checks remain in force.
+
+The complete `--batch` run at cfbf9c0 passed 32 consecutive stock crossings on Windows DX11. The same actor traveled across 11 maps with 28 target directions and four connecting legs in 334.953 seconds including initial loading. The worker returned to Cordon, exited with code zero and released its lock. These are single-worker gate tests. They do not enable additional maps on a running multiplayer server.
 
 ```powershell
 node --test --test-concurrency=1 test/portal-gated-drive.test.mjs test/portal-gated-batch.test.mjs test/portal-contact.test.mjs
