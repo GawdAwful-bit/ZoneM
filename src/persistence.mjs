@@ -10,6 +10,93 @@ import { validPosition, validYaw } from './world.mjs';
 
 const levels = new Set(surfaceLevels);
 
+export const isDeliverableStashLot = lot => lot?.section==='bandage' && lot.count===1 && lot.ammo===0 && lot.condition===1;
+export const validStashDeliveryRun = run => typeof run==='string' && /^[A-Za-z0-9_-]{1,64}$/.test(run);
+
+// The same managed lot can be projected once in each fresh native process.
+// Its delivery ID is distinct from its inventory ID and any prior loot credit.
+export function openStashClaimDelivery(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS stash_claim_delivery (
+      item_id TEXT NOT NULL REFERENCES inventory_items(id),
+      revision INTEGER NOT NULL, character_id TEXT NOT NULL REFERENCES characters(character_id),
+      PRIMARY KEY(item_id,revision)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS stash_claim_delivery_recipient ON stash_claim_delivery(character_id,item_id);
+    CREATE TABLE IF NOT EXISTS stash_claim_delivery_attempt (
+      ordinal INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, item_id TEXT NOT NULL,
+      revision INTEGER NOT NULL, run TEXT NOT NULL, acknowledged INTEGER NOT NULL DEFAULT 0 CHECK(acknowledged IN (0,1)),
+      UNIQUE(item_id,revision,run), FOREIGN KEY(item_id,revision) REFERENCES stash_claim_delivery(item_id,revision)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS stash_claim_delivery_attempt_latest ON stash_claim_delivery_attempt(item_id,revision,ordinal);
+  `);
+  const current = `FROM stash_claim_delivery d JOIN inventory_items i ON
+    i.id=d.item_id AND i.revision=d.revision AND i.owner=d.character_id`;
+  const recent = `(SELECT MAX(a.ordinal) FROM stash_claim_delivery_attempt a WHERE a.item_id=d.item_id AND a.revision=d.revision)`;
+  const unspent = `NOT EXISTS (SELECT 1 FROM inventory_consumption c WHERE c.item_id=d.item_id)`;
+  const create = db.prepare('INSERT INTO stash_claim_delivery VALUES (?,?,?)');
+  const managed = db.prepare(`SELECT 1 ${current} WHERE i.id=? AND i.owner=?`);
+  const next = db.prepare(`SELECT i.id AS lot, i.revision, i.section, i.count, i.ammo, i.condition, attempt.id ${current}
+    LEFT JOIN stash_claim_delivery_attempt attempt ON attempt.item_id=d.item_id AND attempt.revision=d.revision AND attempt.run=?
+    WHERE d.character_id=? AND ${unspent} AND (attempt.id IS NULL OR (attempt.acknowledged=0 AND attempt.ordinal=${recent}))
+    ORDER BY i.id LIMIT 8`);
+  const addAttempt = db.prepare('INSERT INTO stash_claim_delivery_attempt(id,item_id,revision,run) VALUES (?,?,?,?)');
+  const unprojected = db.prepare(`SELECT DISTINCT i.section ${current} WHERE d.character_id=? AND ${unspent}
+    AND NOT EXISTS (SELECT 1 FROM stash_claim_delivery_attempt done WHERE done.ordinal=${recent} AND done.run=? AND done.acknowledged=1)`);
+  const accept = db.prepare(`UPDATE stash_claim_delivery_attempt SET acknowledged=1 WHERE id=? AND run=? AND acknowledged=0
+    AND ordinal=(SELECT ${recent} ${current} WHERE d.item_id=stash_claim_delivery_attempt.item_id
+      AND d.revision=stash_claim_delivery_attempt.revision AND d.character_id=? AND ${unspent}) RETURNING item_id`);
+  const projected = db.prepare(`INSERT OR REPLACE INTO projected_items(item_id,character_id,run) VALUES (?,?,?)`);
+
+  function transaction(action) {
+    db.exec('SAVEPOINT stash_claim_gear');
+    try {
+      const result=action();
+      db.exec('RELEASE stash_claim_gear');
+      return result;
+    } catch (error) {
+      db.exec('ROLLBACK TO stash_claim_gear; RELEASE stash_claim_gear');
+      throw error;
+    }
+  }
+
+  return {
+    enqueue(characterId,item) {
+      if (!db.isTransaction || !isDeliverableStashLot(item) || item.owner!==characterId)
+        throw Error('Expected the exact stock stash lot in its ownership transaction');
+      create.run(item.id,item.revision,characterId);
+    },
+    managed: (characterId,id)=>!!managed.get(id,characterId),
+    blockedSections: (characterId,run)=>unprojected.all(characterId,validStashDeliveryRun(run) ? run : null).map(row=>row.section),
+    next(characterId,run) {
+      if (!validStashDeliveryRun(run)) return [];
+      if (db.isTransaction) throw Error('Stash gear offer requires its own committed transaction');
+      return transaction(()=>next.all(run,characterId).map(({lot,revision,id,...stock})=>{
+        if (!isDeliverableStashLot(stock)) throw Error('Managed stash lot no longer matches the stock projector');
+        if (!id) {
+          id=randomUUID();
+          addAttempt.run(id,lot,revision,run);
+        }
+        return {id,...stock};
+      }));
+    },
+    acknowledge(characterId,run,ids) {
+      if (!validStashDeliveryRun(run) || !ids.length) return [];
+      return transaction(()=>{
+        const acknowledged=[];
+        for (const id of ids) {
+          const row=accept.get(id,run,characterId);
+          if (!row) continue;
+          projected.run(row.item_id,characterId,run);
+          acknowledged.push(id);
+        }
+        return acknowledged;
+      });
+    },
+  };
+}
+
+
 // A character belongs to one authenticated principal on one server. Game
 // process IDs, session UUIDs and editable display names are never lookup keys.
 export function openWorld(db) {
@@ -105,6 +192,7 @@ export function openWorld(db) {
   ) STRICT;`);
   const projected=db.prepare('SELECT 1 FROM projected_items WHERE item_id=? AND character_id=? AND run=?');
   const delivered=db.prepare('INSERT OR REPLACE INTO projected_items SELECT id,owner,? FROM inventory_items WHERE owner=? AND id=?');
+  const stashDelivery=openStashClaimDelivery(db);
   const balances=db.prepare(`SELECT i.section,SUM(
       CASE WHEN substr(i.section,1,5)='ammo_' THEN i.count*i.ammo ELSE i.count END - ifnull(c.units,0)
     ) AS available FROM inventory_items i LEFT JOIN inventory_consumption c ON c.item_id=i.id
@@ -177,7 +265,7 @@ export function openWorld(db) {
     };
   }
   const useReceipt=db.prepare('SELECT payload FROM inventory_requests WHERE actor=? AND request=?');
-  function liveInventory(characterId,run,pm,aid) {
+  function liveInventory(characterId,run,pm,aid,{stashReceipts=false}={}) {
     let cursor='', restoring=true, holdings, offset=0;
     const pending=new Map(), seen=new Map();
     // One-use stock food only. The game keeps its normal eligibility checks
@@ -232,22 +320,29 @@ export function openWorld(db) {
       return reply(true);
     }
     function acknowledge(ids) {
+      if(stashReceipts===true && stashDelivery.acknowledge(characterId,run,ids).length)seen.delete('bandage');
       for(const id of ids) {
         const entry=pending.get(id);
         pending.delete(id);
         if(!entry)continue;
         const parent=entry.parent;
-        if(run && ![...pending.values()].some(p=>p.parent===parent))
+        if(run && !stashDelivery.managed(characterId,parent) && ![...pending.values()].some(p=>p.parent===parent))
           delivered.run(run,characterId,parent);
       }
       holdings=undefined;
     }
     function next() {
+      for(const [id,entry] of pending)if(stashDelivery.managed(characterId,entry.parent))pending.delete(id);
+      if(!pending.size && stashReceipts===true) {
+        const rows=stashDelivery.next(characterId,run);
+        if(rows.length)return rows;
+      }
       if(!pending.size && restoring) {
         // Yield after one page even if all eight lots are spent.
         const page=inventory.page(characterId,cursor);
         for(const lot of page) {
           cursor=lot.id;
+          if(stashDelivery.managed(characterId,lot.id))continue;
           if((pm && lot.section===fmj) || (aid && kitSections.has(lot.section))) continue;
           if(run && projected.get(lot.id,characterId,run))continue;
           for(const row of inventory.depletion.remaining(lot))pending.set(row.id,{row,parent:lot.id});
@@ -256,6 +351,7 @@ export function openWorld(db) {
       }
       if(!pending.size && !restoring) {
         for(const row of loot.pending(characterId)) {
+          if(stashDelivery.managed(characterId,row.id))continue;
           if(pm && row.section===fmj && !pm.ready())continue;
           pending.set(row.id,{row,parent:row.id});
         }
@@ -264,7 +360,10 @@ export function openWorld(db) {
     }
     function observe(samples) {
       if(restoring || pending.size || !samples || Array.isArray(samples) || typeof samples!=='object')return;
+      const blocked=stashDelivery.blockedSections(characterId,run);
+      for(const section of blocked)seen.delete(section);
       for(const [section,units] of Object.entries(samples)) {
+        if(blocked.includes(section))continue;
         const held=holdings?.get(section);
         if(!held || !Number.isSafeInteger(units) || units<0 || units>100000)continue;
         if(settling.has(section)) {
@@ -288,7 +387,8 @@ export function openWorld(db) {
       holdings??=new Map(balances.all(characterId).map(row=>[row.section,row.available]));
       if(pm)holdings.delete(fmj);
       if(aid)for(const section of kitSections)holdings.delete(section);
-      const names=[...holdings.keys()];
+      const blocked=stashDelivery.blockedSections(characterId,run);
+      const names=[...holdings.keys()].filter(section=>!blocked.includes(section));
       if(names.length<=8)return names;
       const slice=names.slice(offset,offset+8);
       offset=(offset+8>=names.length?0:offset+8);

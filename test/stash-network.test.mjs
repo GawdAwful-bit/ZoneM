@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { setImmediate as nextTurn, setTimeout as sleep } from 'node:timers/promises';
 import { openStashWorld } from '../harness/stash-world.mjs';
+import { openContainers } from '../src/containers.mjs';
 import { openInventory } from '../src/inventory.mjs';
 import { openWorld } from '../src/persistence.mjs';
 import { startServer } from '../src/server.mjs';
@@ -30,7 +31,7 @@ async function waitFor(value, what) {
   assert.fail('Timed out waiting for ' + what);
 }
 
-async function fixture(t, { enabled = true, travel = false } = {}) {
+async function fixture(t, { enabled = true, travel = false, withdrawals } = {}) {
   const workspace = realpathSync(process.cwd());
   const root = mkdtempSync(join(workspace,'.stash-network-test-'));
   assert.equal(dirname(root),workspace);
@@ -82,7 +83,7 @@ async function fixture(t, { enabled = true, travel = false } = {}) {
     },
   };
   const privatePlacement = {
-    enabled,playerIds:['alpha','bravo'],placement:() => anchor,
+    withdrawals,enabled,playerIds:['alpha','bravo'],placement:() => anchor,
     reachable(live) { checked.push([live.id,live.characterId,live.pose]); return true; },
     canSpend:() => custody,
     workerFor:() => worker,
@@ -98,7 +99,7 @@ async function fixture(t, { enabled = true, travel = false } = {}) {
     }),
   });
 
-  async function peer(id, token = accounts[id]) {
+  async function peer(id, token = accounts[id], run) {
     const socket = net.connect({host,port:server.port});
     sockets.add(socket);
     const closed = new Promise((resolve) => socket.on('close',resolve));
@@ -108,18 +109,19 @@ async function fixture(t, { enabled = true, travel = false } = {}) {
     socket.on('error',() => socket.destroy());
     let seq=0;
     function send(frame) { socket.write(JSON.stringify(frame) + '\n'); }
-    if (id) send({type:'join',v:1,id,token,build:PLAYTEST,level,x:300,y:1,z:400});
+    if (id) send({type:'join',v:1,id,token,build:PLAYTEST,level,x:300,y:1,z:400,
+      ...(run && {liveWorld:true,pm:true,run})});
     const matching = (type, matches = () => true) => frames.find((frame) => frame.type === type && matches(frame));
     return { frames, matching, send, closed,
       close: () => { socket.destroy(); return closed; },
       next: (type, matches) => waitFor(() => matching(type,matches),type),
       scene(stash, extra) {
-        send({type:'scene',seq:seq++,inventory:{weapon:'wpn_pm',hp:1,loaded:8,reserve:0},
+        send({type:'scene',seq:seq++,...(run && {restored:true}),inventory:{weapon:'wpn_pm',hp:1,loaded:8,reserve:0},
           actions:[],stash,...extra});
       },
     };
   }
-  return { server, db, calls, checked, peer, bags, character, world,
+  return { server, db, calls, checked, peer, bags, character, world, native,
     spend: (id = 'alpha') => inventory.depletion.hasConsumption(bags[id]),
     denyCustody() { custody=false; }, admitCustody() { custody=true; },
     holdProbe() { probe=hold();return probe; }, holdSave() { snapshot=hold();return snapshot; },
@@ -278,4 +280,65 @@ test('shutdown drains an already-paid placement before closing its SQLite connec
   await stopped;
   assert.equal(f.db.prepare('SELECT checkpoint FROM test_native_stashes').get().checkpoint,'save-2');
   assert.equal(f.db.prepare('SELECT count(*) AS count FROM inventory_containers').get().count,1);
+});
+
+test('authenticated scene takes an existing stock lot once, rejects forged ownership and fences stale views', async t => {
+  let authorize, retired, saves=0, dispatches=0;
+  const itemId=randomUUID();
+  const stock={section:'bandage',count:1,condition:1,ammo:0};
+  const channel={
+    epoch:randomUUID(),
+    async retire(command) {
+      assert.equal(command.itemId,itemId);
+      assert.equal(command.itemNativeId,101);
+      assert.equal(command.characterId,f.character.alpha);
+      assert.equal(authorize(command),true);
+      dispatches++;
+      retired={...command,status:'retired'};
+      f.native.get(command.containerId).items=[];
+      return 'pending';
+    },
+    async observe(){return retired;},
+    async snapshot(){return {stem:'retired_'+ ++saves};},
+  };
+  const f=await fixture(t,{withdrawals:{enabled:true,bindAuthorization:fn=>{authorize=fn;},nativeFor:()=>channel}});
+  const run=randomUUID();
+  const alpha=await f.peer('alpha',undefined,run);
+  await alpha.next('welcome');
+  const bravo=await f.peer('bravo',undefined,randomUUID());
+  await bravo.next('welcome');
+  alpha.scene({request:'deploy',backpackId:f.bags.alpha,revision:0});
+  const {container}=await alpha.next('stash-result',m=>m.request==='deploy');
+  const {containerId}=container;
+  const ledger=openContainers(f.db,{authorize:()=>true});
+  const gear=openInventory(f.db,{isStockSection:name=>name==='bandage'});
+  gear.grant(f.character.alpha,itemId,stock);
+  ledger.transfer(f.character.alpha,'seed-test-lot',[{itemId,revision:0,from:{characterId:f.character.alpha},to:container}]);
+  f.native.get(containerId).items=[{id:itemId,nativeId:101,section:stock.section,condition:1}];
+  const input={action:'take',containerId,containerRevision:1,itemId,itemRevision:1,request:randomUUID()};
+  async function send(peer,extra={}) {
+    const req={...input,...extra};
+    peer.scene(req);
+    return peer.next('stash-result',m=>m.request===req.request);
+  }
+  assert.equal((await send(bravo,{request:randomUUID()})).code,'STASH_OUT_OF_REACH');
+  assert.equal((await send(alpha,{request:randomUUID(),characterId:f.character.bravo})).code,'INVALID_STASH_CLAIM');
+  assert.equal(dispatches,0);
+  const accepted=await send(alpha);
+  assert.equal(accepted.ok,true,JSON.stringify(accepted));
+  assert.equal(accepted.item.id,itemId);
+  assert.equal(accepted.item.nativeId,undefined);
+  assert.equal(saves,2);
+  await alpha.close();
+  const returning=await f.peer('alpha',undefined,run);
+  await returning.next('welcome');
+  assert.deepEqual(await send(returning),accepted);
+  const offer=await returning.next('scene',m=>m.rewards?.some(r=>r.section==='bandage'));
+  const lot=offer.rewards.find(r=>r.section==='bandage');
+  assert.notEqual(lot.id,itemId);
+  returning.scene(undefined,{received:[lot.id]});
+  const ack=await returning.next('scene',m=>m!==offer);
+  assert.ok(!ack.rewards?.some(r=>r.section==='bandage'));
+  assert.equal(dispatches,1);
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM stash_claim_delivery WHERE item_id=? AND character_id=?').get(itemId,f.character.alpha).n,1);
 });

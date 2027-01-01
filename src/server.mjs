@@ -131,6 +131,10 @@ export async function startServer({
         ![...policy.playerIds].every(validId) ||
         !['openAuthority', 'placement', 'reachable', 'canSpend', 'workerFor'].every((key) => typeof policy[key] === 'function'))
       throw Error('Stash placement requires a persistent playtest, an account allowlist and trusted authority policies');
+    if (policy.withdrawals !== undefined && (!['127.0.0.1','::1'].includes(host) ||
+        policy.withdrawals?.enabled !== true ||
+        !['nativeFor','bindAuthorization'].every(key=>typeof policy.withdrawals[key]==='function')))
+      throw Error('Stash withdrawals require a loopback playtest and an authorized worker');
     stashAccounts = new Set(policy.playerIds);
     stashDbPath = resolve(dbPath);
   }
@@ -159,7 +163,7 @@ export async function startServer({
   const scene = playtest ? createScene(geometryFor, zones?.simulation ?? simulation,persistVitals,persistCharacters?world?.ground:undefined,treatment) : undefined;
   const players = new Map(),
     connections = new Set();
-  let closing, stashDb, stashScene;
+  let closing, stashDb, stashScene, validDeliveryRun;
   const stashSessions = new WeakMap();
 
   function stashSession(handle) {
@@ -187,7 +191,22 @@ export async function startServer({
       const { openAuthority, placement, reachable, canSpend, workerFor } = stashPlacement;
       const policy = { enabled: true, worldId: world.worldId, liveSession: stashSession };
       const stashes = openAuthority(stashDb, { ...policy, placement, reachable, canSpend, workerFor });
-      stashScene = createStashScene({ ...policy, stashes, onError: () => audit('stash-error') });
+      const onError = () => audit('stash-error');
+      const take = stashPlacement.withdrawals;
+      if (take) {
+        const { openStashClaims } = await import('./stash-claim.mjs');
+        const { isDeliverableStashLot, validStashDeliveryRun } = await import('./persistence.mjs');
+        validDeliveryRun = validStashDeliveryRun;
+        const { fenceStashViews, withStashClaimScene } = await import('./stash-claim-scene.mjs');
+        const liveSession = handle => stashSessions.get(handle)?.stashReceipts ? stashSession(handle) : undefined;
+        const claims = openStashClaims(stashDb, { ...policy, liveSession, readApproved:stashes.read,
+          reachable, nativeFor:take.nativeFor, deliverable:isDeliverableStashLot, recipientDelivery:true });
+        take.bindAuthorization(claims.authorization);
+        const views = createStashScene({ ...policy, stashes:fenceStashViews(stashes,claims), onError });
+        stashScene = withStashClaimScene(views,{ ...policy,liveSession,claims,onError });
+      } else {
+        stashScene = createStashScene({ ...policy, stashes, onError });
+      }
     } catch (error) {
       try { stashDb?.close(); } finally { store.close(); }
       throw error;
@@ -383,7 +402,9 @@ export async function startServer({
           if(m.liveWorld===true) {
             if(m.pm===true)player.ammunition=world.ammunition(player.characterId);
             if(m.pm===true)player.firstAid=world.firstAid(player.characterId);
-            player.gear=world.liveInventory(player.characterId,player.run,player.ammunition,player.firstAid);
+            player.stashReceipts = !!(m.pm===true && stashAccounts?.has(id) && validDeliveryRun?.(player.run));
+            player.gear=world.liveInventory(player.characterId,player.run,player.ammunition,player.firstAid,
+              {stashReceipts:player.stashReceipts});
             player.awaitVitals=!!player.vitals;
           }
         }

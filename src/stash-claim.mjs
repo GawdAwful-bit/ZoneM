@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { openContainers } from './containers.mjs';
+import { isDeliverableStashLot, openStashClaimDelivery } from './persistence.mjs';
 import { validPosition } from './world.mjs';
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -40,12 +41,15 @@ function write(db,operation) {
 
 // Only the authoritative process constructs these callbacks. The native
 // channel already has exclusive custody of the tagged worker box and item.
-export function openStashClaims(db,{enabled,worldId,liveSession,readApproved,reachable,nativeFor,deliverable,timeout=5000}={}) {
+export function openStashClaims(db,{enabled,worldId,liveSession,readApproved,reachable,nativeFor,deliverable,
+  recipientDelivery=false,timeout=5000}={}) {
   if (enabled!==true || !matches(world,worldId) || !integer(timeout,60000) || timeout===0 ||
+      typeof recipientDelivery!=='boolean' ||
       [liveSession,readApproved,reachable,nativeFor,deliverable].some(fn=>typeof fn!=='function'))
     throw Error('Stash claims require a trusted session, worker and delivery policy');
   if (db.prepare("SELECT value FROM world_meta WHERE key='world_id'").get()?.value!==worldId)
     throw Error('Stash claims require the admitted world database');
+  const delivery=recipientDelivery ? openStashClaimDelivery(db) : undefined;
   db.exec(`CREATE TABLE IF NOT EXISTS stash_claims (
     character_id TEXT NOT NULL REFERENCES characters(character_id), request TEXT NOT NULL,
     container_id TEXT NOT NULL, item_id TEXT NOT NULL REFERENCES inventory_items(id),
@@ -104,7 +108,7 @@ export function openStashClaims(db,{enabled,worldId,liveSession,readApproved,rea
     const lot=ledger.items.find(item=>item.id===command.itemId);
     if (!lot || lot.revision!==command.itemRevision || !same(metadata,lot,command)) fail('ITEM_CHANGED');
     if (consumed.get(lot.id) || oldDelivery.get(lot.id) || projection.get(lot.id) ||
-        deliverable(lot,command.characterId)!==true)
+        (delivery && !isDeliverableStashLot(lot)) || deliverable(lot,command.characterId)!==true)
       fail('STASH_ITEM_UNAVAILABLE');
     return context;
   }
@@ -174,6 +178,7 @@ export function openStashClaims(db,{enabled,worldId,liveSession,readApproved,rea
         }],context);
         const item=moved.items[0];
         const result={container:moved.containers[0],item:{id:item.id,revision:item.revision,...pick(metadata,item)}};
+        delivery?.enqueue(command.characterId,item);
         if (commit.run(saved.stem,JSON.stringify(result),command.characterId,command.request).changes!==1)
           fail('STASH_CLAIM_CONFLICT');
         return {...result,replayed:false};
