@@ -22,4 +22,10 @@ Exit status `0` reports a pass. Status `2` reports a measured match with offline
 
 ## Verification
 
-`node --test --test-concurrency=1 test/squad-common-root.test.mjs` runs five focused tests. They cover map and epoch binding, inventory and identity drift, exact Lua transition and save authorization, a byte-verified fork and simulated overlap with isolated file fixtures, and failure cleanup when one branch reports different rounds. The Lua test executes the travel and save gating with fake stock APIs. A native concurrent game run is pending.
+`node --test --test-concurrency=1 test/squad-common-root.test.mjs` runs five focused tests. They cover map and epoch binding, inventory and identity drift, exact Lua transition and save authorization, a byte-verified fork and simulated overlap with isolated file fixtures, and failure cleanup when one branch reports different rounds. The Lua test executes the travel and save gating with fake stock APIs.
+
+### January 1 native run
+
+A fresh Windows DX11 trial passed all twelve comparisons. The common checkpoint contained one three-member `stalker_sim_squad_novice` in Bar. All six offline items, the original member and leader identities and three weapons with 7, 30 and 6 rounds matched. Independent Cordon and Garbage worker processes with distinct epochs produced two advancing frame pairs. Both branches agreed with the earlier checkpoint and each other. The workers shut down cleanly.
+
+This establishes a common origin and a measurable control for divergence. The squad remained offline in Bar. These workers can still evolve separately. Changes to one branch require ownership and reconciliation before the other can safely bring that squad online.

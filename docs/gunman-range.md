@@ -34,4 +34,19 @@ Fresh restores limit learned aggression and patrol carry-over between lanes. The
 node --test --test-concurrency=1 test/gunman-range.test.mjs test/native-duel.test.mjs test/host-combat.test.mjs
 ```
 
-The offline cases exercise common-bearing planning, stock Lua bullet attribution, parsing, and rejection of near charges, foreign strikes, stale range samples and misleading camera-close evidence. DX11 and natural stock acquisition remain unverified for this distance matrix.
+The offline cases exercise common-bearing planning, stock Lua bullet attribution, parsing, and rejection of near charges, foreign strikes, stale range samples and misleading camera-close evidence.
+
+## January 1 native measurements
+
+Six DX11 runs used the same saved `sim_default_bandit_0` and 24 seconds per lane. The second series enabled `--peer-vision --camera-min 100` with the camera over 320 metres away. Each series reloaded the checkpoint for every lane. The server's ordinary proxy stood still. The gunman and squadmates were free to move.
+
+| Worker mode | Start distance | Selected samples in range | Shots from tracked gunman | Aimed in range | Matching hits in range |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Default | 12 m | 0 | 0 | 0 | 0 |
+| Default | 30 m | 74 | 15 | 5 | 0 |
+| Default | 55 m | 0 | 0 | 0 | 0 |
+| Peer vision | 12 m | 24 | 11 | 0 | 0 |
+| Peer vision | 30 m | 84 | 29 | 11 | 0 |
+| Peer vision | 55 m | 56 | 18 | 8 | 3 |
+
+Only the last trial passed the distance and shooter checks. At 12 m with peer vision the tracked bandit closed the gap and landed eight hits outside the qualifying window. The proxy took 41 hits in total from three sources. At 30 m the proxy received two shots from a different bandit. The harness rejected both for the selected shooter. One default trial moved the worker camera near the engagement. Repeated controlled trials are needed to separate scheduling effects from ordinary stock movement and accuracy. Keep the original distance and shooter checks.
