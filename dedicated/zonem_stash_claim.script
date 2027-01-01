@@ -1,0 +1,121 @@
+-- Attached only by the trusted persistent worker transport. No game hook.
+local stash_tag, lot_tag = 'zonem_worker_stash_v1','zonem_worker_stash_lot_v1'
+local keys = {'request','containerId','containerRevision','itemId','itemRevision','section','count','ammo','condition','x','y','z',
+    'worldId','level','characterId','epoch','boxNativeId','itemNativeId','operation'}
+
+local function uuid(value)
+    if type(value)~='string' or #value~=36 then return false end
+    local a,b,c,d,e=value:match('^([a-f0-9]+)%-([a-f0-9]+)%-(4[a-f0-9]+)%-([89ab][a-f0-9]+)%-([a-f0-9]+)$')
+    return a and #a==8 and #b==4 and #c==4 and #d==4 and #e==12
+end
+
+local function integer(value,limit)
+    return type(value)=='number' and value>=0 and value<=limit and value%1==0
+end
+
+local function coordinate(value)
+    return type(value)=='number' and math.abs(value)<=100000
+end
+
+local function same(a,b)
+    for _,key in ipairs(keys) do if a[key]~=b[key] then return false end end
+    return true
+end
+
+local function copy(value)
+    local result={}
+    for _,key in ipairs(keys) do result[key]=value[key] end
+    return result
+end
+
+local function tag(state,object,key)
+    local saved=state.se_object and state.se_object[object.id]
+    if saved and saved.name==object:name() then return saved[key] end
+end
+
+local function tagged_box(sim,state,command)
+    local world=state.zonem_worker_stash_world_v1
+    local record=world and world.id==command.worldId and world.records[command.containerId]
+    local box=record and record.state=='ready' and record.map==command.level and record.nativeId==command.boxNativeId
+        and sim:object(command.boxNativeId)
+    local p=box and box.position
+    if p and (p.x-command.x)^2+(p.y-command.y)^2+(p.z-command.z)^2<=0.25
+        and box:name()==record.name and box.parent_id==65535 and box:section_name()=='inv_backpack'
+        and IsInvbox(nil,box:clsid()) and tag(state,box,stash_tag)==command.worldId..':'..command.containerId then return box end
+end
+
+function attach(options)
+    if type(options)~='table' or options.enabled~=true or not uuid(options.epoch) or type(options.authorize)~='function' then return end
+    local operations, pending, count = {},{},0
+
+    local function valid(cmd)
+        return type(cmd)=='table' and cmd.epoch==options.epoch and uuid(cmd.request) and uuid(cmd.operation)
+            and uuid(cmd.characterId) and uuid(cmd.containerId) and uuid(cmd.itemId)
+            and type(cmd.worldId)=='string' and #cmd.worldId==32 and cmd.worldId:match('^[a-f0-9]+$')
+            and type(cmd.level)=='string' and cmd.level==level.name() and USE_MARSHAL
+            and integer(cmd.boxNativeId,65534) and integer(cmd.itemNativeId,65534) and cmd.boxNativeId~=cmd.itemNativeId
+            and integer(cmd.itemRevision,9007199254740990) and integer(cmd.containerRevision,9007199254740990)
+            and coordinate(cmd.x) and coordinate(cmd.y) and coordinate(cmd.z)
+            and type(cmd.section)=='string' and #cmd.section<=96 and cmd.section:match('^[%w_.%-]+$')
+            and cmd.count==1 and cmd.ammo==0 and type(cmd.condition)=='number' and cmd.condition>=0 and cmd.condition<=1
+    end
+
+    local function retire(cmd)
+        if not valid(cmd) then return 'unavailable' end
+        local prior=operations[cmd.operation]
+        if prior then return same(prior.command,cmd) and 'pending' or 'unavailable' end
+        if count>=256 or pending[cmd.itemId] or options.authorize(copy(cmd))~=true then return 'unavailable' end
+        local sim,state=alife(),alife_storage_manager.get_state()
+        local box=sim and tagged_box(sim,state,cmd)
+        local item=box and sim:object(cmd.itemNativeId)
+        local identity=cmd.worldId..':'..cmd.containerId..':'..cmd.itemId
+        if not item or item.parent_id~=box.id or item:section_name()~=cmd.section or tag(state,item,lot_tag)~=identity
+            or type(item.condition)~='number' or not (math.abs(item.condition-cmd.condition)<=0.0001) then return 'unavailable' end
+        local online=level.object_by_id(cmd.itemNativeId)
+        if online then
+            local parent=online:parent()
+            if not parent or parent:id()~=box.id or online:name()~=item:name() or online:section()~=cmd.section then
+                return 'unavailable'
+            end
+        end
+        operations[cmd.operation]={command=copy(cmd),at=time_global(),identity=identity}
+        count=count+1
+        pending[cmd.itemId]=true
+        pcall(alife_release,item)
+        return 'pending'
+    end
+
+    local function observe(cmd)
+        if not valid(cmd) then return end
+        local record=operations[cmd.operation]
+        local sim,state=alife(),alife_storage_manager.get_state()
+        if not record or not sim or not same(record.command,cmd) or time_global()<=record.at
+            or not tagged_box(sim,state,cmd) or sim:object(cmd.itemNativeId) or level.object_by_id(cmd.itemNativeId) then return end
+        local duplicate=false
+        sim:iterate_objects(function(item)
+            if tag(state,item,lot_tag)==record.identity then duplicate=true; return true end
+            return false
+        end)
+        if duplicate then return end
+        local box=level.object_by_id(cmd.boxNativeId)
+        if box then
+            if not IsInvbox(box) then return end
+            box:iterate_inventory_box(function(_,item)
+                if item:id()==cmd.itemNativeId then duplicate=true; return true end
+                return false
+            end,nil)
+        end
+        if duplicate then return end
+        local result=copy(cmd)
+        result.status='retired'
+        return result
+    end
+
+    return {retire=function(cmd)
+        local ok,value=pcall(retire,cmd)
+        return ok and value or 'unavailable'
+    end,observe=function(cmd)
+        local ok,value=pcall(observe,cmd)
+        if ok then return value end
+    end}
+end
