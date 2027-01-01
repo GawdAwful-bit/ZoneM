@@ -62,6 +62,7 @@ export function openStashPlacement(db, {
         exclusive(binding) === true && custody.registerProjection(binding);
     },
     holds: custody.holds,
+    fencesProjection: custody.fencesProjection,
     resolveCustody: custody.resolveCustody,
     unsubmittedPlacement: custody.unsubmittedPlacement,
     canSpend: custody.canSpend,
@@ -69,12 +70,18 @@ export function openStashPlacement(db, {
       if (policy?.worldId !== worldId || (connection !== db && (!file || mainFile(connection) !== file)))
         throw Error('Placement and retirement must use the same world ledger');
       const stashes = openStashWorld(connection,{ ...policy,canSpend: custody.canSpend });
+      const committed = connection.prepare(`SELECT 1 FROM test_native_stashes s
+        JOIN inventory_consumption c ON c.item_id=s.backpack AND c.units=1
+        WHERE s.character_id=? AND s.request=? AND s.backpack=? AND s.backpack_revision=? AND s.level=?`);
       return {
         read: stashes.read,
         nearby: stashes.nearby,
         recover: stashes.recover,
         place(handle,input) {
-          if (!custody.permitRequest(policy.liveSession(handle),input)) return Promise.reject(unavailable());
+          const live = policy.liveSession(handle);
+          const replay = custody.recordedRetirement(live,input) &&
+            committed.get(live.characterId,input.request,input.backpackId,input.revision,live.pose.level);
+          if (!replay && !custody.permitRequest(live,input)) return Promise.reject(unavailable());
           return stashes.place(handle,input);
         },
       };

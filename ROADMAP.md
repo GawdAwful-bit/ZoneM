@@ -207,6 +207,7 @@ The [0.5 two-player Cordon playtest](docs/playtest.md) remains the downloadable 
 - [x] Verify [one native stash visual](docs/stash-projection.md) in two experimental games, including Use, withdrawal, missing model and no local pickup.
 - [x] [Recover a retired backpack](docs/stash-placement.md) when a process stops before the placement journal commits. Verified in the isolated bridge with simulated worker replies.
 - [x] Route the [stock backpack placement dialog](docs/stash-placement.md) through the private test adapter and check denial and replay. Live custody remains open.
+- [x] Verify [player-owned backpack placement recovery](docs/stash-player-placement.md) over TCP and SQLite with simulated native replies. Retire the authenticated lot once and reopen the same stash after reconnect. Separate live game and worker verification remains open.
 - [ ] Exercise lethal player damage and interrupted contested transfers. Synchronize existing camps and stashes through native interactions.
 
 - [x] Queue confirmed NPC loot for the authenticated character in SQLite and deduplicate completed deliveries. [Receipts and boundaries](docs/loot.md) and [reconnect tests](test/limits.test.mjs).

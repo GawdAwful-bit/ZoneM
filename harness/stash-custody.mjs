@@ -106,6 +106,10 @@ export function openStashCustody(db, {
     return Boolean(record && record.phase !== 'bound');
   }
 
+  function fencesProjection(backpackId) {
+    return matches(uuid,backpackId) && !!byLot.get(worldId,backpackId);
+  }
+
   function commandFor(record) {
     return select([...projection,'operationId','request'],record);
   }
@@ -193,6 +197,15 @@ export function openStashCustody(db, {
     return !!row && row.request === input.request && row.revision === input.revision;
   }
 
+  // This is one half of the replay check. A matching world placement and its
+  // exact atomic spend must also exist before bypassing the live owner check.
+  function recordedRetirement(live, input) {
+    if (live?.active !== true || !matches(uuid,live.characterId) || !matches(uuid,input?.backpackId)) return false;
+    const row = byLot.get(worldId,input.backpackId);
+    return row?.phase === 'retired' && row.characterId === live.characterId && row.level === live.pose?.level
+      && row.request === input.request && row.revision === input.revision;
+  }
+
   // Called only for an authenticated bridge scope, never a game or peer row.
   // A placement journal and its lot spend commit together, so spent rows
   // already belong to the normal bridge receipt/replay path.
@@ -206,6 +219,6 @@ export function openStashCustody(db, {
     return select(['request','backpackId','revision'],row);
   }
 
-  return { registerProjection, resolveCustody, holds, authorization, permitRequest, unsubmittedPlacement,
+  return { registerProjection, resolveCustody, holds, fencesProjection, authorization, permitRequest, recordedRetirement, unsubmittedPlacement,
     canSpend: (live,backpackId) => Boolean(available(live,backpackId,false)) };
 }

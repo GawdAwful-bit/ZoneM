@@ -68,4 +68,6 @@ The existing disposable worker custody control exercises retirement on the worke
 
 The recovery evidence comes from focused tests with simulated worker and owning-runtime replies. The existing paired projection verifies an empty native stash through a separate fixture. [Worker control](custody-live.md) · [Projection follow-up](stash-pair-worker.md)
 
+The [authenticated player placement adapter](stash-player-placement.md) adds the durable projection fence and paid request recovery after the original owning game goes away. Its focused test joins the source server over TCP and reopens the same SQLite world after disconnect.
+
 Before follow-up work, recheck the pinned PvP, xrRazom and Monolith paths under [AGENTS.md](../AGENTS.md). Record the live evidence in the roadmap or linked notes. Keep stock sources, game files, private receipts and native saves out of Git, and preserve upstream notices when redistributing any reused source.
