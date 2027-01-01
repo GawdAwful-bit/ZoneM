@@ -45,4 +45,10 @@ The preceding single-worker and Lua guard result is in [Worker clock](worker-clo
 
 ## Verification
 
-`node --test --test-concurrency=1 test/clock-drift-live.test.mjs` covers native frame rejection, the read-only Lua observer, same-dispatch and bounded evidence, stale release classifications, retired adapter rejection, and a real persisted clock advancing through two zero-client zone adapters at production cadence with the listener stubbed. The hidden Windows two-game trial still needs to be run. It measures clock progress and expiry independently of ALife population, emissions and quest-state progression.
+`node --test --test-concurrency=1 test/clock-drift-live.test.mjs` covers native frame rejection, the read-only Lua observer, same-dispatch and bounded evidence, stale release classifications, retired adapter rejection, and a real persisted clock advancing through two zero-client zone adapters at production cadence with the listener stubbed.
+
+## January 1 zero-player result
+
+The hidden Windows trial with `--observe-date` passed the ordinary drift checks. The world advanced 63 game minutes across 314 target ticks with zero connected players. Cordon stayed active while Garbage joined late and later stopped, checkpointed and cold-loaded with a different worker epoch. The two steady windows each contained 59 paired readings in 120 seconds. All 118 matched dates and requested weather and stayed within one minute of each other and the target.
+
+The workers continued at the normal factor through the stale interval. Neither entered a natural slowdown, so the trial could not certify the 5.4 to 6 release. A live reading after reload showed about 24 game seconds between the two native clocks. Minute agreement is insufficient to certify the 20-second active hazard guard. Extended drift, hazard onset, sleeping and AI continuity remain separate checks.

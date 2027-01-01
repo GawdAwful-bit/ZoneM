@@ -19,6 +19,12 @@ Look for `emission-follower-basis.json` and the existing `emission-follower-live
 
 `guardEmissionFollowerLink` can admit a fresh naturally active observation when its caller explicitly selects `allowActive: true`, supplies the trusted observer witness and scopes both probe readers. That option is covered by fixtures and is absent from the live command. Native active effects and shelter remain unverified. An active follow-up also needs worker clocks aligned before the stock event arrives. [Existing native follower results](emission-follower.md) · [Authority observer](emission-coordinator.md) · [Worker clock limits](worker-clock.md)
 
+## January 1 two-worker result
+
+With stock clocks running independently, Garbage applied and read back both idle Cordon countdowns. Replay added no start. Source loss withheld new events, and reattaching to the same authority boot restored both schedules. All four complete native clock comparisons refused active admission. Cordon led Garbage by 132.20 to 132.45 game seconds. Two more samples lacked a complete pair. The trial had no active hazards.
+
+This run is separate from the [zero-player clock trial](clock-drift-live.md), which enabled bounded clock alignment. The follower still needs a live trial with aligned native clocks before any active event can be verified.
+
 ## Reference decisions
 
 - CoP PvP `game_sv_base.cpp::net_Export_GameTime` publishes game and environment clocks with their rates. `game_cl_base.cpp::net_import_GameTime` installs both and invalidates the environment after a backward correction. This is one match clock. ZoneM's two ALife processes first prove a comparable clock and rate before accepting a hazard phase. [Pinned references](references.md)
