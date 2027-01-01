@@ -43,6 +43,7 @@ const { values } = parseArgs({
     mixed: {type:'string'},
     'mixed-seconds': {type:'string'},
     loadout: {type:'boolean',default:false},
+    'loadout-l85': {type:'boolean',default:false},
     'loadout-shotgun': {type:'boolean',default:false},
     pacing: {type:'boolean',default:false},
     background: {type:'boolean',default:false},
@@ -162,10 +163,11 @@ if(values.loadout && (!values.native || values.internet || values.garbage || val
     values.mixed || values.pacing || values.stash || stashPair || stashUse || values.combat || values.patrols || values.duplicate))
   throw Error('Use --loadout in a disposable private native Cordon game without combat or other inventory trials');
 const shotgunLoadout = values['loadout-shotgun'];
-if (shotgunLoadout) {
-  const allowed = new Set(['alpha','bravo','server','worker','native','background','loadout-shotgun']);
+if (shotgunLoadout || values['loadout-l85']) {
+  const probe = shotgunLoadout ? 'loadout-shotgun' : 'loadout-l85';
+  const allowed = new Set(['alpha','bravo','server','worker','native','background',probe]);
   if (!values.native || !values.worker || Object.entries(values).some(([name,value])=>value && !allowed.has(name)))
-    throw Error('Use --loadout-shotgun alone with two disposable private --native Cordon clients and --worker');
+    throw Error('Use --'+probe+' alone with two disposable private --native Cordon clients and --worker');
 }
 if(values.pacing && (!values.native || values.internet || values.garbage || values.gear || values.rejoin)) throw Error('Use --pacing in a disposable private native Cordon game without a cold client restart');
 if(values.compact && (!values.lag || !values.native)) throw Error('Use --compact with --native --lag');
@@ -648,6 +650,10 @@ try {
     }
     if (values.joints)
       c.removeJoints = stageNpcReactionLive(join(c.path,'Game'), {disposable:true});
+    if (values['loadout-l85']) {
+      const { stageL85Live } = await import('./loadout-live-l85.mjs');
+      c.removeLoadout = stageL85Live(join(c.path, 'Game'), { disposable: true });
+    }
     if(values.loadout || shotgunLoadout) {
       const {stageLoadoutLive}=await import('./loadout-live.mjs');
       c.removeLoadout=stageLoadoutLive(join(c.path,'Game'),{disposable:true,shotgun:shotgunLoadout});
@@ -1033,6 +1039,16 @@ try {
       });
       await check('stock AK-74 has no upgrades or remote attachments while walking',()=>!!result.loadout);
     }
+    if (values['loadout-l85']) {
+      const { exerciseL85Live } = await import('./loadout-live-l85.mjs');
+      await check('both native peers visible for L85 inspection', both);
+      result.loadoutL85 = await exerciseL85Live({
+        alpha: a, bravo: b, disposable: true, signal,
+        moveAlpha: () => issue(a, 'walk'),
+        restoreAlpha: () => issue(a, 'restore'),
+      });
+      await check('stock L85 reload, suppressor and cleanup verified', () => !!result.loadoutL85.cleanup);
+    }
     if (shotgunLoadout) {
       const {exerciseShotgunLoadoutLive}=await import('./loadout-live.mjs');
       await check('both native peers visible for shotgun and outfit inspection',both);
@@ -1387,7 +1403,7 @@ try {
       }
       const startHP=clients.map(c=>c.native.inventory.hp);
       if (lethalPair) {
-        const {planCorpseApproach}=await import('./lethal-live.mjs');
+        const {planPairedApproach}=await import('./lethal-live.mjs');
         const discover=lethalTools.createLethalPairDiscovery(worker.dir,graph);
         let plan;
         await check('stock stalker with two reachable firing positions',()=>plan=discover(),18000);
@@ -1397,9 +1413,10 @@ try {
           dbPath:loadConfig(root).database, audit:lethalAudit, signal, report:result.lethalPair,
           async stage({phase,target,lanes,signal:phaseSignal}) {
             phaseSignal.throwIfAborted();
-            const poses=clients.map(c=>phase==='shoot' ? lanes.find(lane=>lane.id===c.id)
-              : planCorpseApproach(c.actor,target,graph));
-            if (poses.some(p=>!p)) throw Error('No valid approach for both players');
+            const poses=phase==='shoot' ? clients.map(c=>lanes.find(lane=>lane.id===c.id))
+              : planPairedApproach(clients.map(c=>c.actor),target,graph);
+            if (!poses || poses.some(p=>!p)) throw Error('No valid approach for both players');
+            if (phase==='loot') result.lethalPair.approach={body:{x:target.x,y:target.y,z:target.z},poses};
             await stage(target, 'lethal pair '+phase, poses, phaseSignal);
           }
         });
@@ -1608,6 +1625,10 @@ try {
             }));
             shot.evidence = { host, attack, moved: !!motion, receipts: observed.map(c => c.receipt ?? null) };
             const proof = verified(host, observed);
+            // Keep confirmed blend evidence if the stock creature never attacks.
+            // The combined scenario still requires a verified native melee edge.
+            if (proof && !shot.blend) shot.blend = structuredClone(proof);
+            if (motion && !shot.motion) shot.motion = structuredClone(motion);
             if (!proof || !motion || !attack) return false;
             result.creatureHitFx = { ...proof, attack, motion, shot };
             return true;

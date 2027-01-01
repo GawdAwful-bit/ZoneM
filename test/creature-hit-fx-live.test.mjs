@@ -35,6 +35,11 @@ test('options isolate the private supported-family mutant trial', () => {
   const options = {alpha:'a',bravo:'b',server:'server',worker:'worker',background:true,native:true,
     'creature-hit-fx':true,family:'tushkano',mutant:true,reactions:false};
   validateCreatureHitFxOptions(options);
+  for (const [family,asset] of [['zombie','zombie_3'],['pseudodog','pseudodog_grey']]) {
+    validateCreatureHitFxOptions({...options,family});
+    assert.ok(supportedCreatureHitFx('monsters/'+family+'/'+asset,family));
+    assert.equal(supportedCreatureHitFx('monsters/'+family+'/unknown',family),undefined);
+  }
   validateCreatureHitFxOptions({...options, family:'snork',mutant:false,geometry:'geometry'});
   for (const incompatible of [{family:'dog'}, {family:undefined}, {worker:undefined},
     {native:false}, {background:false}, {reactions:true}, {internet:true}, {'shot-evaluation':true}]) {

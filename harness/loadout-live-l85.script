@@ -1,0 +1,291 @@
+-- Private paired probe. The production scene and renderer own all replica writes.
+local protocol = "ZM_LOADOUT_L85_1"
+local rifle, silencer, ammo = "wpn_l85_alt", "wpn_sil_nato", "ammo_5.56x45_fmj"
+local model = [[dynamics\weapons\wpn_l85\wpn_l85_sk3]]
+local sections = {rifle,silencer,ammo}
+local work, registered
+
+local function file(name)
+    return getFS():update_path("$app_data_root$", "zonem/" .. name)
+end
+
+local function read(name, limit)
+    local input = io.open(file(name),"rb")
+    if not input then return end
+    local data = input:read(limit+1) or ""
+    input:close()
+    if #data <= limit then return data end
+end
+
+local function request()
+    if read("test.flag",1024) == nil or read("replica.txt",8) ~= "client" or
+        read("link.txt",16) ~= "online" or not db or not db.actor or level.name() ~= "l01_escape" then return end
+    local flag = read("loadout-l85.flag",160) or ""
+    local run, role, peer = flag:match("^" .. protocol .. " ([a-f0-9]+) (bravo) ([A-Za-z0-9_%-]+)\n$")
+    if not run then run, role = flag:match("^" .. protocol .. " ([a-f0-9]+) (alpha)\n$") end
+    if run and #run == 32 and (not peer or #peer <= 40) then return run, role, peer end
+end
+
+local function command(state, name)
+    return read("loadout-l85-" .. state.run .. "." .. name,64) == state.run .. "\n"
+end
+
+local function report(state, row)
+    local out = io.open(file("loadout-l85-" .. state.run .. ".report"),"wb")
+    if not out then return end
+    state.seq = state.seq+1
+    out:write(protocol," ",state.run," ",state.role," ",state.seq,"\n",row,"\nEND\n")
+    out:close()
+end
+
+local function fail(state, reason)
+    if state.restoring then state.restore_failed = true end
+    state.failed = true
+    report(state,"error " .. (state.restoring and "restore-" or "") .. reason)
+end
+
+local function uid(item) return item and item:id() end
+local function valid_id(id) return type(id) == "number" and id >= 0 and id < 65535 and id%1 == 0 end
+local function visual(name) return type(name) == "string" and name:lower():gsub("/","\\"):gsub("%.ogf$","") end
+
+local function entity_for(record)
+    return record and alife():object(record.id)
+end
+
+local function owns(state, entity, record)
+    return entity and entity.parent_id == state.actor and entity:name() == record.name and entity:section_name() == record.section
+end
+
+local function watched(state, section)
+    return section == rifle or section == silencer or state.compatible[section]
+end
+
+local function scan(state, actor, consuming)
+    local items, conflict = {}, false
+    actor:iterate_inventory(function(_,item)
+        local section = item:section()
+        if not watched(state,section) then return false end
+        local record = state.records[section]
+        local entity = entity_for(record)
+        -- Native attach destroys the loose entity. Its last online wrapper can
+        -- remain attached to inventory until the game finishes that update.
+        if consuming and section == silencer and record and not entity and uid(item) == record.id then return false end
+        if not record or items[section] or uid(item) ~= record.id or uid(item:parent()) ~= state.actor or
+            not owns(state,entity,record) then conflict = true; return true end
+        items[section] = item
+        return false
+    end,actor)
+    return not conflict and items or nil
+end
+
+local function seed(state, actor)
+    state.slot = actor:item_in_slot(2) and 3 or 2
+    state.other = uid(actor:item_in_slot(5-state.slot))
+    state.prior_slot, state.prior_item = actor:active_slot(), uid(actor:active_item())
+    if actor:item_in_slot(state.slot) or IsMoveState("mcCrouch") then return fail(state,"initial-slot-or-stance") end
+    if state.prior_item and uid(actor:item_in_slot(state.prior_slot)) ~= state.prior_item then return fail(state,"prior-slot") end
+    for section in (ini_sys:r_string_ex(rifle,"ammo_class") or ""):gmatch("[%w_%.%-]+") do state.compatible[section] = true end
+    if not state.compatible[ammo] or ini_sys:r_string_ex(rifle,"silencer_name") ~= silencer then return fail(state,"stock-config") end
+    if not scan(state,actor) then return fail(state,"inventory-not-empty") end
+    state.seeded = true
+    for _,section in ipairs(sections) do
+        local created = alife_create_item(section,actor,section == ammo and {ammo=15} or nil)
+        local entity = section == ammo and created and created[1] or created
+        if not entity or not valid_id(entity.id) then return fail(state,"spawn-id") end
+        local record = {id=entity.id,name=entity:name(),section=section}
+        state.records[section] = record
+        if not owns(state,entity,record) or (section == ammo and #created ~= 1) then return fail(state,"spawn-ownership") end
+    end
+end
+
+local function fixture_ids(state)
+    local ids = {}
+    for i, section in ipairs(sections) do ids[i] = state.records[section] and tostring(state.records[section].id) or "-" end
+    return table.concat(ids," ")
+end
+
+local function mask(item)
+    if item:weapon_is_scope() or item:weapon_is_grenadelauncher() then return end
+    return item:weapon_is_silencer() and 2 or 0
+end
+
+local function install_facts(item)
+    local count, stock = 0, false
+    item:iterate_installed_upgrades(function(id)
+        count, stock = count+1, stock or id == "up_fiftha_l85"
+        return count > 1
+    end)
+    return count == 1 and stock and item:weapon_silencer_status() == 2 and item:weapon_scope_status() == 0
+end
+
+local function draw(state, actor, item, items)
+    if not state.checked then
+        if not install_facts(item) or mask(item) ~= 0 or items[ammo]:ammo_get_count() ~= 15 then return fail(state,"stock-fixture") end
+        state.checked = true
+    end
+    local slotted = uid(actor:item_in_slot(state.slot))
+    if slotted and slotted ~= uid(item) then return fail(state,"weapon-slot-conflict") end
+    if not state.draw_sent then
+        state.draw_sent = true
+        if slotted then actor:activate_slot(state.slot) else actor:move_to_slot(item,state.slot,false) end
+        return
+    end
+    if slotted ~= uid(item) or uid(actor:active_item()) ~= uid(item) or actor:active_slot() ~= state.slot or item:get_state() ~= 0 then return end
+    item:set_ammo_elapsed(25) -- Setup on the exact owned fixture. The game moves the remaining five cartridges.
+    if item:get_ammo_in_magazine() ~= 25 then return fail(state,"fixture-magazine") end
+    state.phase = "plain"
+end
+
+local function read_alpha(state, actor)
+    if not state.phase then state.phase = "setup"; seed(state,actor) end
+    if state.failed then return end
+    local items = scan(state,actor,state.attach_sent)
+    if not items then return fail(state,"inventory-fixture-conflict") end
+    local item, box = items[rifle], items[ammo]
+    if state.phase == "setup" and (not item or not box or not items[silencer]) then return end
+    if not item or not box or not item:is_weapon() or visual(item:get_visual_name()) ~= model then return fail(state,"native-fixture") end
+    if state.phase == "setup" then return draw(state,actor,item,items) end
+    if uid(actor:active_item()) ~= uid(item) or actor:active_slot() ~= state.slot or uid(actor:item_in_slot(state.slot)) ~= uid(item) then
+        return fail(state,"lost-active-rifle")
+    end
+    if IsMoveState("mcCrouch") then return fail(state,"unexpected-crouch") end
+    local native, addons, loaded, reserve = item:get_state(), mask(item), item:get_ammo_in_magazine(), box:ammo_get_count()
+    if addons == nil then return fail(state,"unexpected-native-addon") end
+    if state.phase == "plain" and command(state,"attach") then
+        if not state.attach_sent then
+            if native ~= 0 or addons ~= 0 or not items[silencer] then return fail(state,"attach-precondition") end
+            state.attach_sent = true
+            item:weapon_addon_attach(items[silencer])
+            return
+        end
+        local part = state.records[silencer]
+        if addons == 2 and not items[silencer] and not entity_for(part) and not level.object_by_id(part.id) then
+            state.phase = "attached"
+        end
+    elseif state.phase == "attached" and command(state,"reload") then
+        if native ~= 0 or addons ~= 2 or loaded ~= 25 or reserve ~= 15 then return fail(state,"reload-precondition") end
+        state.phase = "reloading"
+        actor:reload_weapon()
+        return
+    elseif state.phase == "reloading" then
+        if addons ~= 2 then return fail(state,"reload-lost-suppressor") end
+        if native == 7 then state.saw_reload = true end
+        if state.saw_reload and native == 0 then
+            if loaded ~= 30 or reserve ~= 10 then return fail(state,"reload-ammo-accounting") end
+            state.phase = "reloaded"
+        end
+    elseif state.phase == "reloaded" and command(state,"detach") then
+        if not state.detach_sent then
+            if native ~= 0 or addons ~= 2 or items[silencer] or entity_for(state.records[silencer]) then return fail(state,"detach-precondition") end
+            state.detach_sent = true
+            item:weapon_addon_detach(silencer,false) -- Discard the probe-owned addon without creating another item.
+            return
+        end
+        if addons == 0 and not items[silencer] and not entity_for(state.records[silencer]) then state.phase = "bare" end
+    end
+    report(state,string.format("native %s %s %d %d %d %d",state.phase,fixture_ids(state),native,addons,loaded,reserve))
+end
+
+local function restore(state, actor)
+    if state.seeded then
+        if state.prior_item and uid(actor:item_in_slot(state.prior_slot)) ~= state.prior_item then return fail(state,"prior-slot") end
+        local active = uid(actor:active_item())
+        if active ~= state.prior_item then
+            if active and (not state.records[rifle] or active ~= state.records[rifle].id) then return fail(state,"active-conflict") end
+            if not state.switch_sent then state.switch_sent = true; actor:activate_slot(state.prior_item and state.prior_slot or 0) end
+            return
+        end
+        if not state.release_sent then
+            for _,record in pairs(state.records) do
+                local entity = entity_for(record)
+                if entity and not owns(state,entity,record) then return fail(state,"fixture-ownership") end
+            end
+            for _,record in pairs(state.records) do
+                local entity = entity_for(record)
+                if entity then alife_release(entity) end
+            end
+            state.release_sent = true
+        end
+        for _,record in pairs(state.records) do
+            if entity_for(record) or level.object_by_id(record.id) then return end
+        end
+        local present = false
+        actor:iterate_inventory(function(_,item)
+            if watched(state,item:section()) then present = true end
+            return present
+        end,actor)
+        if present then return end
+        if uid(actor:item_in_slot(5-state.slot)) ~= state.other or actor:item_in_slot(state.slot) then return fail(state,"weapon-slot-changed") end
+    end
+    report(state,"clean " .. fixture_ids(state))
+    state.finished = true
+end
+
+local function len(x,y,z) return math.sqrt(x*x+y*y+z*z) end
+
+local function read_bravo(state)
+    local root = level.get_attachment("zonem_player_" .. state.peer)
+    local body = root and root:get_attachment("body")
+    local gun = body and body:get_attachment("zonem_held_gun")
+    if not gun or not root:get_visible() or not body:get_visible() or not gun:get_visible() then return end
+    local clip
+    for _,row in ipairs(zonem_render.inspect_held()) do
+        local id, section, cycle = row:match("^(%S+) (%S+) .+ (%S+)$")
+        if id == state.peer and section == rifle then clip = cycle end
+    end
+    if not clip then return end
+    if visual(gun:get_model()) ~= model then return fail(state,"replica-model") end
+    if gun:bone_id("wpn_body") ~= 0 or gun:bone_id("wpn_scope") ~= 4 or gun:bone_id("wpn_launcher") ~= 3 or
+        gun:bone_id("wpn_silencer") ~= 5 then return fail(state,"replica-weapon-bones") end
+    if not gun:bone_visible(0) or gun:bone_visible(4) or gun:bone_visible(3) then return fail(state,"replica-visibility") end
+    local addons = gun:bone_visible(5) and 2 or 0
+    local anchor, tip_id = body:bone_id("bip01_r_finger1"), body:bone_id("bip01_r_finger11")
+    if not valid_id(anchor) or not valid_id(tip_id) or anchor == tip_id or gun:get_parent_bone() ~= anchor or
+        not body:bone_visible(anchor) or not body:bone_visible(tip_id) then return fail(state,"replica-grip-bones") end
+    body:force_update_xform(false)
+    gun:force_update_xform(false)
+    local point, hand, tip = body:get_transform().c,body:bone_position(anchor),body:bone_position(tip_id)
+    local xform = gun:get_transform()
+    local gun_point, forward = xform.c,xform.k
+    local dx,dy,dz = tip.x-hand.x,tip.y-hand.y,tip.z-hand.z
+    local axis, direction = len(forward.x,forward.y,forward.z),len(dx,dy,dz)
+    if not (axis >= 0.95 and axis <= 1.05 and direction > 0.001) then return fail(state,"replica-transform") end
+    local grip = len(gun_point.x-hand.x,gun_point.y-hand.y,gun_point.z-hand.z)
+    local alignment = (dx*forward.x+dy*forward.y+dz*forward.z)/(axis*direction)
+    local peak, samples = 0, 0
+    if clip == "norm_torso_2_reload_0" then
+        for _,row in ipairs(zonem_render.inspect_combat()) do
+            local id, section, phase, cycle, reaction, travel, count =
+                row:match("^peer (%S+) (%S+) %d (%S+) (%S+) %d+ (%S+) %d+ (%d+%.%d+) (%d+)$")
+            if id == state.peer and section == rifle and phase == "reload" and cycle == clip and reaction == clip then
+                peak, samples = tonumber(travel),tonumber(count)
+            end
+        end
+    end
+    report(state,string.format("drawn %s %d %s %.6f %.6f %.6f %.6f %.6f %.6f %.6f %d",
+        state.peer,addons,clip,point.x,point.z,gun_point.x,gun_point.z,grip,alignment,peak,samples))
+end
+
+local function update()
+    local run, role, peer = request()
+    if not run or (work and (work.run ~= run or work.role ~= role or work.peer ~= peer or work.finished)) then return end
+    local actor, now = db.actor,time_global()
+    if not actor:alive() then return end
+    work = work or {run=run,role=role,peer=peer,actor=actor:id(),seq=0,records={},compatible={}}
+    if actor:id() ~= work.actor or (work.tick and now-work.tick < 35) then return end
+    work.tick = now
+    if command(work,"restore") then
+        work.restoring = true
+        if role == "bravo" then report(work,"closed"); work.finished = true
+        elseif not work.restore_failed and not pcall(restore,work,actor) then fail(work,"api") end
+    elseif not work.failed then
+        local probe = role == "alpha" and read_alpha or read_bravo
+        if not pcall(probe,work,actor) then fail(work,"probe-api") end
+    end
+end
+
+function on_game_start()
+    if registered then return end
+    registered = true
+    RegisterScriptCallback("actor_on_update",update)
+end

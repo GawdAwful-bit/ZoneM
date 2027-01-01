@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { Lua } from 'wasmoon-lua5.1';
 import { openManagedReceiptRuntime } from '../dedicated/receipt-runtime.mjs';
 import { allocateLethalRoot, findLethalProxies, monitorLethalMailbox, parseLethalSample,
-  planCorpseApproach, planLethalLanes, runLethalLive, runLethalScenario } from '../harness/lethal-live.mjs';
+  planCorpseApproach, planPairedApproach, planLethalLanes, runLethalLive, runLethalScenario } from '../harness/lethal-live.mjs';
 import { connectSimulation } from '../src/simulation.mjs';
 import { openWorld } from '../src/persistence.mjs';
 
@@ -54,6 +54,17 @@ test('corpse approach requires a reachable node with clear inspection geometry',
   assert.ok(Math.hypot(next.x - body.x, next.z - body.z) <= 2.35);
   assert.equal(planCorpseApproach(pose, body, { ...geometry, allowsMovement: () => false }), undefined);
   assert.equal(planCorpseApproach(pose, body, { ...geometry, allows: () => false }), undefined);
+});
+
+test('two looters use different clear spots away from the inspection boundary', () => {
+  const poses=[{x:0,y:0,z:0},{x:0,y:0,z:0}];
+  const body={x:3.6,y:0,z:0};
+  const [a,b]=planPairedApproach(poses,body,geometry);
+  assert.ok(Math.hypot(a.x-b.x,a.z-b.z)>=0.8);
+  for (const p of [a,b]) assert.ok(Math.hypot(p.x-body.x,p.z-body.z)<=1.75);
+  const oneSpot={...geometry,nearestNode:()=>({x:2.1,y:0,z:0})};
+  assert.equal(planPairedApproach(poses,body,oneSpot),undefined);
+  assert.equal(planPairedApproach(poses,body,{...geometry,allows:()=>false}),undefined);
 });
 
 test('an elevated body admits a walkable floor approach without extending reach', () => {

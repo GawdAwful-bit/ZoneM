@@ -5,7 +5,7 @@ import { createPopulation } from '../src/population.mjs';
 
 export const creatureHitFxFlag = 'creature-hit-fx';
 export const creatureHitFxFile = creatureHitFxFlag + '.txt';
-export const creatureHitFxFamilies = Object.freeze(['tushkano', 'snork']);
+export const creatureHitFxFamilies = Object.freeze(['tushkano', 'snork', 'zombie', 'pseudodog']);
 
 // Native action IDs restart at one on every connection, including relocation.
 export function observeCreatureShot(previous, event) {
@@ -22,7 +22,7 @@ export function validateCreatureHitFxOptions(values) {
     'geometry', 'mutant', 'family', creatureHitFxFlag]);
   if (!values.native || !values.background || !values.worker || !creatureHitFxFamilies.includes(values.family) ||
       Object.entries(values).some(([key, value]) => value && !allowed.has(key)))
-    throw Error('Use --creature-hit-fx with private --native --background --worker GAME and --family tushkano or snork, without --reactions');
+    throw Error('Use --creature-hit-fx with private --native --background --worker GAME and --family tushkano, snork, zombie or pseudodog, without --reactions');
 }
 
 const idToken = /^[A-Za-z0-9_-]{1,64}$/;

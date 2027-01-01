@@ -1,0 +1,131 @@
+-- Actor positioning for a disposable checkpoint copy. Never touches the box.
+local prefix = "stash-pickup-preflight-"
+local last, registered, original_actor, retired, approach_used
+
+local function path(file)
+    return getFS():update_path("$app_data_root$", "zonem/" .. file)
+end
+
+local function read(file, cap)
+    local f = io.open(path(file), "rb")
+    if not f then return end
+    local raw = f:read(cap + 1) or ""
+    f:close()
+    if #raw <= cap then return raw end
+end
+
+local function hex(value)
+    return value and #value == 32 and value:match("^[0-9a-f]+$")
+end
+
+local function point(p)
+    local function finite(n) return type(n) == "number" and math.abs(n) <= 100000 end
+    return p and finite(p.x) and finite(p.y) and finite(p.z)
+end
+
+local function near(a,b,range)
+    return point(a) and point(b) and (a.x-b.x)^2 + (a.y-b.y)^2 + (a.z-b.z)^2 <= range^2
+end
+
+local function adjacent_floor(p,actor)
+    for _,delta in ipairs({{1.4,0},{-1.4,0},{0,1.4},{0,-1.4}}) do
+        local x,z = p.x + delta[1], p.z + delta[2]
+        local hit = rq_result()
+        if level.ray_pick(vector():set(x,p.y+0.65,z),vector():set(0,-1,0),1.25,rq_target.rqtStatic,hit,actor)
+            and type(hit.range) == "number" and hit.range >= 0.15 and hit.range <= 1.10 then
+            local v = vector():set(x,p.y+0.69-hit.range,z)
+            local node = level.vertex_id(v)
+            if type(node) == "number" and node >= 0 and node < 4294967295 then
+                if near(level.vertex_position(node),v,1.2) then return v end
+            end
+        end
+    end
+end
+
+local function xyz(p)
+    return ("%.7f %.7f %.7f"):format(p.x,p.y,p.z)
+end
+
+local function publish(boot,lease,nonce,status,origin,arrived,initial,box_online)
+    local out = io.open(path(prefix .. "output.txt"), "wb")
+    if not out then return end
+    local header = table.concat({"PREFLIGHT1",boot,lease,nonce,status}, " ")
+    local body = origin and ("ACTOR "..xyz(origin).." "..xyz(arrived).." "..initial.." "..box_online.."\n") or ""
+    local wrote = out:write(header,"\n",body,"END\n")
+    local closed = out:close()
+    return wrote and closed
+end
+
+local function step()
+    if not USE_MARSHAL then return end
+    local flag = read(prefix .. "flag",100)
+    local boot,lease = nil,nil
+    if flag then boot,lease = flag:match("^PREFLIGHT1 (%d+) ([0-9a-f]+)\n$") end
+    if not boot or #boot ~= 29 or not hex(lease) or read("worker-epoch.txt",32) ~= boot.."\n"
+        or read("worker-level.txt",80) ~= "l01_escape\n" or level.name() ~= "l01_escape" then return end
+    local raw = read(prefix .. "request.txt",512)
+    if not raw then return end
+    local e,l,nonce,mode,id,native,x,y,z = raw:match(
+        "^PREFLIGHT1 (%S+) (%S+) (%S+) (%a+) ([0-9a-f%-]+) (%d+) ([%d.%-]+) ([%d.%-]+) ([%d.%-]+)\nEND\n$")
+    if e ~= boot or l ~= lease or not hex(nonce) or (mode ~= "approach" and mode ~= "observe") or #id ~= 36 or #native > 5 then return end
+    local p = {x=tonumber(x),y=tonumber(y),z=tonumber(z)}
+    native = tonumber(native)
+    if native > 65534 or not point(p) then return end
+    local current = db and db.actor
+    if original_actor and original_actor ~= current then retired = true end
+    if retired then publish(boot,lease,nonce,"unverified"); return end
+    if not current or current.afterFirstUpdate ~= true or not current:alive() or current:get_current_holder() then return end
+    original_actor = current
+    local key = lease..nonce
+    if last and last.key == key and last.request ~= raw then return end
+    if last and last.key == key and last.written then return end
+    if not last or last.key ~= key then
+        if mode == "approach" and approach_used then publish(boot,lease,nonce,"unverified"); return end
+        -- The coordinator sends an exact ID only after the ALife-only read.
+        -- Recheck the current object and saved anchor before moving the actor.
+        local sim = alife()
+        local se = sim and sim:object(native)
+        local state = alife_storage_manager.get_state()
+        local world = state and state.zonem_worker_stash_world_v1
+        local record = world and world.records and world.records[id]
+        local tag = state and state.se_object and state.se_object[native]
+        if not se or se.id ~= native or se.parent_id ~= 65535 or se:section_name() ~= "inv_backpack"
+            or not record or record.nativeId ~= native or record.state ~= "ready" or record.map ~= level.name()
+            or not near(record.position,p,0.15) or not near(se.position,p,0.15) or record.name ~= se:name()
+            or not tag or tag.name ~= record.name or tag.zonem_worker_stash_v1 ~= world.id..":"..id then
+            publish(boot,lease,nonce,"unverified")
+            return
+        end
+        local origin = current:position()
+        if not point(origin) then return end
+        last = {key=key,request=raw,origin={x=origin.x,y=origin.y,z=origin.z}, initial=level.object_by_id(native) and "1" or "0", moved=false}
+        if mode == "approach" then approach_used = true end
+        if not near(origin,p,3) then
+            local target = mode == "approach" and adjacent_floor(p,current)
+            if not target then last.failure=mode == "approach" and "invalid_floor" or "not_near"
+            else
+                last.moved = true
+                current:set_actor_position(target,false,false)
+                return
+            end
+        end
+    end
+    if last.failure then
+        last.written = publish(boot,lease,nonce,last.failure)
+    else
+        local arrived = current:position()
+        if near(arrived,p,3) then
+            last.written = publish(boot,lease,nonce,last.moved and "positioned" or "nearby",last.origin,arrived,
+                last.initial,level.object_by_id(native) and "1" or "0")
+        end
+    end
+end
+
+function on_game_start()
+    if registered then return end
+    registered = true
+    RegisterScriptCallback("actor_on_update",step)
+    local function retire() if original_actor then retired = true end end
+    RegisterScriptCallback("on_game_load",retire)
+    RegisterScriptCallback("actor_on_net_destroy",retire)
+end

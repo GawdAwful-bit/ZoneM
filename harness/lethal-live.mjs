@@ -107,8 +107,8 @@ export function planLethalLanes(rows, previous, geometry, section) {
   }
 }
 
-export function planCorpseApproach(pose, body, geometry) {
-  let chosen, shortest = 6;
+function corpseApproaches(pose, body, geometry) {
+  const options = [];
   const bearing = angle(body, pose);
   const canWalk = geometry.allowsMovement ?? geometry.allows;
   for (const radius of [1.25, 1.75, 2]) {
@@ -122,12 +122,30 @@ export function planCorpseApproach(pose, body, geometry) {
         geometry.nearestNode({ ...point, y: pose.y }, limits);
       if (!node || distance(node, body) > inspectMargin || !geometry.allows(node, body)) continue;
       const step = distance(pose, node);
-      if (step >= shortest || !canWalk(pose, node)) continue;
-      shortest = step;
-      chosen = { x: node.x, y: node.y, z: node.z, yaw: angle(node, body) };
+      if (step >= 6 || !canWalk(pose, node)) continue;
+      options.push({ step, range:distance(node,body), pose:{ x:node.x, y:node.y, z:node.z, yaw:angle(node,body) } });
     }
   }
-  return chosen;
+  return options;
+}
+
+export function planCorpseApproach(pose, body, geometry) {
+  return corpseApproaches(pose,body,geometry).sort((a,b)=>a.step-b.step)[0]?.pose;
+}
+
+export function planPairedApproach(actors, body, geometry) {
+  assert.equal(actors.length,2);
+  const [left,right]=actors.map(actor=>corpseApproaches(actor,body,geometry));
+  let best, shortest=Infinity;
+  for (const a of left) for (const b of right) {
+    // Allow for physics settling during the test-only relocation restart.
+    if (Math.max(a.range,b.range)>1.75 || Math.min(a.range,b.range)<0.9 ||
+        Math.hypot(a.pose.x-b.pose.x,a.pose.z-b.pose.z)<0.8) continue;
+    if (a.step+b.step>=shortest) continue;
+    shortest=a.step+b.step;
+    best=[a.pose,b.pose];
+  }
+  return best;
 }
 
 function database(path, cb) {
