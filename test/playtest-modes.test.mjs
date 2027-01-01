@@ -8,7 +8,9 @@ import { join } from 'node:path';
 for (const [options,reason] of [
   [['--loadout'],/Use --loadout/],
   [['--loadout','--native','--gear','--worker','test'],/Use --loadout/],
-  [['--stash-pair'],/Use --stash-pair/],
+  [['--stash-pair'],/Use one of --stash-use or --stash-pair/],
+  [['--stash-use'],/Use one of --stash-use or --stash-pair/],
+  [['--stash-pair','--stash-use','--native','--worker','test'],/Use one of --stash-use or --stash-pair/],
   [['--mixed-trips','5'],/Use --mixed-trips/],
   [['--mixed-restart'],/Use --mixed 8/],
   [['--peer-light'],/Use --peer-light with --patrols/],
