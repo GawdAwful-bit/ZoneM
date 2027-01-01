@@ -22,12 +22,13 @@ local function connect(peer,key)
   local id=peer+100
   wallet[key]=wallet[key] or 150000
   roster[peer]={id=peer,avatar_id=id,level=5}
-  body[id]={pos=vector():set(132.55,-4.824,23.35),position=function(self) return self.pos end,
+  body[id]={pos=vector():set(132.55,-4.824,23.35),position=function(self) return self.pos end,id=function() return id end,
             game_vertex_id=function() return 500 end}
 end
 connect(1,"owner") connect(2,"buyer") connect(3,"second")
-local function drop(peer) roster[peer],ids[peer]=nil,nil end
+local function drop(peer) roster[peer],ids[peer],body[peer+100]=nil,nil,nil end
 local fail,trade,recall=false,true,false
+local busy,teleports,leaving=false,0,{}
 local function add(n,who,section,condition)
     stock[n]={parent_id=who+100,id=n,condition=condition or 1,section=section or "beer",
         section_name=function(self) return self.section end}
@@ -49,24 +50,41 @@ local function process(map)
         level_name=function(_,i) return i==5 and mapName or "l01_escape" end,
         object=function(_,n) return stock[n] or workers[n] end,
         iterate_objects=function(_,f) for _,se in pairs(workers) do f(se) end end,
-        set_switch_online=function(_,id,on) assert(map and writes) body[id]=on and workers[id].npc or nil end,
+        set_switch_online=function(_,id,on)
+            assert(map and writes)
+            if on then leaving[id],body[id]=nil,workers[id].npc
+            elseif body[id] then leaving[id]=2 end
+        end,
         set_switch_offline=function(_,id,v) assert(map and v and workers[id]) end
     } end
     env.coop_mode={when_srv=function(f) f() end,decides_world=function() return not map end,
         follows_world=function() return map end,leads_here=function() return map end,actor_is_player=function() return false end}
     env.coop_mode.share_down=function(k,g,s) env.get,env.receive=g,s end
-    env.coop_mode.share_up=function(k,g,s) env.report,env.hear=g,s end
+    env.coop_mode.share_up=function(k,g,s)
+        if k=="zm_business_entry" then env.entry_report,env.entry_hear=g,s
+        else assert(k=="zm_worker_shift") env.report,env.hear=g,s end
+    end
     env.coop_mode.writes=function(id) return map and writes end
     env.coop_util={level_of_gvid=function() return mapName end,players=function()
         local list={} for _,p in pairs(roster) do table.insert(list,p) end return list end}
     env.coop_npc_players={standing=function() return true end}
-    env.coop_bounty={position_of=function(id) return body[id].pos,1,1,5 end}
+    env.coop_bounty={position_of=function(id) return body[id] and body[id].pos,1,1,5 end}
     env.get_story_se_object=function(s)
         assert(s=="bar_visitors_barman_stalker_trader")
         return {id=800,alive=function() return true end}
     end
-    body[800]={is_trade_enabled=function() return trade end,enable_trade=function() trade=true end,disable_trade=function() trade=false end}
+    local barkeep={is_trade_enabled=function() return trade end,enable_trade=function() trade=true end,
+        disable_trade=function() trade=false end,id=function() return 800 end,
+        position=function() return vector():set(132.30,-4.745,21.0) end}
+    if map and mapName=="l05_bar" then body[800]=barkeep end
+    env.IsStalker=function(o) return o.id~=nil end
+    env.IsMonster=function() return false end
     env.level={name=function() return mapName end,object_by_id=function(n) return body[n] end,
+        iterate_nearest=function(pos,r,fn)
+            for _,obj in pairs(body) do
+                if obj:position():distance_to_sqr(pos)<r*r and fn(obj) then return end
+            end
+        end,
         vertex_id=function(pos) assert(pos.x==sx) return 77 end}
     env.alife_create=function(section,pos,vertex,gv)
         assert(map and section==expectedWorker and vertex==77 and gv==500)
@@ -75,21 +93,37 @@ local function process(map)
         local npc={trade=true,talk=true,section=function() return section end,
             disable_talk=function(self) self.talk=false end,disable_trade=function(self) self.trade=false end,
             is_trade_enabled=function(self) return self.trade end,alive=function(self) return not self.dead end,
-            position=function() return pos end}
+            position=function() return pos end,id=function() return 900 end}
         workers[900]={id=900,section_name=npc.section,m_game_vertex_id=gv,npc=npc}
         cb.npc_on_net_spawn(npc)
         return workers[900]
     end
     env.coop_trade_window={host_price=function() return 1,2 end}
-    env.zm_clerk={update=function(_,t) recall=t[site]==true end}
+    env.zm_clerk={update=function(_,t)
+        recall=t.rostok_bar==true
+        if mapName~="l05_bar" then return end
+        if recall then
+            if not busy and body[800] then leaving[800]=leaving[800] or 2 end
+        else leaving[800],body[800]=nil,barkeep end
+    end}
     env.coop_mods_core={give=function(p,s)
         if fail then return false end
         delivered[p]=(delivered[p] or 0)+1 return true end,
-        teleport=function(p,pos) body[p+100].pos=pos return true end}
+        teleport=function(p,pos)
+            if not map then
+                for id,obj in pairs(body) do
+                    assert(id==p+100 or obj:position():distance_to_sqr(pos)>=0.9^2,"teleport into occupied entry")
+                end
+                teleports=teleports+1
+            end
+            body[p+100].pos=pos
+            return true
+        end}
     env.alife_release=function(se)
         if map then
             assert(writes and se==workers[900] and se:section_name()==expectedWorker)
-            workers[900],body[900],released=nil,nil,released+1
+            workers[900],body[900],leaving[900],released=nil,nil,nil,released+1
+        elseif se.id==135185 then return true
         elseif not fail then stock[se.id]=nil end
     end
     env.ini_sys={r_float_ex=function() return 1 end}
@@ -109,7 +143,16 @@ local function process(map)
     env.zm_business.on_game_start()
     env.modxml_zm_business.on_xml_read()
     env.cb=cb
-    env.tick=function() tick=tick+1200 cb.actor_on_update() end
+    env.tick=function()
+        tick=tick+1200
+        if map then
+            for id,n in pairs(leaving) do
+                leaving[id]=n-1
+                if n==1 then leaving[id],body[id]=nil,nil end
+            end
+        end
+        cb.actor_on_update()
+    end
     return env
 end
 local w,m=process(false),process(true)
@@ -150,6 +193,21 @@ local function cmd(p,op,extra)
     return t
 end
 local function act(p,op,extra) return w.serve(p,cmd(p,op,extra)) end
+local function shift()
+    m.receive(w.get()) m.tick() w.hear(m.report(),5) w.entry_hear(m.entry_report(),5)
+end
+local function finish_entry(peer)
+    local before=teleports
+    shift()
+    assert(teleports==before,"entry must wait for clearance")
+    for _=1,3 do
+        shift()
+        if teleports==before+1 then break end
+    end
+    assert(teleports==before+1 and view(peer).staffed,"owner did not reach staffed position")
+    w.entry_hear(m.entry_report(),5)
+    assert(teleports==before+1,"replayed clearance sent a second teleport")
+end
 local request=cmd(1,"buy")
 roster[1].level=1 assert(not w.serve(1,request)) roster[1].level=5
 body[101].pos.x=160 assert(not w.serve(1,request)) body[101].pos.x=132.55
@@ -166,8 +224,19 @@ assert(act(1,"stock",{item=20,unit=1001}) and not stock[20])
 assert(not act(1,"stock",{item=20}))
 assert(act(1,"price",{unit=1003}))
 assert(not act(2,"purchase",{unit=1}))
+busy=true
+local before=teleports
 assert(act(1,"enter"))
-m.receive(w.get()) m.tick() assert(recall and view(1).staffed)
+shift()
+assert(body[800] and recall and not view(1).staffed and not view(2).open and teleports==before)
+assert(not act(2,"purchase"))
+tick=tick+6000
+shift()
+assert(body[800] and not recall and view(2).open and teleports==before)
+busy=false
+assert(act(1,"enter"))
+finish_entry(1)
+assert(not body[800] and recall)
 assert(act(2,"purchase") and view(1).till==1003 and view(1).fees==0)
 assert(delivered[2]==1 and wallet.buyer==148997)
 add(24,1) assert(act(1,"stock",{item=24,unit=1001}))
@@ -214,12 +283,11 @@ assert(view(5).state=="mine" and wallet.owner==76034 and not view(5).open)
 add(28,5) assert(act(5,"stock",{item=28,unit=330}))
 body[102].pos=point(w.zm_sites.sites[site].outside)
 assert(not act(2,"purchase") and view(2).count==1)
-assert(act(5,"enter") and view(2).open and act(2,"purchase"))
+assert(act(5,"enter"))
+finish_entry(5)
+assert(view(2).open and act(2,"purchase"))
 assert(view(5).fees==0 and view(5).till==330)
 local yard=w.zm_sites.sites[site]
-local function shift()
-    m.receive(w.get()) m.tick() w.hear(m.report(),5)
-end
 assert(view(5).hireable and not view(5).hired and not act(2,"hire"))
 local hire=cmd(5,"hire")
 assert(act(5,"price",{unit=1001}) and not w.serve(5,hire))
@@ -255,7 +323,23 @@ m.tick() assert(released==0)
 shift() assert(view(2).open and spawned==1)
 connect(6,"owner") body[106].pos=point(yard.outside)
 assert(view(6).till==2162 and view(6).fees==170 and act(6,"withdraw") and wallet.owner==78196)
-assert(act(6,"enter")) shift() assert(not body[900] and view(6).staffed)
+local before=teleports
+assert(act(6,"enter"))
+shift()
+assert(body[900] and not view(6).staffed and not view(2).open and teleports==before)
+m.receive(w.get()) m.tick()
+assert(not next(m.entry_report()),"reported clear while worker was leaving")
+m.receive(w.get()) m.tick()
+assert(not body[900] and not next(m.entry_report()),"reported clear without a quiet interval")
+m.receive(w.get()) m.tick()
+local ready=m.entry_report()
+assert(ready[site] and teleports==before)
+w.entry_hear(ready,1) assert(teleports==before,"wrong map accepted")
+roster[6].level=1 w.entry_hear(ready,5) assert(teleports==before,"map transfer accepted")
+roster[6].level=5
+assert(act(6,"enter"))
+w.entry_hear(ready,5) assert(teleports==before,"old clearance accepted for new entry")
+finish_entry(6)
 body[106].pos=point(yard.outside) shift() assert(body[900] and spawned==1)
 local stale=m.report()
 assert(act(6,"dismiss") and not act(6,"dismiss") and not act(2,"purchase"))
@@ -274,24 +358,36 @@ w.cb.load_state({zm_business_v1={v=8}}) assert(not w.serve(5,request))
 for id,h in pairs(w.zm_sites.sites) do
     if h.worker then
         site,mapName,expectedWorker,sx=id,h.map,h.worker,h.entry[1]
-        roster,ids,wallet,body,workers,session={},{},{},{},{},{}
+        roster,ids,wallet,body,workers,session,leaving={},{},{},{},{},{},{}
         connect(1,"founder") connect(2,"customer")
         body[101].pos=point(h.outside) body[102].pos=point(h.outside)
         w=process(false) m=process(true)
         w.zm_estate.policy().npc_commission_percent=15
         assert(act(1,"buy",{name="Field Store"}),id)
-        add(120,1)
-        assert(act(1,"stock",{item=120,unit=1000}) and act(1,"hire"),id)
+        for _,n in ipairs({65535,4294967295}) do
+            add(n,1)
+            assert(not act(1,"stock",{item=n,unit=1000}) and stock[n])
+            stock[n]=nil
+        end
+        add(135185,1)
+        assert(act(1,"stock",{item=135185,unit=1000}) and view(1).count==0,id)
+        assert(not act(1,"stock",{item=135185,unit=1000}) and not act(2,"purchase"),id)
+        local pending={}
+        w.cb.save_state(pending)
+        w.cb.load_state(pending)
+        assert(view(1).count==0,id)
+        stock[135185]=nil
+        assert(view(1).count==1 and view(1).count==1 and act(1,"hire"),id)
         drop(1) shift()
         assert(view(2).open and act(2,"purchase"),id.." coverage")
         connect(7,"founder") body[107].pos=point(h.outside)
         assert(view(7).till==850 and view(7).fees==150 and act(7,"withdraw"),id.." commission")
-        assert(act(7,"enter")) shift()
+        assert(act(7,"enter")) finish_entry(7)
         assert(not body[900] and view(7).staffed,id.." handoff")
         assert(act(7,"dismiss")) shift()
         assert(not workers[900],id.." dismissal")
     end
 end
 `);
- console.log("PASS business transactions, hired shifts, map reports, owner and offline commission, dismissal, restart and tax expiry");
+ console.log("PASS business transactions, safe clerk handoffs, map reports, commissions, dismissal, restart and tax expiry");
 } finally { lua.global.close(); }

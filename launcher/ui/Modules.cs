@@ -195,6 +195,20 @@ public static class Modules
         if (data.Matches(text).Count != 1) throw new InvalidDataException("Choose the original RayLink filesystem layout.");
         Include(Path.Combine(game, "gamedata"), false);
         var fork = Freeplay.Prepare(files);
+        // Include the connection screen in new local layouts and exports. Older remote
+        // manifests still install precisely their original file list and fingerprint.
+        if (pack == null)
+        {
+            const string scriptName = "modxml_zm_join.script";
+            const string name = "scripts/" + scriptName;
+            using var source = typeof(Modules).Assembly.GetManifestResourceStream(scriptName)
+                ?? throw new InvalidDataException("Missing ZoneM connection screen.");
+            using var bytesOut = new MemoryStream();
+            source.CopyTo(bytesOut);
+            if (!files.TryAdd(name, string.Empty)) throw new InvalidDataException("ZoneM connection screen conflict.");
+            fork.Add(name, bytesOut.ToArray());
+            if (selected.Count != 0) export?.Add(name, string.Empty);
+        }
         foreach (var spec in selected.OrderBy(x => x.Key, StringComparer.Ordinal)) Resolve(spec.Key, spec.Value);
         if (pack != null)
         {

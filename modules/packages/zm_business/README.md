@@ -15,6 +15,8 @@ Review the price, tax and clerk terms and confirm. Names accept 2–32 English l
 
 Open your counter with **F7**, check the displayed commission and choose **Hire clerk**. Existing stalls start without a hire. The clerk takes over when you leave the staff area, including when you disconnect. There is no upfront charge. Both hired workers and Barkeep use the server's `npc_commission_percent`. Your sales while serving remain commission-free.
 
+When serving, stay close while the clerk clears the post. If the entrance is blocked, the handoff expires after six seconds. Refresh after stocking an item. The server waits for RayLink to confirm removal before offering the item for sale.
+
 The job persists across restarts. When the map is active, customers can buy once the worker is at the counter. Use **Refresh** if the window opened while the clerk was arriving. **Dismiss clerk** ends coverage and leaves stock and earnings intact. Repossession ends the hire. A new owner chooses their own staffing.
 
 The hired worker uses a dedicated NPC section and a fixed, protected service post. Keep the module installed in worlds containing this NPC, or restore a backup taken before enabling it.

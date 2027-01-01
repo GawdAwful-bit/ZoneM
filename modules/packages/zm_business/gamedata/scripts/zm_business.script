@@ -4,6 +4,9 @@ local EVENT, SAVE="zm.business","zm_business_v1"
 local sites,book,invalid,grants={},nil,nil,{}
 local grants_ready=false
 local next_update,next_sweep,evicted=0,0,{}
+local entries,entry_checks,entry_ready={},{},{}
+local entry_serial=0
+local ENTRY_TIMEOUT,ENTRY_CLEAR_MS=6000,400
 local function world() return coop_mode.decides_world() end
 local function point(c) return vector():set(c[1],c[2],c[3]) end
 local function at_counter(p,h)
@@ -24,6 +27,33 @@ local function position(p,h)
 end
 local function staffed(d,h,players)
     return d and zm_estate.inside(position(players[d.owner],h),h) or false
+end
+local function pending_entry(id,d,p,pos)
+    local order=entries[id]
+    if not order then return end
+    local h=sites[id]
+    if time_global()>=order.deadline or not d or d.review or d.owner~=order.owner or
+        not p or p.id~=order.peer or p.avatar_id~=order.avatar or
+        not at_counter(pos,h) or zm_estate.inside(pos,h) then
+        entries[id]=nil
+        return
+    end
+    return order
+end
+local function enter_when_clear(ready,lid)
+    if not world() or invalid or not lid or type(ready)~="table" then return end
+    local players=zm_estate.players()
+    for id,serial in pairs(ready) do
+        local order,h=entries[id],sites[id]
+        if order and h and serial==order.serial and not order.sent and alife():level_name(lid)==h.map then
+            local p=players[order.owner]
+            if pending_entry(id,book.deeds[id],p,position(p,h)) and p.level==lid then
+                -- The map has cleared the spot. The world still owns the teleport order.
+                if coop_mods_core.teleport(order.peer,point(h.entry)) then order.sent=true
+                else entries[id]=nil end
+            end
+        end
+    end
 end
 local function new_book()
     return {v=1,deeds={},revision={},returns={}}
@@ -46,6 +76,7 @@ local function valid(b)
 end
 local function load(md)
     grants_ready=false
+    entries,entry_checks,entry_ready={},{},{}
     zm_workers.reset()
     book,invalid,grants,next_sweep,next_update,evicted=new_book(),nil,{},0,0,{}
     if coop_mode.follows_world() or md[SAVE]==nil then return end
@@ -55,6 +86,8 @@ local function bump(id)
     book.revision[id]=(book.revision[id] or 0)+1
 end
 local function assess(id,d,players,now)
+    zm_market.confirm(d)
+    if d.intake then return end
     if zm_estate.assess(d,"business",players[d.owner],now) then
         table.insert(book.returns,d)
         book.deeds[id]=nil
@@ -106,15 +139,20 @@ local function serve(peer,a)
     local players=zm_estate.players()
     local key=api.sync.player_digest(peer)
     local p=players[key]
-    if not key or not p or p.id~=peer or not at_counter(position(p,h),h) then return false,"Stand at the counter" end
+    local pos=position(p,h)
+    if not key or not p or p.id~=peer or not at_counter(pos,h) then return false,"Stand at the counter" end
     local d=book.deeds[a.id]
     if d then assess(a.id,d,players,os.time()) d=book.deeds[a.id] end
     if d and d.review then return false,"Transaction needs review" end
+    if d and d.intake and a.op~="view" then return false,"Stock transfer in progress" end
     local mine=d and d.owner==key
     local human=staffed(d,h,players)
     local revision=book.revision[a.id] or 0
     local hired=d and d.hired==true and h.worker~=nil or false
-    local clerk=not human and (hired and zm_workers.available(a.id,revision) or clerk_present(h)) or false
+    local owner=d and players[d.owner]
+    local entering=entries[a.id] and pending_entry(a.id,d,owner,owner==p and pos or position(owner,h))
+    local clerk=not human and not entering and
+        (hired and zm_workers.available(a.id,revision) or clerk_present(h)) or false
     if a.op=="view" then
         local view=zm_estate.terms({state=not d and "available" or mine and "mine" or "occupied",
             name=d and d.name or h.name,price=h.price,revision=revision,staffed=human},"business",d)
@@ -142,8 +180,13 @@ local function serve(peer,a)
     end
     if a.op=="enter" then
         if not mine then return false,"Staff only" end
-        if not coop_mods_core.teleport(peer,point(h.entry)) then return false,"Entry unavailable" end
-        return true,"Serving at the counter"
+        if human then return true,"Serving at the counter" end
+        if not entering then
+            entry_serial=entry_serial+1
+            entries[a.id]={serial=entry_serial,owner=key,peer=peer,avatar=p.avatar_id,
+                deadline=time_global()+ENTRY_TIMEOUT}
+        end
+        return true,"Waiting for a clear entry. Stay at the counter."
     end
     return zm_market.transact(peer,key,p.avatar_id,d,a,human,clerk)
 end
@@ -153,9 +196,11 @@ local function permissions()
     for id,h in pairs(sites) do
         local d=book.deeds[id]
         local p=d and players[d.owner]
+        local order=entries[id] and pending_entry(id,d,p,position(p,h))
         if d and not d.review then
             out[id]={peer=p and p.id or -1,avatar=p and p.avatar_id or -1,staffed=staffed(d,h,players)}
             if h.worker and d.hired then out[id].hire=book.revision[id] end
+            if order then out[id].enter=order.serial end
         end
     end
     return out
@@ -186,30 +231,68 @@ local function lock_trade(h,owned)
         trade_state[se.id]=nil
     end
 end
+local function entry_clear(h,avatar)
+    local entry=point(h.entry)
+    if not level.iterate_nearest then return false end
+    local clear=true
+    level.iterate_nearest(entry,1.5,function(obj)
+        if obj:id()~=avatar and (IsStalker(obj) or IsMonster(obj)) then
+            local p=obj:position()
+            if (p.x-entry.x)^2+(p.z-entry.z)^2<0.9^2 and math.abs(p.y-entry.y)<1.5 then
+                clear=false
+                return true
+            end
+        end
+    end)
+    return clear
+end
 local function map_update(now)
     if not grants_ready then return end
-    local human={}
+    local human,waiting={},{}
+    local local_map=level.name()
     for id,h in pairs(sites) do
-        if h.map==level.name() then
+        if h.map==local_map then
             local row=grants[id]
             lock_trade(h,row~=nil)
             if row then
+                local check=entry_checks[id]
+                if row.enter then
+                    if not check or check.serial~=row.enter then
+                        check={serial=row.enter,deadline=now+ENTRY_TIMEOUT}
+                        entry_checks[id]=check
+                    end
+                else entry_checks[id],check=nil,nil end
                 for _,p in ipairs(coop_util.players()) do
                     local actor=p.avatar_id and level.object_by_id(p.avatar_id)
-                    if actor and p.level and alife():level_name(p.level)==h.map and zm_estate.inside(actor:position(),h) then
+                    if actor and p.level and alife():level_name(p.level)==h.map then
+                        local pos=actor:position()
                         if p.id==row.peer and p.avatar_id==row.avatar then
-                            human[id]=coop_npc_players.standing(p.avatar_id)
-                        elseif now>=(evicted[p.id] or 0) then
+                            if coop_npc_players.standing(p.avatar_id) then
+                                if zm_estate.inside(pos,h) then human[id]=true
+                                elseif check and now<check.deadline and at_counter(pos,h) then
+                                    waiting[id]=row
+                                    human[id]=true
+                                end
+                            end
+                        elseif zm_estate.inside(pos,h) and now>=(evicted[p.id] or 0) then
                             evicted[p.id]=now+1500
                             coop_mods_core.teleport(p.id,point(h.outside))
                         end
                     end
                 end
-            end
+            else entry_checks[id]=nil end
         end
     end
     zm_clerk.update(sites,human)
     zm_workers.update(sites,grants,human,now)
+    entry_ready={}
+    for id,check in pairs(entry_checks) do
+        local row=waiting[id]
+        if row and entry_clear(sites[id],row.avatar) then
+            check.clear_since=check.clear_since or now
+            if now-check.clear_since>=ENTRY_CLEAR_MS then entry_ready[id]=check.serial end
+        else check.clear_since=nil end
+    end
 end
 local function wrap_trade()
     local win=coop_trade_window
@@ -287,6 +370,8 @@ local function reset()
     zm_clerk.reset()
     zm_workers.reset()
     trade_state,evicted={},{}
+    entries,entry_checks,entry_ready={},{},{}
+    if not world() then grants,grants_ready={},false end
 end
 function on_game_start()
     if not api or not api.sync then return end
@@ -300,6 +385,7 @@ function on_game_start()
     coop_mode.when_srv(function()
         zm_workers.register(sites)
         coop_mode.share_down("zm_business_v1",permissions,function(v) grants=v grants_ready=true end,400)
+        coop_mode.share_up("zm_business_entry",function() return entry_ready end,enter_when_clear,200)
         if api.sync.handler(EVENT,serve) then api.sync.limit(EVENT,10,4) end
         if coop_mode.leads_here() then wrap_trade() end
         RegisterScriptCallback("actor_on_update",update)

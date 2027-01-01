@@ -73,7 +73,7 @@ static class PackChecks
             await Fails(() => Task.FromResult(ServerPacks.Export(mods,"city",hostLayout,invalid)));
         var export = ServerPacks.Export(mods,"city",hostLayout,Path.Combine(root,"Publish"));
         var manifest = File.ReadAllText(Path.Combine(export.Directory,"manifest.json"));
-        Check(Directory.GetFiles(export.Directory).Length == 13 && !manifest.Contains("coop_srv") &&
+        Check(Directory.GetFiles(export.Directory).Length == 14 && manifest.Contains("modxml_zm_join.script") && !manifest.Contains("coop_srv") &&
             !manifest.Contains("sentinel") && !manifest.Contains("appdata"),"included files outside resolved packages");
         var fake = new Store { Folder=export.Directory };
         using var client = new HttpClient(fake);
@@ -94,7 +94,7 @@ static class PackChecks
         await Fails(()=>Sync());
         fake.Short=false;
         Check(!Directory.EnumerateFiles(home,"*.part", SearchOption.AllDirectories).Any(),"partial download left behind");
-        var original = await Sync(p=>p.Files==12 && p.Scripts==3 && p.Packages.Length==3);
+        var original = await Sync(p=>p.Files==13 && p.Scripts==4 && p.Packages.Length==3);
         Check(original.Fingerprint == export.Layout.Fingerprint,"server/client content mismatch");
         foreach (var file in paths)
         {
@@ -210,7 +210,7 @@ static class PackChecks
                 _ => new[] { "zm_"+set }
             };
             Check(installed.Packages.SequenceEqual(expected.Select(x => x+(x switch {
-                "zm_housing" => "@1.3.0", "zm_business" => "@1.2.0", _ => "@1.0.0" }))), "wrong set "+set);
+                "zm_housing" => "@1.3.1", "zm_business" => "@1.2.1", _ => "@1.0.0" }))), "wrong set "+set);
             var actual = Path.Combine(root, "zm_"+installed.Fingerprint[..20]);
             foreach (var package in available)
             {

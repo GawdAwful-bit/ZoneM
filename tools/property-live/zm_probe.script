@@ -1,0 +1,89 @@
+-- Test copy only. Never install this file on a player or public server.
+local dir,last,next_tick,seq,views=nil,nil,0,0,{}
+local function record(line)
+    local f=io.open(dir.."results.txt","a")
+    if f then f:write(line.."\n") f:close() end
+end
+local function status()
+    local p,v=db.actor:position(),device().cam_dir
+    return string.format("%s %.2f %.2f %.2f look %.2f %.2f %.2f",level.name(),p.x,p.y,p.z,v.x,v.y,v.z)
+end
+local function act(cmd)
+    local t={}
+    for s in cmd:gmatch("%S+") do t[#t+1]=s end
+    local nonce,op,id=t[1],t[2],t[3]
+    if not nonce or not op or nonce==last then return end
+    last=nonce
+    local function out(msg) record(nonce.." "..op.." "..tostring(id or "").." "..msg) end
+    if op=="quit" then get_console():execute("quit") return end
+    if op=="status" then out(status()) return end
+    if op=="shot" then out(status()) get_console():execute("screenshot property") return end
+    local h=zm_properties.homes[id] or zm_sites.sites[id]
+    if not h or h.map~=level.name() then out("wrong map "..status()) return end
+    if op=="look" then
+        local p=db.actor:position()
+        local q=h[t[4]] or h.door or h.counter
+        db.actor:set_actor_direction(-vector():set(q[1]-p.x,0,q[3]-p.z):getH())
+        out(status()) return
+    end
+    if op=="scan" then
+        local counts={}
+        for i=1,65534 do
+            local obj=level.object_by_id(i)
+            if obj and obj:position():distance_to(db.actor:position())<20 then
+                local s=obj:section()
+                if s:find("^zm_") or s:find("barman") then
+                    counts[s]=(counts[s] or 0)+1
+                    if s:find("clerk") or s:find("barman") then
+                        local p=obj:position()
+                        out(string.format("%s %.2f %.2f %.2f",s,p.x,p.y,p.z))
+                    end
+                end
+            end
+        end
+        local a={}
+        for k,v in pairs(counts) do a[#a+1]=k.."="..v end
+        out(status().." "..table.concat(a," ")) return
+    end
+    seq=seq+1
+    local v=views[id] or {}
+    local a={op=op,id=id,revision=v.revision,version=v.version,index=4,unit=600,name="Test "..id:sub(1,27),token=tostring(time_global()).."-"..seq}
+    if op=="stock" then
+        db.actor:iterate_inventory(function(_,o)
+            if o:section()=="bread" and o:condition()>=.99999 then
+                local key=coop.to_host_id(o:id())
+                out("bread "..o:id().." host "..tostring(key).." condition "..o:condition())
+                if not a.item or (key and key<a.item) then a.item=key end
+            end
+        end,nil)
+    end
+    local ok,why=coop.sync.request(h.door and "zm.housing" or "zm.business",a,function(done,r)
+        if type(r)=="table" then
+            views[id]=r
+            local fields={}
+            for _,k in ipairs({"state","open","hired","staffed","count","till","fees","revision","version"}) do
+                if r[k]~=nil then fields[#fields+1]=k.."="..tostring(r[k]) end
+            end
+            out(tostring(done).." "..table.concat(fields," "))
+        else out(tostring(done).." "..tostring(r)) end
+    end)
+    if not ok then out("refused "..tostring(why)) end
+end
+local function tick()
+    if time_global()<next_tick or not db.actor or not coop_mode.actor_is_player() then return end
+    next_tick=time_global()+160
+    if not dir then
+        dir=getFS():update_path("$app_data_root$","")
+        record("live "..status())
+    end
+    local f=io.open(dir.."action.txt","r")
+    if not f then return end
+    local line=f:read("*l") f:close()
+    if line then
+        local ok,err=pcall(act,line)
+        if not ok then record("error "..tostring(err)) end
+    end
+end
+function on_game_start()
+    RegisterScriptCallback("actor_on_update",tick)
+end

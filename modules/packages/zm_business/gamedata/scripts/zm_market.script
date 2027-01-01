@@ -13,6 +13,9 @@ function valid(d)
         if type(section)~="string" or type(row)~="table" or not whole(row.count,0,10000)
             or not whole(row.unit,1,10000000) then return false end
     end
+    local t=d.intake
+    if t and (type(t)~="table" or not product(t.index) or not whole(t.item,1,4294967294)
+        or t.item==65535 or not whole(t.unit,1,10000000) or not whole(t.at,0,2^52)) then return false end
     return true
 end
 function view(t,d,mine,index)
@@ -31,7 +34,8 @@ end
 -- RayLink's world representation exposes physical children even for a remote map.
 -- Take exactly one catalogued item. Confirm native removal before listing it.
 local function deposit(peer,character,item,p)
-    if not whole(item,0,65534) or not coop.sync.owns(peer,item) then return false end
+    -- RayLink assigns 32-bit inventory IDs on active map servers. Reject both sentinel values.
+    if not whole(item,1,4294967294) or item==65535 or not coop.sync.owns(peer,item) then return false end
     local se=alife():object(item)
     if not se or se.parent_id~=character or se:section_name()~=p.section then return false end
     if (tonumber(ini_sys:r_float_ex(p.section,"max_uses")) or 1)~=1 then return false end
@@ -42,8 +46,25 @@ local function deposit(peer,character,item,p)
         end
     end
     if not full then return false end
-    pcall(alife_release,se)
-    return not alife():object(item)
+    local ok,accepted=pcall(alife_release,se)
+    if not alife():object(item) then return true end
+    if ok and accepted==true then return "pending" end
+    return false
+end
+-- RayLink accepts the release synchronously, but removes the ALife record later.
+-- Keep one reservation on the saved deed. Never make a pending item purchasable.
+function confirm(d)
+    local t=d.intake
+    if not t or d.review then return end
+    if alife():object(t.item) then
+        if os.time()-t.at>30 then d.review="stock release unconfirmed" end
+        return
+    end
+    local p=product(t.index)
+    local row=d.stock[p.section]
+    d.stock[p.section]={count=(row and row.count or 0)+1,unit=t.unit}
+    d.intake=nil
+    d.version=d.version+1
 end
 local function deliver(peer,section)
     local ok,done=pcall(coop_mods_core.give,peer,section)
@@ -66,7 +87,13 @@ function transact(peer,key,character,d,a,human,clerk)
     if a.op=="stock" then
         if not whole(a.unit,1,10000000) then return false,"Invalid price" end
         if row and row.count>=10000 then return false,"Shelf full" end
-        if not deposit(peer,character,a.item,p) then return false,"Select one full item from your inventory" end
+        local result=deposit(peer,character,a.item,p)
+        if not result then return false,"Select one full item from your inventory" end
+        if result=="pending" then
+            d.intake={item=a.item,index=a.index,unit=a.unit,at=os.time()}
+            d.version=d.version+1
+            return true,"Transferring "..p.label..". Refresh to check stock."
+        end
         d.stock[p.section]={count=(row and row.count or 0)+1,unit=a.unit}
         message="Stocked one "..p.label
     elseif a.op=="price" then

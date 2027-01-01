@@ -9,7 +9,7 @@ Face the door and press **Use** twice within six seconds to buy. The purchase in
 | Home | Level | Outside (X, Y, Z) | RU | Repair pieces |
 |---|---|---|---:|---:|
 | Rookie Village West | l01_escape | -207.9, -20.27, -158.9 | 25,000 | 19 |
-| Swamp Village Ruins - North Cottage | k00_marsh | -30.1, 0.77, 308.7 | 25,000 | 22 |
+| Swamp Village Ruins - North Cottage | k00_marsh | -30.1, 0.77, 308.7 | 25,000 | 32 |
 | Garbage Train Depot - Upper Loft | l02_garbage | -109.2, 6.08, 11.9 | 25,000 | 9 |
 | Dark Valley - Detached Bunkhouse | l04_darkvalley | 63, 0.05, -18.2 | 25,000 | 6 |
 | Dark Valley - Forward Caretaker Cabin | l04_darkvalley | 98.7, 0.28, -79.8 | 25,000 | 5 |
@@ -20,9 +20,9 @@ Face the door and press **Use** twice within six seconds to buy. The purchase in
 | Dead City North Lodge | l09_deadcity | 109.9, 1.43, 63.7 | 25,000 | 8 |
 | Pripyat Deserted Building Flat | l11_pripyat | 116.9, -0.85, -1.4 | 25,000 | 15 |
 | Izumrudnoye West Cabin East Room | zaton | -184.1, 9.41, 77.7 | 25,000 | 11 |
-| Izumrudnoye East Cabin East Room | zaton | -164.5, 8.95, 74.9 | 25,000 | 17 |
+| Izumrudnoye East Cabin East Room | zaton | -164.5, 8.95, 74.9 | 25,000 | 23 |
 | Meadow / Kitchen flat | y04_pole | -192.5, -17.28, -20.3 | 25,000 | 5 |
-| Meadow / West room | y04_pole | -117.6, -19.27, -27.3 | 25,000 | 7 |
+| Meadow / West room | y04_pole | -117.6, -19.27, -27.3 | 25,000 | 13 |
 
 ## Businesses
 

@@ -1,0 +1,76 @@
+-- ZoneM's direct join keeps the engine's dialog holder alive. Character offers and
+-- connection refusals still open over it. A manual title screen keeps its menu.
+local installed=false
+local phases={connecting="Connecting to server",handshaked="Waiting for the server",
+    ["receiving-world"]="Receiving the world",["loading-world"]="Loading the world"}
+
+local function keyboard(dik,action,menu)
+    if menu and menu.zm_cancel_join and action==ui_events.WINDOW_KEY_PRESSED and dik==DIK_keys.DIK_ESCAPE then
+        menu.zm_cancel_join()
+    end
+end
+
+local function present(menu)
+    local view=menu.coop_view
+    if not view or view.in_level or not view.list then return end
+    local info=coop.session_info()
+    if not phases[info.phase] then return end
+    local ui=view.ui
+    local B=view.M.layout.list
+    local block=ui:block("zm_join",B.x,B.y,B.w,110)
+    local title=ui:label(block,0,0,B.w,42,"mm_item_primary","l")
+    local status=ui:label(block,0,48,B.w,36,"mm_sub","l")
+    local cancel=ui:label(block,0,84,B.w,24,"mm_sub","l")
+    cancel:SetText("Esc   Cancel connection")
+    title:SetText("ZoneM")
+    local press,update=view.press,view.update
+    local function restore()
+        menu.zm_cancel_join=nil
+        block:Show(false)
+        view.list:Show(true)
+        if view.logo_g then view.logo_g:Show(true) end
+        view.press,view.update=press,update
+    end
+    menu.zm_cancel_join=function()
+        restore()
+        coop.disconnect()
+    end
+    local function refresh()
+        local data=coop.session_info()
+        local line=phases[data.phase]
+        if not line or (data.last_error and data.last_error~="" and not data.active) then
+            restore()
+            if data.last_error and data.last_error~="" and not data.active and coop_menu.open then
+                coop_menu.open(menu)
+            end
+            return
+        end
+        view.list:Show(false)
+        if view.logo_g then view.logo_g:Show(false) end
+        status:SetText(line.." ...")
+    end
+    view.press=function() end
+    view.update=function(self)
+        update(self)
+        if not pcall(refresh) then restore() end
+    end
+    if not pcall(refresh) then restore() return end
+    printf("[ZoneM] direct join screen %s",tostring(info.phase))
+end
+
+function on_xml_read()
+    if installed or not rawget(_G,"coop") then return end
+    local module=coop_main_menu
+    if not module or type(module.attach)~="function" then return end
+    installed=true
+    RegisterScriptCallback("main_menu_on_keyboard",keyboard)
+    local attach=module.attach
+    module.attach=function(menu)
+        local ok=attach(menu)
+        if ok then
+            local shown,why=pcall(present,menu)
+            if not shown then printf("[ZoneM] connection display unavailable %s",tostring(why)) end
+        end
+        return ok
+    end
+end
