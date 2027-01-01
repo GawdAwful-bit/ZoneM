@@ -6,6 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 for (const [options,reason] of [
+  [['--darkscape','test'],/Use --darkscape with/],
+  [['--portal-dir','test','--native','--worker','test'],/Use --darkscape with/],
+  [['--darkscape','test','--garbage','test','--worker','test','--portal-dir','test','--native','--mixed','32'],/Use --darkscape with/],
+  [['--darkscape','.','--garbage','.','--worker','.','--portal-dir','.','--native'],/Use separate worker/],
   [['--lethal-pair'],/Use --lethal-pair alone/],
   [['--lethal-pair','--native','--worker','test','--geometry','test','--spawn','test','--internet'],/Use --lethal-pair alone/],
   [['--loadout'],/Use --loadout/],

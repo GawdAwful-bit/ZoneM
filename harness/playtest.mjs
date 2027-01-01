@@ -61,6 +61,8 @@ const { values } = parseArgs({
     combat: { type: 'boolean', default: false },
     'lethal-pair': { type: 'boolean', default: false },
     worker: { type: 'string' },
+    darkscape: { type: 'string' },
+    'portal-dir': { type: 'string' },
     patrols: { type: 'string' },
     'peer-light': {type:'boolean'},
     'stash-pair': {type:'boolean'},
@@ -78,6 +80,16 @@ const { values } = parseArgs({
 });
 if (!values.alpha || !values.bravo || !values.server)
   throw Error('Provide --alpha, --bravo and --server package directories.');
+const pairedRoute = values.darkscape !== undefined || values['portal-dir'] !== undefined;
+if (pairedRoute) {
+  const required=['worker','garbage','darkscape','portal-dir','native','alpha','bravo','server'];
+  if (!required.every(key=>values[key]) || Object.keys(values).some(key=>values[key] && !required.includes(key) &&
+      !['background','lag'].includes(key)))
+    throw Error('Use --darkscape with --worker, --garbage, --portal-dir and two private --native clients');
+  const dirs=['worker','garbage','darkscape','portal-dir'].map(key=>realpathSync(values[key]));
+  if (dirs.some(d=>/[\r\n]/.test(d)) || new Set(dirs.map(d=>d.toLowerCase())).size!==dirs.length)
+    throw Error('Use separate worker and portal directories for Darkscape travel');
+}
 const windowHelper=resolve(values.server,'WorkerWindow.exe');
 if(values.background && (process.platform!=='win32' || values.internet || !values.native || !existsSync(windowHelper)))
   throw Error('Use --background with two private --native games and a Windows server package with WorkerWindow.exe');
@@ -138,7 +150,7 @@ if(values.loadout && (!values.native || values.internet || values.garbage || val
   throw Error('Use --loadout in a disposable private native Cordon game without combat or other inventory trials');
 if(values.pacing && (!values.native || values.internet || values.garbage || values.gear || values.rejoin)) throw Error('Use --pacing in a disposable private native Cordon game without a cold client restart');
 if(values.compact && (!values.lag || !values.native)) throw Error('Use --compact with --native --lag');
-if(values.lag && (values.internet||(values.garbage && !values.mixed))) throw Error('Use --lag with the private Cordon fixture');
+if(values.lag && (values.internet||(values.garbage && !values.mixed && !pairedRoute))) throw Error('Use --lag with a private Cordon, mixed or Darkscape fixture');
 if(values.ballistic) values.incoming=true;
 if(values.incoming && !values.mutant) values.bandit=true;
 if (values.mutant || values.bandit || values.reactions) values.combat = true;
@@ -249,7 +261,7 @@ const { signal } = control;
 const cancel = () => control.abort(Error('Test interrupted'));
 process.on('SIGINT', cancel);
 process.on('SIGTERM', cancel);
-const deadline = setTimeout(() => control.abort(Error('Playtest timed out')), mixed ? mixedSeconds*1000+(values.garbage?850000:420000) : values.gear ? 610000 : values.rejoin || values.simultaneous ? 450000 : 300000);
+const deadline = setTimeout(() => control.abort(Error('Playtest timed out')), mixed ? mixedSeconds*1000+(values.garbage?850000:420000) : values.gear ? 610000 : values.rejoin || values.simultaneous || pairedRoute ? 450000 : 300000);
 const checks = [];
 const sample = () =>
   clients.map(({ id, pid, actor, render, welcomes, gaits, native, scene, replica }) => ({
@@ -287,7 +299,7 @@ const result = { ok: false, checks, stats: [] };
 let compactWatch;
 let host, worker, simulation, motionTimer, relay, storyWorld, removeStashWorker;
 let lethalTools, lethalAudit;
-let stashNetwork;
+let stashNetwork, routeTrial;
 const stashPlacement=stashUse && stashUseTools.privateStashUsePolicy(clients.map(c=>c.id),()=>stashNetwork,{take:stashTake});
 const startPlaytestHost=()=>run(root,{simulation,...(stashUse && {stashPlacement})});
 const initialPositions = new Map();
@@ -366,7 +378,7 @@ function replicas(c) {
   }
 }
 try {
-  if (mixed && process.platform === 'win32') {
+  if ((mixed || pairedRoute) && process.platform === 'win32') {
     const { watchSoakStorage } = await import('./soak-storage.mjs');
     result.storage = watchSoakStorage(control, report);
     signal.throwIfAborted();
@@ -388,6 +400,13 @@ try {
         .replace(/^simulationGame=.*$/m, () => 'simulationGame=' + realpathSync(values.worker))
         .replace(/^garbageGame=.*$/m, () => 'garbageGame=' + realpathSync(values.garbage)),
     );
+    if (pairedRoute) {
+      const settings=readFileSync(cfg,'utf8');
+      if (!/^darkscapeGame=$/m.test(settings) || !/^portalDir=$/m.test(settings))
+        throw Error('Use a fresh server package with stock Darkscape travel settings');
+      writeFileSync(cfg,settings.replace(/^darkscapeGame=$/m,()=> 'darkscapeGame='+realpathSync(values.darkscape))
+        .replace(/^portalDir=$/m,()=> 'portalDir='+realpathSync(values['portal-dir'])));
+    }
   } else if (values.worker) {
     const { startWorker } = await load(join(values.server, 'worker.mjs'));
     const { connectSimulation } = await load(join(root, 'src/simulation.mjs'));
@@ -451,6 +470,24 @@ try {
     },20000);
   }
   let travelPlan;
+  if(pairedRoute) {
+    const {stagePairedRouteLive}=await import('./paired-route-live.mjs');
+    routeTrial=await stagePairedRouteLive({
+      work:join(report,'paired-route'),disposable:true,portalDir:values['portal-dir'],
+      games:Object.fromEntries(clients.map(c=>[c.id,join(c.path,'Game')])),
+    });
+    const {DatabaseSync}=await import('node:sqlite');
+    const {openWorld}=await load(join(root,'src/persistence.mjs'));
+    const {database}=loadConfig(root);
+    mkdirSync(dirname(database),{recursive:true});
+    const db=new DatabaseSync(database);
+    try {
+      const world=openWorld(db);
+      world.checkpoint(clients.map(({id})=>({
+        characterId:world.character(id).id,pose:{...routeTrial.startPoses[id],id},
+      })));
+    } finally { db.close(); }
+  }
   if(mixed && values.garbage) {
     const {DatabaseSync}=await import('node:sqlite');
     const {openWorld}=await load(join(root,'src/persistence.mjs'));
@@ -472,7 +509,7 @@ try {
       result.compact=compactWatch.sessions;
     }
   }
-  if (values.garbage && !mixed) {
+  if (values.garbage && !mixed && !pairedRoute) {
     const { DatabaseSync } = await import('node:sqlite');
     const { openWorld } = await load(join(root, 'src/persistence.mjs'));
     const db = new DatabaseSync(join(root, 'data/world.sqlite'));
@@ -577,6 +614,7 @@ try {
           writeFileSync(join(dir, 'test.flag'), '', { flag: 'wx' });
         },
         onEvent(m) {
+          routeTrial?.onEvent(c.id,m);
           c.stashObserved?.onEvent(m);
           c.claimObserver?.onEvent(m);
           if(c.takeEvents && ['scene','native','stash-result'].includes(m.type)) c.takeEvents.push(m);
@@ -633,7 +671,10 @@ try {
     }
     c.task=c.launch();
   }
-  if (values.returning) {
+  if (pairedRoute) {
+    await check('two distinct games join the same Cordon approach',()=>a.pid && b.pid && a.pid!==b.pid &&
+      a.actor?.level==='l01_escape' && b.actor?.level==='l01_escape' && both(),150000);
+  } else if (values.returning) {
     await check(
       'fresh launch restores a saved Garbage character while Cordon is occupied',
       () =>
@@ -725,7 +766,15 @@ try {
     await check('both native clients see only each other after synthetic clients leave',()=>
       host.server.stats().online===2 && both() && clients.every(c=>c.render?.objects.length===1));
   }
-  if (values.garbage) {
+  if (pairedRoute) {
+    result.pairedRoute=await routeTrial.run({signal,onState:({phase,transfers})=>console.log('Paired stock route',phase,transfers)});
+    await check('both games return to Cordon on their original sessions',()=>both() &&
+      clients.every(c=>c.welcomes===1 && c.actor.level==='l01_escape' && c.arrival?.accepted));
+    const logs=readFileSync(join(root,'logs/server.log'),'utf8');
+    const ready=[...logs.matchAll(/Anomaly ready in ([a-z0-9_]+)/g)].map(([,level])=>level);
+    await check('both clients share one Darkscape simulation and reuse Cordon',()=>
+      ['l01_escape','k01_darkscape'].every(level=>ready.filter(id=>id===level).length===1));
+  } else if (values.garbage) {
     if(mixed) await exerciseMixed();
     const logins=clients.map(c=>c.welcomes);
     const travel = async (c, level) => {
@@ -1655,6 +1704,8 @@ try {
   control.abort();
   await relay?.close();
   await Promise.allSettled(clients.map((c) => c.task));
+  try { await routeTrial?.cleanup(); }
+  catch (err) { result.ok=false; result.routeCleanupError=err.message; process.exitCode=1; console.error(err.message); }
   for(const c of clients){ c.joints?.close(); c.removeJoints?.(); c.removeStash?.(); c.removeProjection?.(); c.removeLoadout?.(); c.removeStashUse?.(); }
   await stop();
   if(values.clearance){

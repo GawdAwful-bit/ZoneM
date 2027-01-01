@@ -7,7 +7,7 @@ Cordon ↔ Darkscape is the default third-map rehearsal. The stock `txr_routes.s
 | Cordon `373.60, 19.10, -46.90` | `esc_space_restrictor_to_darkscape_drop` | Darkscape `-602.02, -2.27, -399.34` | `1385 / 1519` |
 | Darkscape `-614.99, 1.07, -385.66` | `ds_space_restrictor_to_escape_drop` | Cordon `346.87, 15.01, -28.19` | `621 / 617140` |
 
-Darkscape already passed separate native worker startup, and the portal tour passed the Cordon-to-Darkscape authored arrival inside one saved world. The expanded map verification also passed the catalogue and geometry checks in both directions. A live pair using the stock confirmation on both sides is the remaining repetition. [Expanded map checks](map-verification.md) · [Native tour](portal-live.md)
+Darkscape already passed separate native worker startup, and the portal tour passed the Cordon-to-Darkscape authored arrival inside one saved world. The expanded map verification also passed the catalogue and geometry checks in both directions. The [paired native harness](paired-route-live.md) now drives both stock confirmations automatically. [Expanded map checks](map-verification.md) · [Native tour](portal-live.md)
 
 ## Offline plan and optional staging
 
