@@ -92,7 +92,12 @@ test('stages and arms only in explicit disposable directories and cleans its own
   probe.close();
   probe.close();
   writeFileSync(join(mailbox, 'scene.txt'), bravo.generation + ' 0 0 0 0\nEND\n');
-  const resumed = armNpcReactionLive(mailbox, { disposable: true, ids: alpha.ids });
+  const pending = { disposable:true, ids:alpha.ids, waitForSession:true, previousGeneration:scope.generation };
+  assert.equal(armNpcReactionLive(mailbox, {...pending, previousGeneration:bravo.generation}), undefined);
+  writeFileSync(join(mailbox, 'link.txt'), 'connecting');
+  assert.equal(armNpcReactionLive(mailbox, pending), undefined);
+  writeFileSync(join(mailbox, 'link.txt'), 'online');
+  const resumed = armNpcReactionLive(mailbox, pending);
   const next = resumed.read();
   assert.equal(next.generation, bravo.generation);
   assert.notEqual(next.run, scope.run);

@@ -66,12 +66,13 @@ export function stageNpcReactionLive(game, { disposable } = {}) {
 const validIds = ids => Array.isArray(ids) && ids.length >= 1 && ids.length <= 4 &&
   ids.every(id => typeof id === 'string' && idPattern.test(id)) && new Set(ids).size === ids.length;
 
-export function armNpcReactionLive(mailbox, { disposable, ids } = {}) {
+export function armNpcReactionLive(mailbox, { disposable, ids, waitForSession = false, previousGeneration } = {}) {
   if (disposable !== true || !validIds(ids)) throw Error('Expected a disposable mailbox and one to four distinct NPC IDs');
   const root = directory(resolve(mailbox));
   const generation = bounded(join(root, 'scene.txt'), 65536)?.split(/\s/, 1)[0];
-  if (!generationPattern.test(generation) || bounded(join(root, 'test.flag'), 1024) === undefined ||
+  if (generation === previousGeneration || !generationPattern.test(generation) || bounded(join(root, 'test.flag'), 1024) === undefined ||
       bounded(join(root, 'replica.txt'), 16)?.trim() !== 'client' || bounded(join(root, 'link.txt'), 16)?.trim() !== 'online') {
+    if (waitForSession) return;
     throw Error('Wait for the disposable replica client to connect');
   }
   const run = randomBytes(16).toString('hex');
@@ -81,6 +82,7 @@ export function armNpcReactionLive(mailbox, { disposable, ids } = {}) {
   const trace = () => join(directory(root), `npc-reaction-live-${run}.txt`);
   writeFileSync(flag, contents, { flag: 'wx' });
   return {
+    generation,
     read: () => ({ ...scope, ids: [...scope.ids], frames: parseNpcReactionTrace(bounded(trace(), maxTrace) ?? '', scope) }),
     close: () => removeOwned(join(directory(root), flagName), contents),
   };

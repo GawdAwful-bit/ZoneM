@@ -1283,8 +1283,15 @@ try {
         // Never combine its frames with a pre-relocation capture.
         trackedNpc = undefined;
         hostFrames.length = 0;
-        for (const c of clients) c.joints?.close();
-        for (const c of clients) c.joints = armNpcReactionLive(c.dir, {disposable:true,ids:[victim.id]});
+        const previous = clients.map(c => c.joints?.generation);
+        for (const c of clients) {
+          c.joints?.close();
+          c.joints = undefined;
+        }
+        await check('both clients published fresh online replica sessions', () =>
+          clients.every((c,i) => c.joints ??= armNpcReactionLive(c.dir, {
+            disposable:true, ids:[victim.id], waitForSession:true, previousGeneration:previous[i],
+          })), 8000);
         trackedNpc = victim.id;
         await check('both native joint probes see the selected living target', () =>
           hostFrames.at(-1)?.[0]?.hp > 0 && clients.every(c =>
