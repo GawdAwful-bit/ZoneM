@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { copyFileSync, constants, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { copyFileSync, constants, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -8,7 +8,9 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { connect } from '../client/session.mjs';
 import { createCertificate } from '../dedicated/certificate.mjs';
+import { openManagedReceiptRuntime } from '../dedicated/receipt-runtime.mjs';
 import { provisionWorker, startWorker } from '../dedicated/worker.mjs';
+import { parseCorpseList, parseWorkerResult } from '../src/corpses.mjs';
 import { loadGeometry } from '../src/geometry.mjs';
 import { openWorld } from '../src/persistence.mjs';
 import { createPopulation } from '../src/population.mjs';
@@ -26,6 +28,7 @@ const angle = (from, to) => Math.atan2(from.x - to.x, to.z - from.z);
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 const entry = (file) => lstatSync(file, { throwIfNoEntry: false });
 const inLethalWindow = (hp, loss) => hp > 0 && hp <= Math.min(loss.alpha, loss.bravo) + 0.000001;
+const inspectMargin = 2.35;
 
 function read(file, limit = 16384) {
   try {
@@ -38,7 +41,7 @@ function read(file, limit = 16384) {
   }
 }
 
-export function parseLethalSample(raw, target) {
+export function parseLethalSample(raw, target, epoch) {
   if (!raw?.endsWith('\nEND\n') || raw.length > 32768) return;
   const [header, ...rows] = raw.slice(0, -5).split('\n');
   const match = /^(\d+) (\d+) ([a-zA-Z0-9_.-]+) ([01]) (-?\d+\.\d+) (\d+) ([01])$/.exec(header);
@@ -50,6 +53,18 @@ export function parseLethalSample(raw, target) {
     overflow: overflow === '1', hits: [], terminalHits: [], deaths: [], items: [] };
   const seen = new Set();
   for (const row of rows) {
+    const boot = /^b (\d{29})$/.exec(row);
+    if (boot) {
+      if (sample.epoch) return;
+      sample.epoch = boot[1];
+      continue;
+    }
+    const released = /^r (\d{1,5}) ([01])$/.exec(row);
+    if (released) {
+      if (sample.released || +released[1] >= 65535) return;
+      sample.released = { id: +released[1], present: released[2] === '1' };
+      continue;
+    }
     const event = /^([hdt]) (\d{1,5})$/.exec(row);
     if (event && +event[2] <= 65535) {
       sample[event[1] === 'h' ? 'hits' : event[1] === 't' ? 'terminalHits' : 'deaths'].push(+event[2]);
@@ -60,7 +75,7 @@ export function parseLethalSample(raw, target) {
     sample.items.push({ id: +item[1], section: item[2] });
     seen.add(+item[1]);
   }
-  return sample;
+  if (sample.epoch === epoch) return sample;
 }
 
 function ray(pose, target) {
@@ -92,9 +107,39 @@ export function planLethalLanes(rows, previous, geometry, section) {
   }
 }
 
+export function planCorpseApproach(pose, body, geometry) {
+  let chosen, shortest = 6;
+  const bearing = angle(body, pose);
+  const canWalk = geometry.allowsMovement ?? geometry.allows;
+  for (const radius of [1.25, 1.75, 2]) {
+    for (let i = 0; i < 16; i++) {
+      const yaw = bearing + i * Math.PI / 8;
+      const node = geometry.nearestNode({ x: body.x - radius * Math.sin(yaw), y: body.y,
+        z: body.z + radius * Math.cos(yaw) }, { radius: 0.5, maxVertical: 0.55 });
+      if (!node || distance(node, body) > inspectMargin || !geometry.allows(node, body)) continue;
+      const step = distance(pose, node);
+      if (step >= shortest || !canWalk(pose, node)) continue;
+      shortest = step;
+      chosen = { x: node.x, y: node.y, z: node.z, yaw: angle(node, body) };
+    }
+  }
+  return chosen;
+}
+
 function database(path, cb) {
   const db = new DatabaseSync(path);
   try { return cb(openWorld(db)); } finally { db.close(); }
+}
+
+function ledger(path) {
+  const db = new DatabaseSync(path, { readOnly: true, timeout: 250 });
+  try {
+    const fields = 'id, section, count, condition, ammo';
+    return {
+      receipts: db.prepare(`SELECT ${fields}, character_id AS owner FROM loot_receipts ORDER BY id`).all(),
+      lots: db.prepare(`SELECT ${fields}, owner FROM inventory_items ORDER BY id`).all(),
+    };
+  } finally { db.close(); }
 }
 
 function chooseToken(alpha, bravo, sample) {
@@ -111,20 +156,29 @@ function chooseToken(alpha, bravo, sample) {
 export function monitorLethalMailbox(dir) {
   const operations = new Map();
   function poll() {
-    const cmd = /^(\d+) (hit|inspect|claim) (\S+) (\S+)(?: .* ([a-f0-9]{32}))?\n$/.exec(read(join(dir, 'commands.txt')) ?? '');
+    const cmd = /^(\d+) (hit|inspect|claim) (\S+) (\S+)(?: .* ([a-f0-9]{32})| receipt-v1 (\d{29}))?\n$/.exec(read(join(dir, 'commands.txt')) ?? '');
     if (cmd && !operations.has(+cmd[1])) {
       if (operations.size >= 64) throw Error('Unexpected number of worker commands');
-      operations.set(+cmd[1], { sequence: +cmd[1], type: cmd[2], target: cmd[3], item: cmd[4], key: cmd[5] });
+      operations.set(+cmd[1], { sequence: +cmd[1], type: cmd[2], target: cmd[3], item: cmd[4], key: cmd[5], ...(cmd[6] && { epoch: cmd[6] }) });
     }
-    const result = /^(\d+) ([^\r\n]+)\n$/.exec(read(join(dir, 'results.txt')) ?? '');
-    const op = operations.get(+result?.[1]);
-    if (op) op.result = result[2];
+    const raw = read(join(dir, 'results.txt')) ?? '';
+    const op = operations.get(+/^(\d+) /.exec(raw)?.[1]);
+    if (!op) return;
+    if (op.epoch) {
+      const reply = parseWorkerResult('claim', raw);
+      if (reply?.epoch !== op.epoch || reply.target !== op.target || reply.token !== op.item) return;
+      op.receiptReply = reply;
+      op.result = raw.trimEnd().split('\n').at(-1).slice(String(op.sequence).length + 1);
+      return;
+    }
+    const result = /^\d+ ([^\r\n]+)\n$/.exec(raw);
+    if (result) op.result = result[1];
   }
   return { poll, operations: () => [...operations.values()] };
 }
 
 export async function runLethalScenario({ dbPath, simulation, geometry, plan, arm, observe, proxyIds, mailbox,
-  signal, report = {}, timeout = 8000 }) {
+  managed, signal, report = {}, timeout = 8000, enforceBurstTiming = true }) {
   const { target, lanes } = plan;
   const admissions = [], peers = [];
   let server, fault, heartbeat, watcher, armed;
@@ -194,27 +248,34 @@ export async function runLethalScenario({ dbPath, simulation, geometry, plan, ar
     assert.equal(rows[0].target, target.id, 'Server admitted a shot at a different target or missed');
     return rows[0];
   }
-  try {
-    database(dbPath, (world) => world.checkpoint(lanes.map((pose) => ({ pose, characterId: world.character(pose.id).id }))));
+  async function openPeers(instance, previous) {
     server = await startServer({ host, port: 0, maxPlayers: 2, accounts, transport, playtest: true,
-      dbPath, geometry, simulation: audit });
+      dbPath, geometry, simulation: instance });
     for (const pose of lanes) {
-      const peer = { id: pose.id, seq: 0, action: 0 };
+      const peer = { id: pose.id, seq: 0, action: 0, move: 0 };
       peers.push(peer);
       peer.session = connect({ host, port: server.port, id: peer.id, token: accounts[peer.id],
-        build: PLAYTEST, liveWorld: true, secure: true, caPem: transport.cert, run: `lethal-${peer.id}` }, pose, (message) => {
+        build: PLAYTEST, liveWorld: true, secure: true, caPem: transport.cert,
+        run: `lethal-${peer.id}${previous ? '-restored' : ''}` }, pose, (message) => {
         if (message.type === 'error' || message.type === 'correction') throw Error(message.code ?? message.type);
         if (message.type === 'welcome') {
           assert.ok(!peer.welcome && message.restored && message.worldId && message.characterId && message.pm);
           assert.equal(message.id, peer.id);
-          assert.ok(message.spawn.level === level && distance(pose, message.spawn) < 0.01);
-          assert.ok(message.pm.loaded >= 2);
+          const expectedPose = previous?.get(peer.id)?.pose ?? pose;
+          assert.ok(message.spawn.level === level && distance(expectedPose, message.spawn) < 0.01,
+            `${peer.id} did not resume at its last accepted pose`);
+          if (previous) {
+            const identity = previous.get(peer.id);
+            assert.equal(message.worldId, identity.worldId);
+            assert.equal(message.characterId, identity.characterId);
+          } else assert.ok(message.pm.loaded >= 2);
           peer.welcome = message;
           peer.pose = { ...message.spawn, id: peer.id };
           const { loaded, reserve, condition } = message.pm;
           peer.inventory = { weapon: pm, hp: 1, loaded, reserve, compatible: reserve, pm: { ready: true, loaded, condition } };
         }
         if (message.type === 'scene') peer.frame = message;
+        if (message.type === 'state') peer.state = message;
       }, (error) => { fault ??= Error(`${peer.id}: ${error.message}`); });
     }
     await until('both authenticated Cordon checkpoints', () => peers.every((peer) => peer.inventory));
@@ -222,9 +283,163 @@ export async function runLethalScenario({ dbPath, simulation, geometry, plan, ar
     heartbeat = setInterval(() => {
       try { for (const peer of peers) send(peer); } catch (error) { fault ??= error; }
     }, 85);
+  }
+  function watchMailbox(monitor) {
     watcher = setInterval(() => {
-      try { mailbox.poll(); } catch (error) { fault ??= error; }
+      try { monitor.poll(); } catch (error) { fault ??= error; }
     }, 15);
+  }
+  async function closePeers() {
+    clearInterval(heartbeat);
+    clearInterval(watcher);
+    for (const peer of peers.splice(0)) peer.session?.close();
+    const instance = server;
+    server = undefined;
+    await instance?.close();
+  }
+  function corpseOf(peer) {
+    return peer.frame?.rows.find((row) => row.id === target.id && row.hp === 0);
+  }
+  function viewCorpse() {
+    return peers.every(corpseOf);
+  }
+  function access(peer) {
+    const body = corpseOf(peer);
+    return body ? { pose: peer.pose, body: { x: body.x, y: body.y, z: body.z }, range: distance(peer.pose, body),
+      clear: geometry.allows(peer.pose, body) } : { pose: peer.pose, body: null };
+  }
+  async function approach(peer, evidence) {
+    for (let i = 0; i < 3; i++) {
+      const body = await until(`${peer.id} to see the corpse before inspection`, () => corpseOf(peer));
+      const current = access(peer);
+      evidence.steps.push(current);
+      if (current.range <= inspectMargin && current.clear) return;
+      const next = planCorpseApproach(peer.pose, body, geometry);
+      assert.ok(next, `${peer.id} has no walkable approach to the corpse`);
+      const seq = ++peer.move;
+      evidence.steps.at(-1).move = { seq, to: next };
+      peer.session.send({ type: 'move', seq, ...next });
+      const accepted = await until(`${peer.id} to acknowledge its corpse approach`, () => peer.state?.ack === seq &&
+        peer.state.players.find((row) => row.id === peer.id));
+      assert.ok(distance(accepted, next) < 0.01, `${peer.id} corpse approach landed at an unexpected pose`);
+      peer.pose = accepted;
+      evidence.steps.at(-1).move.ack = seq;
+      send(peer);
+    }
+    const current = access(peer);
+    evidence.steps.push(current);
+    assert.ok(current.range <= inspectMargin && current.clear, `${peer.id} could not get within inspection range`);
+  }
+  async function inspectBoth(monitor, stage) {
+    const evidence = report.inspections ??= {};
+    const entries = evidence[stage] = peers.map((peer) => ({ role: peer.id, steps: [] }));
+    const bodies = [];
+    try {
+      for (const [index, peer] of peers.entries()) await approach(peer, entries[index]);
+      for (const [index, peer] of peers.entries()) {
+        const entry = entries[index];
+        const current = entry.sentFrom = access(peer);
+        assert.ok(current.range <= inspectMargin && current.clear, `${peer.id} lost its inspection position`);
+        // One native mailbox services both viewers. Start Bravo's queue timer only
+        // after Alpha's request has its own native reply and decoded list.
+        entry.request = inspect(peer);
+        const list = await until(`${peer.id} corpse inspection ${entry.request} (${stage})`, () => {
+          const frame = peer.frame?.body;
+          if (frame?.request === entry.request && frame.target === target.id) return frame;
+        });
+        entry.revision = list.revision;
+        monitor.poll();
+        const command = monitor.operations().find((op) => op.sequence === list.revision);
+        assert.ok(command?.type === 'inspect' && command.target === target.id && command.result,
+          `${peer.id} decoded inventory has no matching native inspection reply`);
+        const parsed = parseCorpseList(`${command.sequence} ${command.result}\n`);
+        assert.ok(parsed, `${peer.id} native inspection did not return a valid list or empty result`);
+        assert.deepEqual(list.rows, parsed.rows);
+        assert.ok(!bodies.some((prior) => prior.revision === list.revision), 'Inspectors shared one native reply');
+        entry.result = parsed.kind;
+        entry.rows = parsed.rows.length;
+        bodies.push(list);
+      }
+      for (const [index, peer] of peers.entries()) {
+        const current = access(peer);
+        assert.ok(current.range <= 3 && current.clear && peer.frame?.body?.revision === bodies[index].revision,
+          `${peer.id} lost its authorized list before the simultaneous claims`);
+      }
+      return bodies;
+    } finally {
+      for (const [index, peer] of peers.entries()) {
+        entries[index].last = { ...access(peer), ack: peer.frame?.ack, request: peer.frame?.body?.request,
+          revision: peer.frame?.body?.revision };
+      }
+    }
+  }
+  async function recover(item, removed) {
+    const original = new Map(peers.map((peer) => [peer.id, { ...peer.welcome, pose: peer.pose }]));
+    const before = ledger(dbPath);
+    const { section, count, condition, ammo } = item;
+    const grant = { id: report.loot.receipt, section, count, condition, ammo,
+      owner: original.get(report.loot.winner).characterId };
+    assert.deepEqual(before.receipts.map((row) => ({ ...row })), [grant]);
+    assert.deepEqual(before.lots.map((row) => ({ ...row })), [grant]);
+    const oldWorker = { level, epoch: managed.epoch };
+    assert.equal(report.loot.command.epoch, oldWorker.epoch, 'The native claim did not carry the managed epoch');
+    assert.equal(report.loot.command.receiptReply?.kind, 'item', 'The native claim lacks a bound positive receipt');
+    assert.equal(managed.journal.lastSequence(oldWorker), report.loot.command.sequence);
+    assert.deepEqual(managed.journal.list(), [], 'The original managed claim did not drain');
+    report.receiptRecovery = { originalEpoch: oldWorker.epoch, sequence: report.loot.command.sequence, grant };
+    report.commands = mailbox.operations();
+    report.lastNativeSample = removed;
+    await closePeers();
+
+    const replacement = await managed.restart(item);
+    assert.notEqual(replacement.epoch, oldWorker.epoch, 'The restored worker must have a new epoch');
+    report.receiptRecovery.restoredEpoch = replacement.epoch;
+    assert.equal(replacement.journal.lastSequence(oldWorker), report.loot.command.sequence);
+    assert.deepEqual(replacement.journal.list(), [], 'Journal changed unexpectedly during recovery');
+    await until('restored Cordon worker population', () => replacement.simulation.ready(), 120000);
+    await openPeers(replacement.simulation, original);
+    watchMailbox(replacement.mailbox);
+    await until('the original corpse in both restored client views', viewCorpse);
+    const remaining = new Set(removed.items.filter((row) => row.section === item.section).map((row) => row.id));
+    function restoredCorpse() {
+      const native = replacement.observe();
+      if (!native) return;
+      report.receiptRecovery.restoredNativeCorpse = native;
+      assert.ok(!native.alive && native.hp <= 0 && native.deathTime > 0 && !native.overflow && native.epoch === replacement.epoch,
+        'The restored native target is not a terminal corpse');
+      assert.deepEqual(native.released, { id: item.engineId, present: false }, 'The claimed object still exists in the restored ALife registry');
+      assert.ok(native.items.every((row) => row.id !== item.engineId && (row.section !== item.section || remaining.has(row.id))),
+        'The saved corpse restored the claimed item or a duplicate');
+      assert.deepEqual(native.deaths, [], 'A new death callback fired for the restored corpse');
+      return native;
+    }
+    const first = await until('boot-bound native corpse and ALife evidence', restoredCorpse);
+    const bodies = await inspectBoth(replacement.mailbox, 'restored');
+    const isOriginal = (row) => row.token === item.token || +/^i-(\d+)-\d+$/.exec(row.token)?.[1] === item.engineId;
+    assert.ok(bodies.every((body) => body.rows.every((row) => !isOriginal(row))), 'A restored corpse list includes the spent native item');
+    const claims = peers.map((peer) => inspect(peer, item.token));
+    const outcomes = await until('both restored sessions to reject the spent token', () => {
+      const results = peers.map((peer) => peer.frame?.body?.outcome);
+      return results.every((result, index) => result?.seq === claims[index] && result.token === item.token) && results;
+    });
+    assert.ok(outcomes.every(({ accepted }) => accepted === false));
+    const native = await until('a fresh restored corpse sample after stale claim rejection', () => {
+      const current = restoredCorpse();
+      return current && current.at >= first.at + 180 && current;
+    });
+    replacement.mailbox.poll();
+    const commands = replacement.mailbox.operations();
+    Object.assign(report.receiptRecovery, { restoredNativeCorpse: native, staleClaimsRejected: roles, commands });
+    assert.ok(commands.length === 2 && commands.every((op) => op.type === 'inspect' && op.target === target.id &&
+      /^(none|list .+)$/.test(op.result)), 'Expected only two native corpse inspections after restore');
+    assert.deepEqual(replacement.journal.list(), []);
+    assert.equal(replacement.journal.lastSequence({ level, epoch: replacement.epoch }), 0);
+    assert.deepEqual(ledger(dbPath), before, 'A second world receipt or inventory grant appeared across restore');
+  }
+  try {
+    database(dbPath, (world) => world.checkpoint(lanes.map((pose) => ({ pose, characterId: world.character(pose.id).id }))));
+    await openPeers(audit);
+    watchMailbox(mailbox);
     await until('both production scene views', () => peers.every((peer) =>
       peer.frame?.rows.some((row) => row.id === target.id && row.hp > 0)));
     const proxies = await until('two distinct ready native shooter proxies', proxyIds, Math.max(timeout, 12000));
@@ -267,15 +482,15 @@ export async function runLethalScenario({ dbPath, simulation, geometry, plan, ar
       'The native target left the calibrated lethal window');
     before = preBurst;
     const burst = fire(peers);
-    report.burst = { hpBefore: before.hp, isolatedLossFloor: measured, shots: burst,
+    report.burst = { hpBefore: before.hp, isolatedLossFloor: measured, shots: burst, timingEnforced: enforceBurstTiming,
       sendSkewMs: burst[1].at - burst[0].at };
-    assert.ok(report.burst.sendSkewMs <= 10, 'Burst socket writes were more than 10 ms apart');
+    if (enforceBurstTiming) assert.ok(report.burst.sendSkewMs <= 10, 'Burst socket writes were more than 10 ms apart');
     const accepted = await until('two ammo-backed admissions against the same target', () => {
       const shots = burst.map(admitted);
       return shots.every(Boolean) && shots;
     });
     report.burst.admissionSkewMs = Math.abs(accepted[0].at - accepted[1].at);
-    assert.ok(report.burst.admissionSkewMs <= 100, 'Burst production scene admissions were more than 100 ms apart');
+    if (enforceBurstTiming) assert.ok(report.burst.admissionSkewMs <= 100, 'Burst production scene admissions were more than 100 ms apart');
     const death = await until('native death callback and two decoded zero-HP scene views', () => {
       const current = sample();
       if (!current || !current.deathTime || current.alive || current.hp > 0 || !current.deaths.length) return;
@@ -316,11 +531,7 @@ export async function runLethalScenario({ dbPath, simulation, geometry, plan, ar
       return { role: peer.id, before: peer.welcome.pm.loaded, after: state.loaded, reserve: state.reserve };
     }));
 
-    const queries = peers.map((peer) => inspect(peer));
-    const listed = await until('both native corpse inspections', () => {
-      const bodies = peers.map((peer) => peer.frame?.body);
-      return bodies.every((body, i) => body?.request === queries[i] && body.target === target.id) && bodies;
-    });
+    const listed = await inspectBoth(mailbox, 'original');
     const item = await until('a shared stock item in the engine corpse inventory', () => {
       const current = sample();
       return current && chooseToken(listed[0].rows, listed[1].rows, current);
@@ -353,17 +564,15 @@ export async function runLethalScenario({ dbPath, simulation, geometry, plan, ar
     assert.deepEqual(lots[1 - winner], []);
     report.loot = { ...item, winner: peers[winner].id, receipt: receipts[winner][0].id, removedAt: removed.at, command: op };
     assert.equal(final.length, 2, 'One burst intent was admitted but no second native command was observed');
+    if (managed) await recover(item, removed);
     report.passed = true;
     return report;
   } finally {
-    clearInterval(heartbeat);
-    clearInterval(watcher);
-    for (const peer of peers) peer.session?.close();
     try {
-      report.commands = mailbox.operations();
-      if (armed) report.lastNativeSample = observe();
+      report.commands ??= mailbox.operations();
+      if (armed && !report.lastNativeSample) report.lastNativeSample = observe();
     } finally {
-      await server?.close();
+      await closePeers();
     }
   }
 }
@@ -422,23 +631,58 @@ export function allocateLethalRoot(sourcePath, rootPath) {
 }
 
 export async function runLethalLive(options = {}, interrupt) {
-  const { live, source, root, geometry, spawn, section } = options;
+  const { live, source, root, geometry, spawn, section, receipts = false } = options;
   if (live !== true || ![source, root, geometry, spawn].every((p) => typeof p === 'string' && /^[a-z]:[\\/]/i.test(p)) ||
-      (section !== undefined && !/^[a-zA-Z0-9_]{1,96}$/.test(section)))
-    throw Error('Use --live --source STOPPED_WORKER --root NEW_DIRECTORY --geometry CORDON_LEVEL --spawn STOCK_ALL_SPAWN [--section STOCK_STALKER_SECTION]');
+      (section !== undefined && !/^[a-zA-Z0-9_]{1,96}$/.test(section)) || typeof receipts !== 'boolean')
+    throw Error('Use --live --source STOPPED_WORKER --root NEW_DIRECTORY --geometry CORDON_LEVEL --spawn STOCK_ALL_SPAWN [--section STOCK_STALKER_SECTION] [--receipts]');
   if (process.platform !== 'win32') throw Error('The native lethal probe requires Windows');
   const helper = fileURLToPath(new URL('../dedicated/WorkerWindow.exe', import.meta.url));
   if (!entry(helper)?.isFile() || process.env.ZONEM_SHOW_WORKER === '1') throw Error('The hidden worker helper must be enabled');
   interrupt?.throwIfAborted();
   const graph = loadGeometry(geometry, level);
   const paths = allocateLethalRoot(source, root);
+  const dbPath = join(paths.root, 'world.sqlite');
   const failure = new AbortController();
-  const signal = AbortSignal.any([failure.signal, AbortSignal.timeout(210000), ...(interrupt ? [interrupt] : [])]);
-  const report = { version: 1, passed: false };
+  const signal = AbortSignal.any([failure.signal, AbortSignal.timeout(receipts ? 390000 : 210000), ...(interrupt ? [interrupt] : [])]);
+  const report = { version: 1, passed: false, ...(receipts && { sealedBoots: [] }) };
   const onWarning = (warning) => {
     if (warning.message === 'Could not hide the stock Monolith worker window.') failure.abort(warning);
   };
-  let worker, simulation, stopping = false;
+  let runtime, boot;
+  async function startBoot(game) {
+    signal.throwIfAborted();
+    const binding = runtime?.forWorker(level, game);
+    const worker = await startWorker(game, { level, spawnPath: spawn, peerVision: true, persist: receipts,
+      ...binding?.workerOptions,
+      authorizeBoot: (context) => !signal.aborted && (binding?.workerOptions.authorizeBoot(context) ?? true) });
+    const current = boot = { worker, binding, stopping: false };
+    worker.child.once('exit', (code, exitSignal) => {
+      if (!current.stopping) failure.abort(Error(`Native worker exited during the run (${code ?? exitSignal})`));
+    });
+    if (worker.child.exitCode !== null || worker.child.signalCode !== null) throw Error('Native worker exited during startup');
+    const connection = binding?.simulationOptions(worker);
+    current.simulation = connectSimulation(worker.dir, level, { npcCombat: true, ...connection });
+    if (runtime) current.simulation = runtime.bindSimulation(current.simulation);
+    return { worker, simulation: current.simulation, epoch: connection?.workerEpoch, journal: connection?.receiptJournal };
+  }
+  async function stopBoot() {
+    if (!boot) return;
+    const current = boot;
+    boot = undefined;
+    current.stopping = true;
+    try { current.simulation?.close(); }
+    finally { await current.worker.stop(); }
+    if (current.binding) {
+      current.binding.sealShutdown(current.worker);
+      const quit = read(join(current.worker.dir, 'quit.txt'), 96);
+      report.sealedBoots.push({ epoch: current.worker.receiptEpoch, stem: /^save (\w+)\n$/.exec(quit ?? '')?.[1] });
+    }
+  }
+  function closeRuntime() {
+    const current = runtime;
+    runtime = undefined;
+    current?.close();
+  }
   process.on('warning', onWarning);
   try {
     const game = provisionWorker(paths.source, join(paths.root, 'worker'));
@@ -446,31 +690,36 @@ export async function runLethalLive(options = {}, interrupt) {
     const scripts = join(game, 'gamedata', 'scripts');
     mkdirSync(scripts, { recursive: true });
     copyFileSync(watcher, join(scripts, 'zonem_lethal_live.script'), constants.COPYFILE_EXCL);
-    signal.throwIfAborted();
-    worker = await startWorker(game, { level, spawnPath: spawn, peerVision: true,
-      authorizeBoot: () => !signal.aborted });
-    worker.child.once('exit', (code, exitSignal) => {
-      if (!stopping) failure.abort(Error(`Native worker exited during the run (${code ?? exitSignal})`));
-    });
-    if (worker.child.exitCode !== null || worker.child.signalCode !== null) throw Error('Native worker exited during startup');
-    simulation = connectSimulation(worker.dir, level, { npcCombat: true });
+    if (receipts) runtime = openManagedReceiptRuntime(dbPath);
+    const { worker, simulation, epoch, journal } = await startBoot(game);
     const plan = await waitForLanes(worker, simulation, graph, section, signal);
-    const result = await runLethalScenario({ dbPath: join(paths.root, 'world.sqlite'), simulation, geometry: graph, plan,
-      arm: () => writeFileSync(join(worker.dir, 'lethal-watch.txt'), `${lifeId.exec(plan.target.id)[1]} ${plan.target.section}\n`, { flag: 'wx' }),
-      observe: () => parseLethalSample(read(join(worker.dir, 'lethal-sample.txt'), 32768), plan.target),
+    const target = `${lifeId.exec(plan.target.id)[1]} ${plan.target.section}`;
+    const request = join(worker.dir, 'lethal-watch.txt');
+    const sample = join(worker.dir, 'lethal-sample.txt');
+    const managed = receipts ? { epoch, journal, async restart(item) {
+      await stopBoot();
+      // Preserve the first boot's independent observer evidence and require a fresh response.
+      renameSync(request, join(paths.root, 'lethal-watch-first.txt'));
+      renameSync(sample, join(paths.root, 'lethal-sample-first.txt'));
+      closeRuntime();
+      runtime = openManagedReceiptRuntime(dbPath);
+      const restored = await startBoot(game);
+      writeFileSync(request, `restore ${restored.epoch} ${target} ${item.engineId} ${item.section}\n`, { flag: 'wx' });
+      return { ...restored, mailbox: monitorLethalMailbox(restored.worker.dir),
+        observe: () => parseLethalSample(read(sample, 32768), plan.target, restored.epoch) };
+    } } : undefined;
+    return await runLethalScenario({ dbPath, simulation, geometry: graph, plan, managed,
+      arm: () => writeFileSync(request, `${epoch ? `live ${epoch} ` : ''}${target}\n`, { flag: 'wx' }),
+      observe: () => parseLethalSample(read(sample, 32768), plan.target, epoch),
       proxyIds: () => findLethalProxies(worker.dir, plan.lanes), mailbox: monitorLethalMailbox(worker.dir), signal, report });
-    return result;
   } catch (error) {
     report.passed = false;
     report.error = error.message;
     throw error;
   } finally {
-    simulation?.close();
     try {
-      if (worker) {
-        stopping = true;
-        await worker.stop();
-      }
+      try { await stopBoot(); }
+      finally { closeRuntime(); }
     } catch (error) {
       report.passed = false;
       report.cleanupError = error.message;
@@ -489,7 +738,7 @@ if (import.meta.main) {
   process.once('SIGTERM', stop);
   try {
     const { values } = parseArgs({ options: { live: { type: 'boolean' }, source: { type: 'string' }, root: { type: 'string' },
-      geometry: { type: 'string' }, spawn: { type: 'string' }, section: { type: 'string' } } });
+      geometry: { type: 'string' }, spawn: { type: 'string' }, section: { type: 'string' }, receipts: { type: 'boolean' } } });
     console.log(JSON.stringify(await runLethalLive(values, interrupt.signal), null, 2));
   } catch (error) { console.error(error.message); process.exitCode = 1; }
   finally { process.off('SIGINT', stop); process.off('SIGTERM', stop); }

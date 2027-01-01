@@ -1,9 +1,17 @@
 -- Disposable worker probe. Observe stock signals and inventory only.
-local target, section, name, last, overflow
+local target, section, name, last, overflow, epoch, released_id, released_section
 local hits, deaths, terminal = {}, {}, {}
 
 local function path(file)
     return getFS():update_path('$app_data_root$', 'zonem/lethal-' .. file .. '.txt')
+end
+
+local function read(file, limit)
+    local f = io.open(file, 'rb')
+    if not f then return nil end
+    local data = f:read(limit + 1)
+    f:close()
+    if data and #data <= limit then return data end
 end
 
 local function matches(npc)
@@ -37,17 +45,24 @@ local function update()
     if last and now >= last and now - last < 90 then return end
     last = now
     if not target then
-        local file = io.open(path('watch'), 'rb')
-        if not file then return end
-        local request = file:read(160)
-        file:close()
-        local id, expected
-        if request then id, expected = request:match('^(%d+) ([%w_]+)\n$') end
+        local request = read(path('watch'), 300)
+        if not request then return end
+        local boot, id, expected, item, item_section = request:match('^restore (%d+) (%d+) ([%w_.%-]+) (%d+) ([%w_.%-]+)\n$')
+        if not boot then boot, id, expected = request:match('^live (%d+) (%d+) ([%w_.%-]+)\n$') end
+        if boot then
+            local current = read(getFS():update_path('$app_data_root$', 'zonem/worker-epoch.txt'), 30)
+            if #boot ~= 29 or current ~= boot .. '\n' then return end
+        else
+            id, expected = request:match('^(%d+) ([%w_]+)\n$')
+        end
+        item = tonumber(item)
+        if item and item >= 65535 then return end
         id = tonumber(id)
         if not id or id >= 65535 or id == db.actor:id() then return end
         local npc = level.object_by_id(id)
-        if not npc or npc:section() ~= expected or not npc:alive() then return end
+        if not npc or npc:section() ~= expected or (not item and not npc:alive()) then return end
         target, section, name = id, expected, npc:name()
+        epoch, released_id, released_section = boot, item, item_section
     end
     local npc = level.object_by_id(target)
     if not matches(npc) then return end
@@ -64,6 +79,12 @@ local function update()
     end
     local rows = {string.format('%d %d %s %d %.8f %d %d', now, target, section,
         alive and 1 or 0, npc.health, npc:death_time(), overflow and 1 or 0)}
+    if epoch then rows[#rows + 1] = 'b ' .. epoch end
+    if released_id then
+        local server_item = alife_object(released_id)
+        local present = server_item and server_item:section_name() == released_section
+        rows[#rows + 1] = string.format('r %d %d', released_id, present and 1 or 0)
+    end
     for _, id in ipairs(hits) do rows[#rows + 1] = 'h ' .. id end
     for _, id in ipairs(terminal) do rows[#rows + 1] = 't ' .. id end
     for _, id in ipairs(deaths) do rows[#rows + 1] = 'd ' .. id end
