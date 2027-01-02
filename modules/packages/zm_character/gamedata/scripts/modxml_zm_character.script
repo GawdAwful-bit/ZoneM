@@ -1,22 +1,14 @@
--- Presentation for the native pre-world offer. All choices and submission remain on UICoopNewChar.
+-- Native Anomaly faction picker and RayLink's pre-world loadout.
 local installed
 local warned = false
 
-local strings = {
-    faction = "Faction",
-    faction_hint = "Your starting faction is set by the world.",
-    gear = "Starting gear",
-    gear_hint = "Select gear from the loadout. Select it again in your inventory to return it.",
-    review = "Review",
-    review_hint = "Review your faction, starting area, kit and remaining points.",
-    next = "Next",
-    enter = "Enter Zone",
-}
-
 local function tr(key)
-    local id = "st_zm_character_" .. key
-    local translated = game.translate_string(id)
-    return translated and translated ~= "" and translated ~= id and translated or strings[key]
+    return game.translate_string("st_zm_character_" .. key)
+end
+
+local function clock()
+    -- Simulation time can be stopped before the level exists.
+    return device():time_continual()
 end
 
 local function same_terms(left, right)
@@ -31,14 +23,52 @@ local function set_step(view, step)
     local editing = step == "gear" and not view.offer.bare
     view.CC.loadout:Show(editing)
     view.ck_reset:Show(editing)
+    view.btn_faction:Enable(editing)
     local info = tr(step .. "_hint")
-    if view.offer.bare and step == "gear" then
-        info = coop_menu.tr("st_coop_char_world_info_bare")
-    end
-    view.info:SetText(tr(step) .. "\\n" .. info)
-    view.btn_start:TextControl():SetText(tr(step == "review" and "enter" or "next"))
-    local back = step == "faction" and "st_coop_char_btn_leave" or "st_mm_btn_new_game_back"
+    if view.offer.bare then info = coop_menu.tr("st_coop_char_world_info_bare") end
+    view.info:SetText(info)
+    view.world:SetText(tr("faction") .. "   " .. game.translate_string("st_faction_" .. view.faction))
+    view.btn_start:TextControl():SetText(tr(editing and "review" or "enter"))
+    local back = (editing or view.offer.bare) and "st_coop_char_btn_leave" or "st_mm_btn_new_game_back"
     view.btn_back:TextControl():SetText(game.translate_string(back))
+end
+
+local function picker(view, show)
+    if not view.zm_panel then
+        if not show then return end
+        local xml, prefix = view.xml, "main_dialog:popup_faction:"
+        local shade = xml:InitStatic(prefix .. "frame_black", view.dialog)
+        local frame = xml:InitStatic(prefix .. "frame", view.dialog)
+        local title = xml:InitStatic(prefix .. "cap_faction", frame)
+        local scroll = xml:InitScrollView(prefix .. "scroll_faction", frame)
+        local grid = xml:InitStatic(prefix .. "templ_faction", nil)
+        local panel = {shade=shade, frame=frame, icons={}, title=title}
+        for i, faction in ipairs(zm_character.factions) do
+            local f = faction
+            local btn = xml:Init3tButton(prefix .. "btn_" .. f, grid)
+            local w, h = btn:GetWidth(), btn:GetHeight()
+            local dx, dy = (scroll:GetWidth()-3*w)/4, (scroll:GetHeight()-3*h)/4
+            btn:SetWndPos(vector2():set(dx + (i-1)%3*(w+dx), dy + math.floor((i-1)/3)*(h+dy)))
+            local id = "zm_pick_" .. f
+            view:Register(btn, id)
+            view:AddCallback(id, ui_events.BUTTON_CLICKED, function(self) self:OnFactionSelect(f) end, view)
+            panel.icons[f] = btn
+        end
+        scroll:AddWindow(grid, true)
+        grid:SetAutoDelete(false)
+        view.zm_panel = panel
+    end
+    local panel = view.zm_panel
+    panel.shade:Show(show)
+    panel.frame:Show(show)
+    view.access = not show
+    view.zm_picking = show
+    if show then
+        view.item_info:Show(false)
+        for f, btn in pairs(panel.icons) do
+            btn:Enable(zm_character.allowed(coop_menu_char, f, view.offer.eco, view.offer.story))
+        end
+    end
 end
 
 function install(native)
@@ -62,6 +92,7 @@ function install(native)
             return
         end
 
+        picker(self, false)
         original.Fill(self, offer)
         self.zm_character = nil
         if not offer.join then
@@ -75,19 +106,63 @@ function install(native)
         end
         self.zm_character = {}
         if not offer.refusal then self.status:SetText("") end
-        set_step(self, offer.refusal and "gear" or "faction")
+        if not self.zm_hint then
+            local hint = self.hint_wnd
+            self.zm_hint = hint
+            self.hint_wnd = {Update=function(_, text)
+                if self.zm_character and text then text = nil end
+                hint:Update(text)
+            end}
+        end
+        set_step(self, offer.bare and "review" or "gear")
+        if offer.bare then self.zm_character.review_at = clock() + 350 end
+    end
+
+    class.OnFactionClicked = function(self)
+        local w = self.zm_character
+        if w and not w.closed and not w.submitted and w.step == "gear" and self.access and self:IsShown() then
+            picker(self, true)
+        end
+    end
+
+    class.OnFactionSelect = function(self, f)
+        if not self.zm_picking or not self:IsShown() then return end
+        if not zm_character.allowed(native, f, self.offer.eco, self.offer.story) then return end
+        picker(self, false)
+        if f ~= self.faction then
+            self.faction = f
+            self:UpdateAll()
+            self.status:SetText("")
+        end
+        set_step(self, "gear")
+    end
+
+    local keyboard, update = class.OnKeyboard, class.Update
+    class.OnKeyboard = function(self, dik, action)
+        if self.zm_picking and action == ui_events.WINDOW_KEY_PRESSED and dik == DIK_keys.DIK_ESCAPE then
+            picker(self, false)
+            return true
+        end
+        return keyboard(self, dik, action)
+    end
+    class.Update = function(self)
+        update(self)
+        if not self.zm_picking then return end
+        local label = "st_mm_new_game_faction"
+        for f, btn in pairs(self.zm_panel.icons) do
+            if btn:IsCursorOverWindow() then label = "st_faction_" .. f break end
+        end
+        self.zm_panel.title:TextControl():SetText(game.translate_string(label))
     end
 
     class.OnStart = function(self)
         local wizard = self.zm_character
         if not wizard then return original.OnStart(self) end
         if wizard.closed or wizard.submitted or not self:IsShown() or not self.access then return end
-        if wizard.step == "faction" then
-            set_step(self, "gear")
-        elseif wizard.step == "gear" then
-            wizard.review_at = time_global() + 350
+        if wizard.step == "gear" then
+            wizard.review_at = clock() + 350
             set_step(self, "review")
-        elseif time_global() >= wizard.review_at then
+        elseif clock() >= wizard.review_at then
             original.OnStart(self)
             wizard.submitted = true
             self.btn_back:TextControl():SetText(game.translate_string("st_coop_char_btn_leave"))
@@ -97,26 +172,29 @@ function install(native)
     class.OnLater = function(self)
         local wizard = self.zm_character
         if not wizard then return original.OnLater(self) end
-        if wizard.closed or not self:IsShown() or not self.access then return end
-        if wizard.submitted or wizard.step == "faction" then return original.OnLater(self) end
-        set_step(self, wizard.step == "review" and "gear" or "faction")
+        if wizard.closed or not self:IsShown() then return end
+        if self.zm_picking then return picker(self, false) end
+        if not self.access then return end
+        if wizard.submitted or wizard.step == "gear" or self.offer.bare then return original.OnLater(self) end
+        set_step(self, "gear")
     end
 
     class.OnReset = function(self)
         local wizard = self.zm_character
-        if not wizard or (not wizard.closed and wizard.step == "gear" and not self.offer.bare) then
+        if not wizard or (not wizard.closed and self.access and wizard.step == "gear" and not self.offer.bare) then
             return original.OnReset(self)
         end
     end
 
     class.On_CC_Mouse1 = function(self, ...)
         local wizard = self.zm_character
-        if not wizard or (not wizard.closed and wizard.step == "gear" and not self.offer.bare) then
+        if not wizard or (not wizard.closed and self.access and wizard.step == "gear" and not self.offer.bare) then
             return original.On_CC_Mouse1(self, ...)
         end
     end
 
     class.Close = function(self)
+        picker(self, false)
         if self.zm_character then self.zm_character.closed = true end
         return original.Close(self)
     end
@@ -141,7 +219,12 @@ function install(native)
         local faction, buy = join_choice()
         local view = native.GUI
         local wizard = view and view.zm_character
-        if faction and wizard and wizard.submitted then wizard.handed_off = true end
+        if faction and wizard and wizard.submitted then
+            wizard.handed_off = true
+            if not view.offer.bare and faction ~= view.offer.faction then
+                buy = zm_character.encode(faction, buy)
+            end
+        end
         return faction, buy
     end
 

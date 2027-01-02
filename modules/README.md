@@ -4,7 +4,7 @@
 
 | Choose | What players get |
 | --- | --- |
-| **character** | [First-join form](packages/zm_character/README.md) with the host's faction and a gear review |
+| **character** | [First-join form](packages/zm_character/README.md) with faction selection, editable starting gear and review |
 | **pda_chat** | [Global in PDA Messages](packages/zm_pda_chat/README.md) with the native chat composer |
 | **housing** | [15 homes with fitted repairs](packages/zm_housing/README.md) with a server-side deed and protected locker |
 | **business** | [Buy 100 Rads or choose from 11 stall locations](packages/zm_business/README.md), supply goods and collect sales |

@@ -2,7 +2,10 @@
 # Explicit opt-in. Only joins an existing loopback server at the first character offer.
 param(
     [Parameter(Mandatory)][string]$Game,
-    [Parameter(Mandatory)][ValidateRange(1,65535)][int]$Port
+    [Parameter(Mandatory)][ValidateRange(1,65535)][int]$Port,
+    # Opt in only with a disposable server. This creates a real character there.
+    [switch]$SubmitDisposableCharacter,
+    [string]$Manifest
 )
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path "$PSScriptRoot/../..").Path
@@ -31,7 +34,8 @@ try {
     [ZoneM.RayLink]::UseModules($cmd,"$repo/modules",'community')
     $cmd.ArgumentList.Add('-silent_error_mode')
     $run=$cmd.WorkingDirectory
-    $index=Get-Content "$repo/modules/hosted/community/manifest.json" -Raw|ConvertFrom-Json
+    if(!$Manifest){$Manifest="$repo/modules/hosted/community/manifest.json"}
+    $index=Get-Content -LiteralPath $Manifest -Raw|ConvertFrom-Json
     if(!$cmd.ArgumentList[1].StartsWith("zm_"+$index.layout.Substring(0,20))){throw 'Community fingerprint changed'}
     $data="$run/gamedata"
     # This test-only UI action is absent from the launcher and all published packs.
@@ -41,8 +45,9 @@ name = ZoneM return check
 [local]
 scripts\modxml_zm_leave_probe.script
 '@|Set-Content -LiteralPath "$data/configs/coop_content_zm_leave_probe.ltx" -Encoding ascii
-    @'
+    $probe=@'
 local done, installed = false, false
+local submit = false
 local function hook()
     if installed then return end
     installed = true
@@ -51,9 +56,41 @@ local function hook()
     local update = class.Update
     class.Update = function(self)
         update(self)
-        if done or not self.access or not self:IsShown() or not self.offer or not self.offer.join then return end
+        if done or not self:IsShown() or not self.offer or not self.offer.join then return end
         self.check_frames = (self.check_frames or 0) + 1
         if self.check_frames < 12 then return end
+        if submit then
+            if self.check_frames == 12 then
+                assert(self.zm_character and self.CC.loadout:IsShown())
+                self:OnFactionClicked()
+                assert(self.zm_picking)
+                printf("[ZoneM test] opened faction picker")
+            elseif self.check_frames == 28 then
+                self:OnFactionSelect("freedom")
+                assert(self.faction == "freedom" and self.access)
+                local balance = self.points_left
+                for idx, cell in pairs(self.CC.loadout.cell) do
+                    local price = cell.flags.value or 0
+                    if cell:IsShown() and price > 0 and price <= balance then
+                        local name = cell.section
+                        self:On_CC_Mouse1("loadout", idx)
+                        assert(self.points_left == balance-price and self:Bought()[1] == name)
+                        printf("[ZoneM test] selected freedom and " .. name .. " for " .. tostring(price))
+                        break
+                    end
+                end
+                assert(#self:Bought()==1)
+                self:OnStart()
+                assert(self.zm_character.step=="review")
+                self.zm_confirm = device():time_continual()+600
+            elseif self.zm_confirm and device():time_continual() >= self.zm_confirm then
+                done=true
+                self:OnStart()
+                assert(self.zm_character.submitted)
+                printf("[ZoneM test] submitted character")
+            end
+            return
+        end
         done = true
         printf("[ZoneM test] selecting Leave")
         self:OnLater()
@@ -66,7 +103,9 @@ function on_xml_read()
         if path:find("ui_coop_menu_char",1,true) then hook() end
     end)
 end
-'@|Set-Content -LiteralPath "$data/scripts/modxml_zm_leave_probe.script" -Encoding ascii
+'@
+    if($SubmitDisposableCharacter){$probe=$probe.Replace("local submit = false","local submit = true")}
+    $probe|Set-Content -LiteralPath "$data/scripts/modxml_zm_leave_probe.script" -Encoding ascii
     'g_always_active on','rs_screenmode windowed','vid_mode 1280x720','snd_volume_eff 0','snd_volume_music 0' |
         Set-Content -LiteralPath "$test/appdata/user.ltx" -Encoding ascii
     $client=[ZoneM.RayLink]::Launch($cmd)
@@ -74,10 +113,16 @@ end
     $deadline=[DateTime]::UtcNow.AddSeconds(100)
     while(!$client.WaitForExit(500)){
         $log=(Get-ChildItem -Path "$test/appdata/logs/*.log" -ErrorAction Ignore|Get-Content -Raw -ErrorAction Ignore) -join ' '
-        if($log -match 'FATAL ERROR|mod list differs'){throw 'Join failed'}
+        if($log -match 'FATAL ERROR|mod list differs|LUA error|choice refused|choice was refused'){throw 'Join failed'}
+        if($SubmitDisposableCharacter -and $log.Contains('[ZoneM test] submitted character') -and
+            $log.Contains('character chosen: freedom') -and $log.Contains('world received (')){
+            'PASS selected faction, bought gear, confirmed and received the world'
+            return
+        }
         if($log.Contains('[ZoneM test] selecting Leave') -and !$client.WaitForExit(10000)){throw 'Leave did not close the game'}
         if([DateTime]::UtcNow -ge $deadline){throw 'Character window did not open'}
     }
+    if($SubmitDisposableCharacter){throw 'Client exited before receiving the world'}
     $log=Get-Content -Path "$test/appdata/logs/*.log" -Raw
     foreach($line in 'choice window open','[ZoneM test] selecting Leave','left the session from the choice window','[ZoneM] returning to launcher'){
         if(!$log.Contains($line)){throw "Missing $line"}
@@ -89,7 +134,7 @@ end
         if(!$client.CloseMainWindow() -or !$client.WaitForExit(5000)){$client.Kill();$client.WaitForExit()}
     }
     Get-ChildItem -Path "$test/appdata/logs/*.log" -ErrorAction Ignore|Get-Content |
-        Select-String '\[ZoneM|coop-char|left the session|mod list differs|FATAL ERROR|LUA error|content declaration|^\[error\]|^!.*(fail|error|zm_)|^Expression|^Arguments' |
+        Select-String '\[ZoneM|coop-char|left the session|mod list differs|FATAL ERROR|LUA error|character chosen|world received|^\[error\]|^!.*(fail|error|zm_)|^Expression|^Arguments' |
         Select-Object -Last 20 |ForEach-Object Line
     $item=Get-Item -LiteralPath $test -Force
     if($item.Parent.FullName -ne $parent -or $item.Name -notmatch '^return-[a-f0-9]{9}$' -or $item.LinkType){throw 'Unexpected test directory'}

@@ -1,0 +1,23 @@
+-- Disposable server only. Log the native saved faction and inventory on reload.
+local done = false
+local function check()
+    if done or not coop_mode.decides_world() or not coop.is_active() then return end
+    for _,member in ipairs(coop.members() or {}) do
+        local id = member.id
+        if id and id > 0 then
+            local f = coop_faction.faction_of_character(id)
+            if f then
+                local items = {}
+                alife():iterate_objects(function(se)
+                    if se.parent_id == id then items[#items+1]=se:section_name() end
+                end)
+                table.sort(items)
+                printf("[ZoneM save check] " .. tostring(id) .. " faction=" .. f .. " inventory=" .. table.concat(items,","))
+                done=true
+            end
+        end
+    end
+end
+function on_game_start()
+    RegisterScriptCallback("actor_on_update", check)
+end

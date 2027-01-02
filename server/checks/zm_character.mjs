@@ -7,6 +7,7 @@ const native = process.argv[2]
   ? readFileSync(process.argv[2], 'utf8')
   : source('../RayLink/gamedata/scripts/coop_menu_char.script');
 const module = source('../../modules/packages/zm_character/gamedata/scripts/modxml_zm_character.script');
+const policy = source('../../modules/packages/zm_character/gamedata/scripts/zm_character.script');
 const lua = await Lua.create();
 try {
   await lua.doString(String.raw`
@@ -19,7 +20,11 @@ try {
     local callbacks, disconnects, notifications, creations = {}, 0, 0, 0
     local now, nick, command, xml_name = 1000, 'Original', '', [[ui\ui_coop_menu_char_16.xml]]
     local function noop() end
-    function time_global() return now end
+    function time_global() return 0 end -- frozen before entering a level
+    function device() return {time_continual=function() return now end} end
+    function vector2() return {set=noop} end
+    DIK_keys = {DIK_ESCAPE=1}
+    zm_character = load_script([====[${policy}]====])
     function command_line() return command end
     function printf(...) error('unexpected hook failure: ' .. tostring(...)) end
     function RegisterScriptCallback(name, callback) callbacks[name] = callback end
@@ -28,7 +33,7 @@ try {
     function GetARGB() return 0 end
     Frect = function() return {set = noop} end
     CUIScriptWnd = {}
-    ui_events = {BUTTON_CLICKED = 1}
+    ui_events = {BUTTON_CLICKED = 1, WINDOW_KEY_PRESSED = 2}
     local last_log
     coop_util = {logger = function() return function(fmt, ...) last_log = string.format(fmt, ...) end end}
     coop_allies = {color = function() return 1, 2, 3 end}
@@ -54,7 +59,7 @@ try {
       InitTexture = function(self, name) self.texture = name end,
       SetStretchTexture = noop,
       SetTextureColor = noop,
-      AddWindow = noop,
+      AddWindow = noop, SetWndPos=noop, GetWidth=function() return 70 end, GetHeight=function() return 88 end,
       SetAutoDelete = noop,
     }
     local function widget() return setmetatable({shown = true, enabled = true}, {__index = widgets}) end
@@ -137,8 +142,8 @@ try {
       view.buttons[button or 'btn_start']()
     end
     local function confirm(view)
-      click(view)
-      assert(view.btn_start.text == 'Enter Zone')
+      if not view.offer.bare then click(view) end
+      assert(view.btn_start.text == 'st_zm_character_enter')
       click(view) -- A second click from the Review transition cannot confirm it.
       assert(coop_menu_char.join_choice() == nil)
       now = now + 351
@@ -167,29 +172,40 @@ try {
     assert(not coop_menu_char.GUI and creations == 0 and notifications == 0)
 
     local view = offer(100)
-    assert(view.faction == 'dolg' and view.info.text:find('^Faction') and not view.CC.loadout:IsShown())
+    assert(view.faction == 'dolg' and view.btn_faction.enabled and view.CC.loadout:IsShown())
     assert(view.box_faction.texture == 'ui_new_game_flair_dolg' and view.where.text:find('Cordon'))
-    click(view)
-    assert(view.CC.loadout:IsShown() and view.info.text:find('^Starting gear'))
     view:On_CC_Mouse1('loadout', 1)
     assert(view.points_left == 40)
+    click(view, 'btn_faction')
+    assert(view.zm_picking and not view.access)
+    view:On_CC_Mouse1('loadout', 1)
+    assert(view.points_left==40)
+    view:OnKeyboard(DIK_keys.DIK_ESCAPE, ui_events.WINDOW_KEY_PRESSED)
+    assert(not view.zm_picking and view.access and view.points_left==40)
+    for _, f in ipairs(zm_character.factions) do
+      click(view, 'btn_faction')
+      click(view, 'zm_pick_' .. f)
+      assert(view.faction == f and view.box_faction.texture == 'ui_new_game_flair_' .. f)
+    end
+    assert(view.points_left==100)
+    click(view, 'btn_faction')
+    click(view, 'zm_pick_freedom')
+    view:On_CC_Mouse1('loadout',1)
+    view:On_CC_Mouse1('inventory',2)
+    assert(view.points_left==100 and #view:Bought()==0)
+    view:On_CC_Mouse1('loadout',2)
     nick = 'Renamed'
-    assert(offer(100) == view and view.points_left == 40 and view.name.text == nick)
-    click(view, 'btn_back')
-    assert(view.info.text:find('^Faction') and not view.CC.loadout:IsShown())
-    click(view)
-    assert(view.CC.loadout:IsShown() and view.points_left == 40)
+    assert(offer(100) == view and view.points_left == 40 and view.name.text == nick and view.faction=='freedom')
     click(view)
     assert(not view.CC.loadout:IsShown() and view.text_points_left.text == '40')
     view:On_CC_Mouse1('inventory', 2)
     click(view, 'check_reset')
-    assert(view.points_left == 40)
+    assert(view.points_left == 40 and not view.btn_faction.enabled)
     click(view, 'btn_back')
     assert(view.CC.loadout:IsShown() and view.points_left == 40)
     confirm(view)
-    assert(offer(100) == view and not view.btn_start.enabled) -- Pending response survives an identical replay.
-    connect('dolg', 'rifle')
-
+    assert(offer(100) == view and not view.btn_start.enabled)
+    connect('freedom', 'zmf_freedom,rifle')
     assert(offer(50, 'points') == view and view.points_left == 50 and view.btn_start.enabled)
     assert(view.status.text:find('st_coop_char_reason_points'))
     view:On_CC_Mouse1('loadout', 1)
@@ -209,19 +225,16 @@ try {
     assert(not view:IsShown() and coop_menu_char.join_choice() == nil)
 
     assert(offer(100, '', 'freedom') == view and #view:Bought() == 0)
-    click(view)
     view:On_CC_Mouse1('loadout', 1)
     assert(view.points_left == 40)
     assert(offer(70, '', 'freedom') == view and view.points_left == 70 and #view:Bought() == 0)
-    click(view)
     confirm(view)
     click(view, 'btn_back') -- Leave after confirmation, before the engine takes the choice.
     assert(disconnects == 1 and not view:IsShown() and coop_menu_char.join_choice() == nil)
     coop_menu_char.join_closed('disconnected')
 
     assert(offer(0, '', 'freedom') == view and view.offer.bare and not view.offer.story)
-    click(view)
-    assert(view.info.text:find('st_coop_char_world_info_bare'))
+    assert(not view.btn_faction.enabled and view.info.text:find('st_coop_char_world_info_bare'))
     assert(not view.CC.loadout:IsShown() and #view.CC.inventory.cell == 0 and view.points_left == 0)
     confirm(view)
     connect('freedom', '')
@@ -234,18 +247,72 @@ try {
     package = load_script(package_source)
     package.on_xml_read()
     local cold_view = offer(80, '', 'dolg', 1)
-    assert(cold_view.offer.story and cold_view.info.text:find('^Faction'))
-    assert(cold_view.btn_start.text == 'Next' and not cold_view.CC.loadout:IsShown())
+    assert(cold_view.offer.story and cold_view.btn_faction.enabled)
+    assert(cold_view.btn_start.text == 'st_zm_character_review' and cold_view.CC.loadout:IsShown())
     click(cold_view)
-    assert(cold_view.info.text:find('^Starting gear') and coop_menu_char.join_choice() == nil)
+    assert(not cold_view.CC.loadout:IsShown() and coop_menu_char.join_choice() == nil)
     coop_menu_char.join_closed('world')
 
     command = '-coop_autochoose dolg'
     assert(coop_menu_char.join_offer(2, 80, 'l01_escape', '', 0, 'freedom'))
     assert(not cold_view:IsShown())
     connect('freedom', '')
+
+    -- b102 passes the world faction to both Lua hooks even for a different selection.
+    -- Use the native planner with a fake inventory boundary and per-character records.
+    local host = load_native()
+    local records = {chars={[7]={f='army'}},old={}}
+    local host_state={coop_faction=records}
+    alife_storage_manager={get_state=function() return host_state end}
+    coop.is_active=function() return true end
+    coop_mode={decides_world=function() return true end}
+    coop_faction={split_mode=function() return true end}
+    coop_util.module=function() end
+    printf=noop
+    host.world_faction=function() return 'stalker' end
+    host.join_spawn=function() return 'faction_start' end
+    host.host_start=function(f) return {where=f, gvid=8, lvid=2,x=1,y=2,z=3} end
+    host.budget=function() return 100 end
+    host.faction_money=function(f) return f=='freedom' and 1400 or 500 end
+    local issued
+    host.host_make_character=function(peer,id,f,items,kit,exact)
+        if exact then return true,0,0 end
+        local result,why=host.plan_kit(items)
+        if not result then return false,why end
+        assert(result.faction==f)
+        if id==99 then return false,'busy' end
+        issued=result.items
+        return true,result.money,#issued
+    end
+    local orig,world=host.plan_kit,host.world_faction
+    zm_character.install_host(host)
+    zm_character.install_host(host)
+    local function plan(items) return host.host_plan_character(1,'stalker',items,false) end
+    local function make(id,items,kit) return host.host_make_character(1,id,'stalker',items,kit,false) end
+    local payload=zm_character.encode('freedom','rifle,medkit')
+    local approved=plan(payload)
+    assert(approved.ok and approved.where=='freedom' and approved.money==1400)
+    assert(plan('zmf_freedom').ok and plan('rifle').where=='stalker')
+    assert(plan('zmf_invented,rifle').reason=='faction')
+    assert(plan('zmf_freedom,zmf_army').reason=='items')
+    assert(plan('zmf_freedom,rifle,rifle').reason=='items')
+    host.budget=function() return 70 end
+    assert(plan(payload).reason=='points' and not make(8,payload,true))
+    host.budget=function() return 100 end
+    assert(not make(8,payload,false) and not make(99,payload,true))
+    assert(not records.chars[8] and not records.chars[99])
+    local made,money,count=make(8,payload,true)
+    assert(made and money==1400 and count==3 and table.concat(issued,',')=='bandage,rifle,medkit')
+    assert(records.chars[8].f=='freedom' and records.chars[7].f=='army')
+    assert(host.plan_kit==orig and host.world_faction==world)
+    host_state.coop_faction=nil
+    assert(plan(payload).reason=='busy' and not make(8,payload,true))
+    host_state.coop_faction=records
+    host.faction_money=function() error('simulated planner failure') end
+    assert(not pcall(plan,payload))
+    assert(host.plan_kit==orig and host.world_faction==world)
   `);
-  console.log('PASS ZoneM character pre-join hooks, native offers, kit review, refusals and one-shot choices');
+  console.log('PASS ZoneM faction picker, gear edits, native offers, confirmation, host validation and record isolation');
 } finally {
   lua.global.close();
 }

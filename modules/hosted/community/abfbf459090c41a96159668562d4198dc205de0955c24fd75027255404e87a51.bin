@@ -1,0 +1,92 @@
+-- Optional b102 dedicated-server character policy. Keep RayLink's world, kit
+-- validation, item grants, starting money and personal faction synchronization.
+factions = {"stalker", "dolg", "freedom", "csky", "ecolog", "killer", "army", "bandit", "monolith"}
+
+function allowed(native, f, eco, story)
+    for _, id in ipairs(factions) do
+        if id == f then
+            return native.read_kit(f, eco) ~= nil and #native.faction_starts(f, story) > 0
+        end
+    end
+    return false
+end
+
+-- b102 replaces CharChoice.faction with the world's value before calling Lua.
+-- A reserved first word in the existing list reaches both server callbacks.
+-- Strip it before kit validation. It must never be treated as an item.
+function encode(f, buy)
+    return "zmf_" .. f .. (buy ~= "" and ("," .. buy) or "")
+end
+
+local function decode(native, buy)
+    local f, tail = buy:match("^zmf_([a-z]+)(.*)$")
+    if not f or (tail ~= "" and tail:sub(1, 1) ~= ",") then return end
+    local eco, _, story = native.join_terms()
+    if not allowed(native, f, eco, story) then return end
+    return f, tail:sub(2)
+end
+
+-- The native kit planner reads world_faction() synchronously. Supply this
+-- selection only during that call, never while granting items or saving.
+local function with_kit(native, f, fn, ...)
+    local plan = native.plan_kit
+    native.plan_kit = function(buy)
+        local world = native.world_faction
+        native.world_faction = function() return f end
+        local ok, kit, why = pcall(plan, buy)
+        native.world_faction = world
+        if not ok then error(kit) end
+        return kit, why
+    end
+    local ok, result, reason, count = pcall(fn, ...)
+    native.plan_kit = plan
+    if not ok then error(result) end
+    return result, reason, count
+end
+
+local installed
+function install_host(native)
+    if installed == native then return end
+    local plan, make = native.host_plan_character, native.host_make_character
+    local function tagged(buy, exact)
+        return not exact and type(buy) == "string" and buy:sub(1,4) == "zmf_"
+    end
+    local function records()
+        if not coop_mode.decides_world() or not coop_faction.split_mode() then return end
+        local state = alife_storage_manager.get_state()
+        local s = state and state.coop_faction
+        if s and type(s.chars) == "table" and type(s.old) == "table" then return s end
+    end
+    native.host_plan_character = function(peer, world, buy, exact)
+        if not tagged(buy, exact) then return plan(peer, world, buy, exact) end
+        local f, items = decode(native, buy)
+        if not f then return {ok=false, reason="faction"} end
+        if not records() then return {ok=false, reason="busy"} end
+        local result = with_kit(native, f, plan, peer, f, items, false)
+        if result.ok and not result.gvid then return {ok=false, reason="faction"} end
+        return result
+    end
+    native.host_make_character = function(peer, proxy, world, buy, kit, exact)
+        if not tagged(buy, exact) then return make(peer, proxy, world, buy, kit, exact) end
+        if kit == false then return false, "items" end
+        local f, items = decode(native, buy)
+        if not f then return false, "faction" end
+        local s = records()
+        if not s then return false, "busy" end
+        local made, money, count = with_kit(native, f, make, peer, proxy, f, items, kit, false)
+        if made then
+            -- Seed the native coop_srv_faction record for this new proxy
+            -- before the first save. Its normal sync handles joins and changes.
+            s.chars[proxy], s.old[proxy] = {f=f}, nil
+            printf("[zm_character] initialized " .. f .. " for new character " .. tostring(proxy))
+        end
+        return made, money, count
+    end
+    installed = native
+    printf("[zm_character] dedicated character selection enabled")
+end
+
+function on_game_start()
+    if not rawget(_G, "coop") then return end
+    coop_mode.when_srv(function() install_host(coop_menu_char) end)
+end

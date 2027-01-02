@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="windows-1251"?>
+<string_table>
+    <string id="st_zm_character_faction"><text>Faction</text></string>
+    <string id="st_zm_character_gear_hint"><text>Click Faction to change sides and reset your kit. Click gear to buy it. Click a purchase in your inventory to refund it.</text></string>
+    <string id="st_zm_character_review"><text>Review</text></string>
+    <string id="st_zm_character_review_hint"><text>Check your faction and starting gear. Choose Back to edit or Enter Zone to confirm.</text></string>
+    <string id="st_zm_character_enter"><text>Enter Zone</text></string>
+</string_table>

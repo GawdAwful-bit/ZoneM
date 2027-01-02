@@ -1,6 +1,6 @@
 # Optional server modules
 
-The first three packages are implemented and available in the [module guide](README.md). This document records the original design. The implementation uses an in-memory Global panel below PDA news, the host's fixed faction and an interior access boundary at the first house. See each package README for current behavior and live verification still needed. None is enabled by default. Credentials, world records and player data stay out of the download.
+The first three packages are implemented and available in the [module guide](README.md). This document records the original design. The implementation uses an in-memory Global panel below PDA news, per-character faction selection and an interior access boundary at the first house. See each package README for current behavior and live verification still needed. None is enabled by default. Credentials, world records and player data stay out of the download.
 
 ## Global chat in PDA Messages · `zm_pda_chat`
 
@@ -14,7 +14,7 @@ The first three packages are implemented and available in the [module guide](REA
 
 ## First-time character creator · `zm_character`
 
-**Player flow** — A new player sees **Faction → Starting gear → Review** in Anomaly's familiar layout. The preview shows the allowed faction, starting area, kit and remaining points. **Back** keeps the draft. **Enter Zone** submits once. A returning player goes straight into their existing character.
+**Player flow** — A new player sees **Faction and starting gear → Review** in Anomaly's familiar layout. The preview shows the selected faction, starting area, kit and remaining points. **Back** keeps the draft. **Enter Zone** submits once. A returning player goes straight into their existing character.
 
 1. Use the engine's [new-character offer](https://github.com/GawdAwful-bit/ZoneM-RayLink/blob/25553a6be7e34913ba214c1251c296881c85a008/gamedata/scripts/coop_menu_char.script#L1488-L1552) as the trigger. A new launcher install, nickname change, travel or reconnect alone must never trigger creation. Honor the server's retirement and replacement-character rules.
 2. Reuse the native choices, translated strings, icons, kit costs and spawn preview. A server can supply presentation assets and narrow its allowed choices. Keep story selection absent. Never accept a client-supplied balance, item list or arbitrary spawn position.
