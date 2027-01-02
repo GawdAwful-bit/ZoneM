@@ -18,25 +18,37 @@ public static class StockInstaller
     private const int BufferSize = 1024 * 1024;
     private const StringComparison IgnoreCase = StringComparison.OrdinalIgnoreCase;
 
-    private sealed record StockFile(string RelativePath, long Size, byte[] Hash);
+    internal sealed record StockFile(string RelativePath, long Size, byte[] Hash);
 
     public static async Task<string> InstallAsync(string source, string destination, string? zip, IProgress<string> progress)
     {
-        var sourceRoot = SourceRoot(source);
+        var sourcePath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(source));
+        var sourceIsDirectory = Directory.Exists(sourcePath);
+        var isArchive = !sourceIsDirectory && Path.GetExtension(sourcePath).Equals(".zip", IgnoreCase);
+        if (!sourceIsDirectory && Path.GetExtension(sourcePath).Equals(".7z", IgnoreCase))
+            throw new InvalidDataException("Select an Anomaly ZIP or extract the .7z and select the Anomaly game folder.");
+        var sourceRoot = isArchive ? null : SourceRoot(sourcePath);
         var target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination));
         var parent = Path.GetDirectoryName(target) ?? throw new IOException("Choose a new game directory.");
         CheckDirectory(parent);
-        if (Contains(sourceRoot, target))
+        if (sourceRoot is not null && Contains(sourceRoot, target))
             throw new IOException("Choose a game directory outside the source installation.");
         RequireAbsent(target);
 
         var stock = ReadManifest();
-        foreach (var file in stock)
+        if (isArchive) CheckFile(sourcePath);
+        await using var sourceFile = isArchive ? OpenInput(sourcePath) : null;
+        if (isArchive) progress.Report("Checking the Anomaly 1.5.3 ZIP");
+        using var sourceZip = sourceFile is null ? null : AnomalyZip.Open(sourceFile, stock);
+        if (sourceRoot is not null)
         {
-            var path = Path.Combine(sourceRoot, file.RelativePath);
-            CheckFile(path);
-            if (new FileInfo(path).Length != file.Size)
-                throw new InvalidDataException($"Stock file size differs from Anomaly 1.5.3: {file.RelativePath}");
+            foreach (var file in stock)
+            {
+                var path = Path.Combine(sourceRoot, file.RelativePath);
+                CheckFile(path);
+                if (new FileInfo(path).Length != file.Size)
+                    throw new InvalidDataException($"Stock file size differs from Anomaly 1.5.3: {file.RelativePath}");
+            }
         }
 
         var stage = Path.Combine(parent, ".zonem-install-" + Guid.NewGuid().ToString("N"));
@@ -63,10 +75,23 @@ public static class StockInstaller
                     throw new InvalidDataException("The RayLink ZIP does not match the official b102 release.");
                 archiveFile.Position = 0;
 
+                long total = stock.Sum(f => f.Size), copied = 0;
+                int percent = -1;
+                void Report(int count)
+                {
+                    copied += count;
+                    int value = (int)(100 * copied / total);
+                    if (percent == value) return;
+                    percent = value;
+                    progress.Report($"Copying and verifying Anomaly · {value}%");
+                }
+
                 foreach (var file in stock)
                 {
-                    progress.Report($"Copying and verifying {file.RelativePath}");
-                    await CopyStockAsync(sourceRoot, game, file, buffer).ConfigureAwait(false);
+                    await using var input = sourceZip is not null
+                        ? sourceZip.OpenEntry(file.RelativePath)
+                        : OpenStockFile(sourceRoot!, file);
+                    await CopyStockAsync(input, game, file, buffer, Report).ConfigureAwait(false);
                 }
 
                 using var archive = new ZipArchive(archiveFile, ZipArchiveMode.Read, leaveOpen: true);
@@ -113,7 +138,7 @@ public static class StockInstaller
             return Path.GetDirectoryName(parent) ?? throw new IOException("Select the Anomaly game directory.");
         }
 
-        throw new IOException("Select an Anomaly game directory, AnomalyLauncher.exe, or a stock executable in its bin folder.");
+        throw new IOException("Select an Anomaly ZIP, game directory, AnomalyLauncher.exe, or a stock executable in its bin folder.");
     }
 
     private static bool Contains(string directory, string path)
@@ -148,7 +173,7 @@ public static class StockInstaller
         throw new IOException($"The installation destination already exists: {path}");
     }
 
-    private static string SafeRelativePath(string value)
+    internal static string SafeRelativePath(string value)
     {
         var parts = value.Split('/');
         foreach (var part in parts)
@@ -188,11 +213,15 @@ public static class StockInstaller
     private static FileStream OpenInput(string path) =>
         new(path, FileMode.Open, FileAccess.Read, FileShare.Read, BufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan);
 
-    private static async Task CopyStockAsync(string source, string game, StockFile file, byte[] buffer)
+    private static FileStream OpenStockFile(string source, StockFile file)
     {
         var original = Path.Combine(source, file.RelativePath);
         CheckFile(original);
-        await using var input = OpenInput(original);
+        return OpenInput(original);
+    }
+
+    internal static async Task CopyStockAsync(Stream input, string game, StockFile file, byte[] buffer, Action<int>? progress = null)
+    {
         var outputPath = Path.Combine(game, file.RelativePath);
         Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
         await using var output = new FileStream(outputPath, FileMode.CreateNew, FileAccess.Write, FileShare.None,
@@ -204,9 +233,10 @@ public static class StockInstaller
         {
             copied += read;
             if (copied > file.Size)
-                throw new InvalidDataException($"Stock file grew while being copied: {file.RelativePath}");
+                throw new InvalidDataException($"Stock file exceeds its expected size: {file.RelativePath}");
             hash.AppendData(buffer, 0, read);
             await output.WriteAsync(buffer.AsMemory(0, read)).ConfigureAwait(false);
+            progress?.Invoke(read);
         }
         if (copied != file.Size || !hash.GetHashAndReset().AsSpan().SequenceEqual(file.Hash))
             throw new InvalidDataException($"Stock file differs from Anomaly 1.5.3: {file.RelativePath}");

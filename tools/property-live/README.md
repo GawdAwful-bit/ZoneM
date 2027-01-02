@@ -2,7 +2,7 @@
 
 Use an isolated Windows PC with the matching b102 game and the current ZoneM community layout. Obtain permission to start the server. The test host uses UDP 49379 on all interfaces and host debug tools are enabled. Keep the stand off public networks. The harness does not advertise or alter firewall rules.
 
-Prepare a fresh folder with PowerShell 7. The prepared layout argument is the file produced by **Prepare server layout**. The stand copies its game data and binaries. It points a directory junction at the original db archives. Leave those archives intact. Only the stand contains the probe.
+Prepare a fresh folder with PowerShell 7. The prepared layout argument is the file produced by **Settings → Hosting tools → Prepare server…** in the generated `run_zm_…` directory. The stand copies its game data and binaries. It points a directory junction at the original db archives. Leave those archives intact. Only the stand contains the probe.
 
 ```powershell
 $d = ./tools/property-live/Prepare.ps1 -Layout PATH_TO_PREPARED_LAYOUT

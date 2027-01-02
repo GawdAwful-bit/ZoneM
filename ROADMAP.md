@@ -27,7 +27,7 @@ ZoneM runs Freeplay on a narrow [RayLink server fork](server/README.md). RayLink
 ## 4. Server-selected mods
 
 - [x] [Export the server set](launcher/ui/ServerPacks.cs), including resolved dependencies and assets, for static HTTPS hosting. Advertise a manifest with the public listing or save its link with a private address.
-- [x] On selection, show the source, size and script count. Verify downloads, reuse unchanged files and build an isolated matching layout before Join. Keep stock mode available for servers without a manifest.
+- [x] On Join, show the source, size and script count. Verify downloads, reuse unchanged files and build an isolated matching layout before launching. Keep stock mode available for servers without a manifest.
 - [x] [Exercise the WPF selection and Join path](launcher/checks/PackChecks.cs) with a capture client, distinct host and player directories and an in-memory HTTP handler. Covered incomplete downloads, unsafe paths, changes between servers, cache repair and rollback. The audio, model, AI and graphics fixtures test file delivery only.
 - [x] Deploy the optional manifest field to the directory. Six directory checks and both advertiser checks passed. Download the [example](modules/demo/manifest.json) over HTTPS into a separate b102 client. Both ends produced the same layout fingerprint. A repeat used the cache. An offline update fetched only one changed file. No game server was started.
 - [x] Design [housing, global chat in PDA Messages and first-join character creation](modules/DESIGNS.md) using existing Anomaly and RayLink interfaces.
@@ -77,3 +77,10 @@ ZoneM runs Freeplay on a narrow [RayLink server fork](server/README.md). RayLink
 
 - [x] New ZoneM layouts and exports show connection progress in place of the title menu. Preserve the native character offer, refusal dialogs and standard menus outside startup. Stock RayLink and previously exported manifests retain their original content.
 - [x] Verified returning profiles reached the world without automatic character selection and a new identity opened the native choice window. Captured the ZoneM connection screen on an unanswered join and exercised its cancellation handler. The community pack contains 38 files.
+
+## 9. Launcher 0.15.0
+
+- [x] Separate setup, browsing and host tools. Saved entries and public listings carry their requirements. A single private invite carries an endpoint and a manifest. Direct addresses without that information use Freeplay, with Stock RayLink available for ordinary servers.
+- [x] [Check ZIP imports](launcher/checks/ArchiveChecks.cs) for wrapped directories, duplicates, ambiguous roots, unsafe entries, length and hash failures. Stream only the 76 stock files. A 7z archive needs extraction before the player drops the folder.
+- [x] [Keep the native game paths](launcher/ui/GameMount.cs) in isolated working directories. Changing the name of gamedata broke packed resources even when every downloaded file verified. The [packaged check](launcher/checks/Community.Tests.ps1) now inspects the executable handoff, packed DB path and all 38 mounted files. It compares the prepared host layout and separate appdata.
+- [x] [Exercise the WPF drop through Join](launcher/checks/ZipJoin.Tests.ps1) with a private 17.2 GB nested ZIP64 fixture. The launcher downloaded and checked b102, fetched the pinned community pack over HTTPS and joined the running local server. The harness approved only the pinned manifest. A background run stalled before the character offer. After enabling background processing for new profiles, both a windowed run and a fresh default borderless run reached the ZoneM connection screen and the first character chooser. Existing preferences are preserved. The harness closed its client at that point.

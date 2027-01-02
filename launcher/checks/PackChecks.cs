@@ -162,21 +162,25 @@ static class PackChecks
                     Check(done(),status.Text);
                 }
                 var rows=(ListBox)window.FindName("Servers");
-                File.Delete(Path.Combine(root,"capture.json"));
+                File.Delete(Path.Combine(original.Root,"capture.json"));
                 File.Delete(cached);
                 int before=fake.Requests;
                 rows.SelectedIndex=0;
-                Wait(()=>button.Visibility==Visibility.Visible);
-                Check(fake.Requests==before+1 && status.Text.Contains("verified") && !File.Exists(Path.Combine(root,"capture.json")),
-                    "selection did not install the pack before Join: "+status.Text);
+                Check(fake.Requests==before && !File.Exists(Path.Combine(original.Root,"capture.json")),
+                    "selection should not launch or download before Join");
+                var direct=(TextBox)window.FindName("Address");
+                Check(direct.Text == address.Invite,"wrong invite on saved server selection");
+                direct.Text="elsewhere.example.org";
+                Check(rows.SelectedIndex==-1 && ((CheckBox)window.FindName("Stock")).IsEnabled, "stale mod selection on edit");
+                rows.SelectedIndex=0;
                 fake.Index="{}";
                 button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Wait(()=>button.Visibility==Visibility.Visible);
-                Check(!File.Exists(Path.Combine(root,"capture.json")),"failed manifest launched the game");
+                Check(!File.Exists(Path.Combine(original.Root,"capture.json")),"failed manifest launched the game");
                 fake.Index=null;
                 button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Wait(()=>status.Text=="RayLink closed.");
-                Check(File.ReadAllText(Path.Combine(root,"capture.json")).Contains(original.File),"wrong launch layout");
+                Check(File.ReadAllText(Path.Combine(original.Root,"capture.json")).Contains(original.File),"wrong launch layout");
                 window.Close();
             }
             catch(Exception error) { uiError=error; }
@@ -192,7 +196,7 @@ static class PackChecks
         await Fails(()=>Sync(_=>false));
         Check(fake.Requests==previous,"declined update downloaded assets");
         Check((await Sync()).File!=original.File && fake.Requests==previous+1,"update did not isolate new version or reuse assets");
-        Console.WriteLine("PASS WPF selection installs automatically, blocks bad manifest, launches required layout, updates one blob");
+        Console.WriteLine("PASS WPF Join installs automatically, blocks bad manifest, launches required layout, updates one blob");
 
         var library = Path.GetFullPath("modules");
         var distinct = new HashSet<string>();

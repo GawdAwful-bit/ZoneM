@@ -10,8 +10,22 @@ namespace ZoneM;
 
 public sealed record Server(string Name, string Host, int Port, string? Mods = null)
 {
+    public bool Stock { get; init; }
     [JsonIgnore] public string Address => $"{Host}:{Port}";
-    [JsonIgnore] public string Description => Address + (Mods == null ? "" : "   ·   Server mods");
+    [JsonIgnore] public string Description => Address + (Stock ? "   ·   Stock RayLink" : Mods == null ? "   ·   Freeplay" : "   ·   Server mods");
+    [JsonIgnore] public string Invite => Mods == null ? Address : $"zonem://{Address}?mods={Mods}";
+
+    public static Server FromInvite(string label, string text)
+    {
+        const string prefix = "zonem://";
+        text = text.Trim();
+        if (!text.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return Parse(label, text);
+        var parts = text[prefix.Length..].Split("?mods=", StringSplitOptions.None);
+        if (parts.Length != 2 || parts.Any(s => s.Length == 0 || s.Any(char.IsWhiteSpace)))
+            throw new ArgumentException("Paste the complete ZoneM invite.");
+        return Parse(label, parts[0], parts[1]);
+    }
+
     public static Server Parse(string label, string input, string? mods = null)
     {
         var parts = input.Trim().Split(':');
@@ -39,7 +53,7 @@ public sealed record Settings(string Game, string Nick, string Last, List<Server
         if (!File.Exists(path)) return new(Path.Combine(folder, "Game"), "", "", []);
         var settings = JsonSerializer.Deserialize<Settings>(File.ReadAllText(path));
         if (settings is not { Game: not null, Nick: not null, Last: not null, Saved: not null } ||
-            settings.Saved.Any(s => s is null || s.Name is null || s.Host is null || Server.Parse(s.Name, s.Address, s.Mods) != s))
+            settings.Saved.Any(s => s is null || s.Name is null || s.Host is null || (s.Stock && s.Mods != null) || Server.Parse(s.Name, s.Address, s.Mods) != (s with { Stock = false })))
             throw new InvalidDataException("Invalid ZoneM.json. Move it aside and reopen ZoneM.");
         return settings;
     }
@@ -97,6 +111,17 @@ public static class RayLink
 
     public static void ApplyLayout(ProcessStartInfo command, Modules.Layout layout)
     {
+        GameMount.Prepare(layout);
+        // A first join can lose foreground focus while the engine initializes.
+        // Let it keep processing the server's offer. Never change an existing profile.
+        var user = Path.Combine(layout.Root, layout.AppData, "user.ltx");
+        if (!File.Exists(user))
+        {
+            using var fresh = new FileStream(user, FileMode.CreateNew, FileAccess.Write);
+            fresh.Write("g_always_active on\r\n"u8);
+        }
+        command.WorkingDirectory = layout.Root;
+        command.FileName = Path.Combine(layout.Root, "bin", Image);
         command.ArgumentList.Insert(0, "-fsltx");
         command.ArgumentList.Insert(1, layout.File);
     }

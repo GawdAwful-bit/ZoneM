@@ -3,6 +3,8 @@
   <SolidColorBrush x:Key="Muted" Color="#B1BCB4"/>
   <SolidColorBrush x:Key="Panel" Color="#202623"/>
   <SolidColorBrush x:Key="Line" Color="#353E38"/>
+  <SolidColorBrush x:Key="Chrome" Color="#1E2321"/>
+  <SolidColorBrush x:Key="DropLine" Color="#68776C"/>
   <Style TargetType="Button">
    <Setter Property="Foreground" Value="#ECEFE9"/>
    <Setter Property="Background" Value="#303833"/>
@@ -33,6 +35,17 @@
    <Setter Property="Foreground" Value="#191B16"/>
    <Setter Property="FontWeight" Value="SemiBold"/>
   </Style>
+  <Style x:Key="QuietButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+   <Setter Property="Background" Value="#272F2A"/>
+   <Setter Property="Foreground" Value="#DEE5DC"/>
+   <Setter Property="Padding" Value="11,6"/>
+   <Setter Property="MinHeight" Value="34"/>
+  </Style>
+  <Style x:Key="FieldLabel" TargetType="Label">
+   <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+   <Setter Property="FontSize" Value="12"/>
+   <Setter Property="Padding" Value="0"/>
+  </Style>
   <Style TargetType="TextBox">
    <Setter Property="Background" Value="#1B201E"/>
    <Setter Property="Foreground" Value="#EEEFE9"/>
@@ -40,13 +53,18 @@
    <Setter Property="CaretBrush" Value="{StaticResource Gold}"/>
    <Setter Property="VerticalContentAlignment" Value="Center"/>
    <Setter Property="Padding" Value="9,5"/>
+   <Style.Triggers>
+    <Trigger Property="IsKeyboardFocused" Value="True">
+     <Setter Property="BorderBrush" Value="{StaticResource Gold}"/>
+    </Trigger>
+   </Style.Triggers>
   </Style>
   <Style TargetType="RadioButton">
    <Setter Property="Foreground" Value="{StaticResource Muted}"/>
    <Setter Property="FontWeight" Value="SemiBold"/>
    <Setter Property="Cursor" Value="Hand"/>
    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
-    <Border x:Name="Tab" BorderThickness="0,0,0,2" BorderBrush="Transparent" Padding="14,9">
+    <Border x:Name="Tab" BorderThickness="0,0,0,2" BorderBrush="Transparent" CornerRadius="4,4,0,0" Padding="17,9">
      <ContentPresenter/>
     </Border>
     <ControlTemplate.Triggers>
@@ -62,9 +80,9 @@
   <Style TargetType="ListBoxItem">
    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
-    <Border x:Name="Row" Background="#222825" BorderThickness="3,0,0,0"
-     BorderBrush="Transparent" Margin="0,0,0,2" Padding="9,9,12,9">
-     <ContentPresenter/>
+    <Border x:Name="Row" Background="#222825" BorderThickness="3,0,0,0" CornerRadius="3"
+     BorderBrush="Transparent" Margin="0,0,0,2" Padding="12,10,14,10">
+     <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
     </Border>
     <ControlTemplate.Triggers>
      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="#2D3530"/></Trigger>
@@ -72,7 +90,69 @@
       <Setter TargetName="Row" Property="Background" Value="#39382C"/>
       <Setter TargetName="Row" Property="BorderBrush" Value="{StaticResource Gold}"/>
      </Trigger>
+     <Trigger Property="IsKeyboardFocused" Value="True">
+      <Setter TargetName="Row" Property="BorderBrush" Value="{StaticResource Gold}"/>
+     </Trigger>
     </ControlTemplate.Triggers>
    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="DirectExpander" TargetType="Expander">
+   <Setter Property="Background" Value="{StaticResource Panel}"/>
+   <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+   <Setter Property="BorderThickness" Value="1"/>
+   <Setter Property="Foreground" Value="#EEEFE9"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="Expander">
+      <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+              BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6">
+       <DockPanel>
+        <ToggleButton x:Name="HeaderSite" DockPanel.Dock="Top" Content="{TemplateBinding Header}"
+                      IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
+                      Foreground="{TemplateBinding Foreground}" FocusVisualStyle="{x:Null}" Cursor="Hand">
+         <ToggleButton.Template>
+          <ControlTemplate TargetType="ToggleButton">
+           <Border x:Name="HeaderFace" Background="Transparent" BorderBrush="Transparent"
+                   BorderThickness="1" CornerRadius="4" Padding="12,8">
+            <DockPanel LastChildFill="True">
+             <Path x:Name="Chevron" DockPanel.Dock="Right" Data="M0,0 L4,4 8,0"
+                   Stroke="{StaticResource Gold}" StrokeThickness="1.5" StrokeLineJoin="Round"
+                   RenderTransformOrigin=".5,.5" VerticalAlignment="Center" Margin="8,0,2,0"/>
+             <ContentPresenter RecognizesAccessKey="True" VerticalAlignment="Center"/>
+            </DockPanel>
+           </Border>
+           <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+             <Setter TargetName="HeaderFace" Property="Background" Value="#29312C"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+             <Setter TargetName="HeaderFace" Property="BorderBrush" Value="{StaticResource Gold}"/>
+            </Trigger>
+            <Trigger Property="IsChecked" Value="True">
+             <Setter TargetName="Chevron" Property="RenderTransform">
+              <Setter.Value><RotateTransform Angle="180"/></Setter.Value>
+             </Setter>
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+             <Setter TargetName="HeaderFace" Property="Opacity" Value=".55"/>
+            </Trigger>
+           </ControlTemplate.Triggers>
+          </ControlTemplate>
+         </ToggleButton.Template>
+        </ToggleButton>
+        <Border x:Name="ExpandSite" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="0,1,0,0"
+                Padding="13,10,13,13" Visibility="Collapsed">
+         <ContentPresenter ContentSource="Content"/>
+        </Border>
+       </DockPanel>
+      </Border>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsExpanded" Value="True">
+        <Setter TargetName="ExpandSite" Property="Visibility" Value="Visible"/>
+       </Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
   </Style>
  </ResourceDictionary>

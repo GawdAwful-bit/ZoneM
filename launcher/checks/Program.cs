@@ -42,7 +42,7 @@ if (args is ["--freeplay", var game, var ltx])
     var result = Modules.Build(".", Modules.Zone, path);
     var host = Modules.Server(".", Modules.Zone, path);
     Check(result.Fingerprint == host.Fingerprint && result.File != host.File, "identical fork content with separate layouts");
-    Check(File.ReadAllText(Path.Combine(game, host.File)).Contains("appdata_zonem_server\\"), "isolated server appdata");
+    Check(File.ReadAllText(Path.Combine(host.Root, host.File)).Contains("appdata_zonem_server\\"), "isolated server appdata");
     Console.WriteLine($"Client {result.File}  Server {host.File}");
     return;
 }
@@ -52,7 +52,7 @@ if (args is ["--layout", var gameRoot, var moduleRoot])
     RayLink.UseModules(command, moduleRoot, "example");
     var generated = Path.Combine(command.WorkingDirectory, command.ArgumentList[1]);
     var layout = File.ReadAllText(generated);
-    Check(command.ArgumentList[0] == "-fsltx" && layout.Contains("zm_") &&
+    Check(command.ArgumentList[0] == "-fsltx" && layout.Contains("gamedata") && command.WorkingDirectory != gameRoot &&
         layout.Contains("appdata\\") && File.ReadAllText(Path.Combine(gameRoot, "fsgame.ltx")).Contains("gamedata\\"),
         "separate layout generated for the installed client");
     return;
@@ -90,6 +90,11 @@ try
     foreach (var bad in new[] { "", "-coop_host", "a:0", "a:65536", "host:4 -dbg", "127.1", "1.2.3.999", "example/host", "::1" })
         Reject(() => Server.Parse("", bad));
     Reject(() => RayLink.Command(root, "A -dbg", server));
+    var withMods = server with { Mods = "https://mods.example.org/community/manifest.json" };
+    Check(Server.FromInvite("A", withMods.Invite) == withMods && Server.FromInvite("A", server.Address) == server,
+        "one private invite carries the endpoint and HTTPS pack");
+    foreach (var bad in new[] { "zonem://host:3100", withMods.Invite + "?mods=other", "zonem://host?mods=file:///x.json",
+        "zonem://host?mods=http://mods.example.org/community/manifest.json" }) Reject(() => Server.FromInvite("", bad));
     var original = new Settings(root, "Scout", server.Address, [server]);
     original.Save(root);
     var restored = Settings.Load(root);
@@ -111,8 +116,17 @@ try
     var normal = Path.Combine(root, "default.ltx");
     File.WriteAllText(normal, originalLayout.Replace("appdata_server", "appdata"));
     var isolated = Modules.Server(root, Modules.Zone, normal);
-    Check(File.ReadAllText(Path.Combine(root, isolated.File)).Contains("appdata_zonem_server\\") &&
+    Check(File.ReadAllText(Path.Combine(isolated.Root, isolated.File)).Contains("appdata_zonem_server\\") &&
         isolated.Fingerprint == freeplay.Fingerprint, "default server data separated from player");
+    Check(File.Exists(Path.Combine(freeplay.Root,"db/configs/scripts.db0")) &&
+        File.Exists(Path.Combine(freeplay.Root,"gamedata/scripts/modxml_zm_join.script")) &&
+        !File.Exists(Path.Combine(root,"gamedata/scripts/modxml_zm_join.script")), "archive and loose files share the native mount");
+    var dbMount = Path.Combine(freeplay.Root, "db");
+    Directory.Delete(dbMount);
+    Directory.CreateDirectory(dbMount);
+    try { Modules.Server(root, Modules.Zone, layout); throw new Exception("accepted an unexpected runtime directory"); }
+    catch(IOException) { Check(true, "unexpected mount blocked"); }
+    Directory.Delete(dbMount);
     Check(freeplay.Packages.Length == 0, "freeplay works without optional packages");
     Exception? uiError = null;
     var thread = new Thread(() =>
@@ -120,6 +134,10 @@ try
         try
         {
             var window = new MainWindow(root);
+            if (window.FindName("Sets") != null || window.FindName("GamePath") != null)
+                throw new Exception("Hosting controls on player screen");
+            var settingsDialog = new LauncherSettings(root, restored);
+            settingsDialog.Close();
             var picker = new ModulePicker(Path.Combine(root, "Modules"), layout);
             if (((Button)picker.FindName("SaveSet")).IsEnabled) throw new Exception("No modules installed");
             picker.Close();
@@ -145,9 +163,14 @@ try
     thread.Start();
     thread.Join();
     if (uiError != null) throw uiError;
-    Check(File.ReadAllText(Path.Combine(root, "capture.json")) ==
+    Check(File.ReadAllText(Path.Combine(freeplay.Root, "capture.json")) ==
         JsonSerializer.Serialize(new[] { "-fsltx", freeplay.File, "-coop_nick", "Scout", "-coop_connect", "host.example:49379" }),
         "WPF Join button, client process, working directory and arguments");
+    var profile = Path.Combine(freeplay.Root, freeplay.AppData, "user.ltx");
+    Check(File.ReadAllText(profile).Trim() == "g_always_active on", "first join keeps receiving offers without focus");
+    File.WriteAllText(profile, "g_always_active off");
+    RayLink.ApplyLayout(RayLink.Command(root, "Scout", server), freeplay);
+    Check(File.ReadAllText(profile) == "g_always_active off", "existing player preferences preserved");
     Check(File.ReadAllText(Path.Combine(root,"appdata/coop_player.key")) == "sentinel", "existing RayLink key untouched");
     Check(Listings.Parse("[{\"name\":\"Zone\",\"host\":\"8.8.8.8\",\"port\":27960}]").Single().Address ==
         "8.8.8.8:27960", "server browser entry");
@@ -179,6 +202,7 @@ try
     Package("base", "base");
     Check(Modules.Choices(mods).SequenceEqual(new[] { Modules.Zone, Modules.Stock, "set" }), "freeplay selected first");
     var built = Build();
+    await ArchiveChecks.Run();
     PackHttpChecks.Run();
     await PackChecks.Run(root, mods, layout);
     Check(built.Packages.SequenceEqual(new[] { "base@1.0.0", "feature@1.0.0" }) && built.File == Build().File,
@@ -189,7 +213,7 @@ try
         "saved selection includes dependencies and reopens with the same layout");
     try { Modules.CreateSet(mods, "local", picks, layout); throw new Exception("overwrote set"); }
     catch (IOException) { Check(true, "existing set protected"); }
-    Check(File.ReadAllText(Path.Combine(root, built.File)).Contains("appdata_server\\") &&
+    Check(File.ReadAllText(Path.Combine(built.Root, built.File)).Contains("appdata_server\\") &&
         File.ReadAllText(layout) == originalLayout, "server save location and base layout preserved");
     RayLink.UseModules(cmd, mods, "set");
     Check(cmd.ArgumentList.Take(2).SequenceEqual(new[] { "-fsltx", built.File }), "opt-in layout argument");
@@ -213,4 +237,12 @@ try
     Check(!clean.ArgumentList.Contains("-fsltx") && !File.Exists(Path.Combine(root,"gamedata/scripts/base.script")),
         "stock mode restored without modifying game files");
 }
-finally { tmp.Delete(true); }
+finally
+{
+    // Remove junctions themselves before cleaning the disposable folder. Recursive
+    // .NET deletion may try to dismount them as volumes on non-elevated Windows.
+    foreach (var run in tmp.EnumerateDirectories("run_zm_*"))
+        foreach (var mount in run.EnumerateDirectories())
+            if (mount.Attributes.HasFlag(FileAttributes.ReparsePoint)) mount.Delete();
+    tmp.Delete(true);
+}

@@ -4,10 +4,10 @@ The [RayLink-Coop fork](https://github.com/GawdAwful-bit/ZoneM-RayLink) is pinne
 
 ## Prepare a dedicated world
 
-1. Use a standard unpacked RayLink b102 installation or let ZoneM build one from Anomaly 1.5.3. Keep a backup of existing worlds. Select **ZoneM Freeplay** on the host and clients. For additional modules select the same set on every machine.
-2. On the server PC choose **Prepare server layout**. Select the game's original `fsgame.ltx` for a new server or an existing dedicated layout such as `fsgame_server.ltx`. ZoneM writes a new file alongside it. Keep the original. The default appdata path becomes `appdata_zonem_server`. An existing custom appdata directory stays as configured.
+1. Use a standard unpacked RayLink b102 installation or let ZoneM build one from Anomaly 1.5.3. Keep a backup of existing worlds. On the host, open **Settings → Hosting tools** and choose Freeplay or a module set. Share required [mods](../modules/README.md) through the listing or private invite.
+2. On the server PC choose **Prepare server…**. Select the game's original `fsgame.ltx` for a new server or an existing dedicated layout such as `fsgame_server.ltx`. ZoneM creates a separate `run_zm_…` folder. Its local directory junctions reuse the engine, game archives and persistent data while exposing the selected files under `gamedata`. Keep the original game and folders in place. The default appdata path becomes `appdata_zonem_server`. An existing custom appdata directory stays as configured.
 3. For a new world, create the server appdata directory if needed and copy [coop_new_world.ltx](coop_new_world.ltx) there. Edit the title and faction as desired. Never point the server at player appdata. For an existing world, skip creation and use the load command below.
-4. From the game directory, substitute the filename displayed by ZoneM for LAYOUT.ltx in the RayLink command. Choose the UDP port you want. Starting the server may expose its UDP listener on all interfaces.
+4. From the **run_zm_…** directory displayed by ZoneM, substitute the filename displayed by ZoneM for LAYOUT.ltx in the RayLink command. Choose the UDP port you want. Starting the server may expose its UDP listener on all interfaces.
 
 For **business**, **housing** or **community**, copy [zonem_properties.cfg](zonem_properties.cfg) to the server appdata directory to customize charges. Set `npc_commission_percent` to a whole percentage from 0 to 100. Only sales handled by a clerk at a player-owned shop incur commission. Each property tax is independently disabled at zero, including repossession. All rates default to zero. Restart after edits. See the [payment and grace rules](../modules/packages/zm_estate/README.md).
 

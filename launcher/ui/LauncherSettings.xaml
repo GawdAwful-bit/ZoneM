@@ -1,0 +1,31 @@
+<Window x:Class="ZoneM.LauncherSettings"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="ZoneM · Settings" Width="555" Height="505" MinWidth="480" MinHeight="420"
+ Background="#161A19" Foreground="#EEEFE9" FontFamily="Segoe UI" FontSize="14"
+ WindowStartupLocation="CenterOwner">
+ <Window.Resources><ResourceDictionary Source="/ZoneM;component/Styles.xaml"/></Window.Resources>
+ <DockPanel Margin="24">
+  <Button DockPanel.Dock="Bottom" Content="Done" IsCancel="True" HorizontalAlignment="Right" Width="100" Margin="0,14,0,0" />
+  <ScrollViewer VerticalScrollBarVisibility="Auto">
+   <StackPanel>
+    <TextBlock Text="Game installation" FontSize="21" FontWeight="SemiBold"/>
+    <TextBlock x:Name="GamePath" TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,6,0,12"/>
+    <Button Content="Use existing RayLink installation…" Click="SelectClient" HorizontalAlignment="Left"/>
+    <Border Height="1" Background="{StaticResource Line}" Margin="0,22"/>
+    <TextBlock Text="Hosting tools" FontSize="21" FontWeight="SemiBold"/>
+    <TextBlock Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,6,0,12"
+      Text="Prepare a dedicated server or publish its required mods. Joining always uses the selected server’s requirements."/>
+    <DockPanel>
+     <Button DockPanel.Dock="Right" Content="New set…" Click="CreateSet" Margin="10,0,0,0"/>
+     <ComboBox x:Name="Sets" SelectionChanged="SelectSet" MinHeight="34" VerticalContentAlignment="Center" AutomationProperties.Name="Hosting preset"/>
+    </DockPanel>
+    <WrapPanel Margin="0,12,0,8">
+     <Button x:Name="Prepare" Content="Prepare server…" Click="ServerLayout" Margin="0,0,10,0"/>
+     <Button x:Name="Export" Content="Export mods…" Click="ExportMods"/>
+    </WrapPanel>
+    <TextBlock x:Name="Status" TextWrapping="Wrap" Foreground="{StaticResource Muted}"/>
+   </StackPanel>
+  </ScrollViewer>
+ </DockPanel>
+</Window>

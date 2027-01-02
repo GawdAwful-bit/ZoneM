@@ -34,59 +34,72 @@ public partial class MainWindow : Window
         trust = approve ?? Review;
         InitializeComponent();
         settings = Settings.Load(Root);
-        Sets.ItemsSource = Modules.Choices(ModuleRoot);
-        Sets.SelectedIndex = 0;
         Nick.Text = settings.Nick;
-        Address.Text = settings.Last;
-        ModsUrl.Text = settings.LastMods ?? "";
+        Address.Text = settings.LastMods == null ? settings.Last : $"zonem://{settings.Last}?mods={settings.LastMods}";
         ShowGame();
         ShowList(settings.Saved);
+        var last = settings.Saved.Find(s => s.Address == settings.Last);
+        if (last != null) Servers.SelectedItem = last;
+        else if (Address.Text.Length > 0) Direct.IsExpanded = true;
+        Loaded += (_, _) => { if (Browser.Visibility == Visibility.Visible && settings.Saved.Count == 0 && Address.Text.Length == 0) BrowsePublic(); };
         Closing += (_, e) => { if (busy) { transfer?.Cancel(); e.Cancel = true; } };
         Closed += (_, _) => { if (downloads == null) packHttp.Dispose(); };
+    }
+
+    void BrowsePublic()
+    {
+        PublicTab.IsChecked = true;
+        _ = Reload();
     }
 
     void ShowGame()
     {
         try
         {
-            GamePath.Text = RayLink.Client(settings.Game);
+            RayLink.Client(settings.Game);
             Setup.Visibility = Visibility.Collapsed;
+            Browser.Visibility = Visibility.Visible;
             Join.IsEnabled = true;
-            Status.Text = "Enter a nickname and a server address. The default UDP port is 27960.";
+            Status.Text = "Choose a server and click Join server.";
         }
         catch
         {
-            GamePath.Text = "Select your RayLink EXE or set up a separate copy from Anomaly.";
+            Setup.Visibility = Visibility.Visible;
+            Browser.Visibility = Visibility.Collapsed;
             Join.IsEnabled = false;
-            Status.Text = "Use the same RayLink build as the server.";
+            Status.Text = "ZoneM will verify the game and set up multiplayer in this folder.";
         }
     }
 
-    void SelectSet(object sender, SelectionChangedEventArgs e) => UpdateSelection();
-
-    void UpdateSelection()
+    async void OpenSettings(object sender, RoutedEventArgs e)
     {
-        if (Sets == null || Export == null) return;
-        var set = Sets.SelectedItem as string;
-        bool stock = set == null || set == Modules.Stock;
-        var remote = !string.IsNullOrWhiteSpace(ModsUrl.Text);
-        Sets.Visibility = remote ? Visibility.Collapsed : Visibility.Visible;
-        NewSet.IsEnabled = !remote;
-        Export.Visibility = remote || stock || set == Modules.Zone ? Visibility.Collapsed : Visibility.Visible;
-        Prepare.Visibility = remote || stock ? Visibility.Collapsed : Visibility.Visible;
-        ModuleHint.Text = remote ? "This server supplies its own mod list. ZoneM checks it before joining."
-            : stock ? "Use this for an unmodified RayLink server."
-            : set == Modules.Zone ? "Story mode off. Repeatable jobs available. No extra modules."
-            : "Freeplay with local modules. Choose the same set as your server.";
+        if (busy || playing) return;
+        try
+        {
+            var dialog = new LauncherSettings(Root, settings) { Owner = this };
+            if (dialog.ShowDialog() == true && dialog.SelectedClient != null)
+                await Configure(dialog.SelectedClient);
+        }
+        catch (Exception error) { Status.Text = error.Message; }
     }
 
-    void ModsChanged(object sender, TextChangedEventArgs e) => UpdateSelection();
+    bool selecting;
     void AddressChanged(object sender, TextChangedEventArgs e)
     {
-        if (ModsUrl != null) ModsUrl.Clear();
+        if (selecting || Stock == null) return;
+        Servers.SelectedItem = null;
+        Stock.IsChecked = false;
+        Label.Clear();
+        Stock.IsEnabled = !Address.Text.TrimStart().StartsWith("zonem://", StringComparison.OrdinalIgnoreCase);
     }
 
-    Server Current() => Server.Parse(Label.Text, Address.Text, string.IsNullOrWhiteSpace(ModsUrl.Text) ? null : ModsUrl.Text.Trim());
+    Server Current()
+    {
+        var server = Server.FromInvite(Label.Text, Address.Text);
+        if (Stock.IsChecked == true && server.Mods != null)
+            throw new InvalidOperationException("Stock RayLink cannot load a ZoneM mod pack.");
+        return server with { Stock = Stock.IsChecked == true };
+    }
 
     bool Review(PackReview pack) => new PackReviewWindow(pack) { Owner = this }.ShowDialog() == true;
 
@@ -106,7 +119,6 @@ public partial class MainWindow : Window
             var game = RayLink.Client(settings.Game);
             var layout = await ServerPacks.Install(packHttp, Root, game, server, trust, progress, source.Token);
             source.Token.ThrowIfCancellationRequested();
-            ModuleHint.Text = $"Ready · {layout.Packages.Length} required modules\n" + string.Join(", ", layout.Packages.Take(4));
             Status.Text = $"Mods verified for {server.Address}.";
             return layout;
         }
@@ -120,32 +132,26 @@ public partial class MainWindow : Window
         }
     }
 
-    void CreateSet(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            var dialog = new ModulePicker(ModuleRoot, Path.Combine(RayLink.Client(settings.Game), "fsgame.ltx")) { Owner = this };
-            if (dialog.ShowDialog() != true) return;
-            Sets.ItemsSource = Modules.Choices(ModuleRoot);
-            Sets.SelectedItem = dialog.CreatedSet;
-            Status.Text = $"Selected {dialog.CreatedSet} with {string.Join(", ", dialog.Included)}.";
-        }
-        catch (Exception error) { Status.Text = error.Message; }
-    }
-
     void Save()
     {
-        settings = settings with { Nick = Nick.Text.Trim(), Last = Address.Text.Trim(),
-            LastMods = string.IsNullOrWhiteSpace(ModsUrl.Text) ? null : ModsUrl.Text.Trim() };
+        var server = string.IsNullOrWhiteSpace(Address.Text) ? null : Current();
+        settings = settings with { Nick = Nick.Text.Trim(), Last = server?.Address ?? "", LastMods = server?.Mods };
         settings.Save(Root);
     }
 
     void ShowList(List<Server> rows)
     {
+        var selected = Servers.SelectedItem as Server;
         Servers.ItemsSource = rows.ToList();
+        if (selected != null)
+        {
+            Address.Clear();
+            var match = rows.Find(s => s.Address == selected.Address);
+            if (match != null) Servers.SelectedItem = match;
+        }
         Empty.Text = rows.Count > 0 ? "" : PublicTab.IsChecked == true
-            ? "No public servers listed." : "Enter an address below to join or save your first server.";
-        ForgetButton.IsEnabled = false;
+            ? "No public servers listed." : "Choose Public to browse servers or use Direct connect for a private address.";
+        ForgetButton.IsEnabled = SavedTab.IsChecked == true && Servers.SelectedItem != null;
     }
 
     async void ChangeTab(object sender, RoutedEventArgs e) => await Reload();
@@ -168,18 +174,18 @@ public partial class MainWindow : Window
         }
     }
 
-    async void Pick(object sender, SelectionChangedEventArgs e)
+    void Pick(object sender, SelectionChangedEventArgs e)
     {
         ForgetButton.IsEnabled = SavedTab.IsChecked == true && Servers.SelectedItem is Server;
         if (Servers.SelectedItem is not Server server) return;
-        Address.Text = server.Address;
+        selecting = true;
+        Address.Text = server.Invite;
         Label.Text = server.Name;
-        ModsUrl.Text = server.Mods ?? "";
-        UpdateSelection();
-        if (server.Mods == null || busy || playing || !Join.IsEnabled) return;
-        try { await Sync(server); }
-        catch (OperationCanceledException) { Status.Text = "Mod preparation canceled or timed out. Join to retry."; }
-        catch (Exception error) { Status.Text = error.Message; }
+        Stock.IsEnabled = server.Mods == null;
+        Stock.IsChecked = server.Stock;
+        selecting = false;
+        if (!busy && !playing && Join.IsEnabled)
+            Status.Text = server.Mods == null ? server.Description : "ZoneM will check the required mods when you join " + server.Name + ".";
     }
 
     void Remember(object sender, RoutedEventArgs e)
@@ -194,6 +200,7 @@ public partial class MainWindow : Window
             SavedTab.IsChecked = true;
             ShowList(settings.Saved);
             Servers.SelectedItem = server;
+            Direct.IsExpanded = false;
             Status.Text = "Saved on this PC.";
         }
         catch (Exception error) { Status.Text = error.Message; }
@@ -214,17 +221,19 @@ public partial class MainWindow : Window
         if (picker.ShowDialog(this) == true) _ = Configure(picker.FileName);
     }
 
-    void SelectClient(object sender, RoutedEventArgs e) => Choose("RayLink DX11|" + RayLink.Image);
-    void SelectAnomaly(object sender, RoutedEventArgs e) => Choose("Anomaly executable|*.exe");
+    void SelectAnomaly(object sender, RoutedEventArgs e) => Choose("Anomaly 1.5.3|*.zip;*.exe");
     void DragFiles(object sender, DragEventArgs e)
     {
-        e.Effects = !busy && e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Effects = !busy && !playing && e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
         e.Handled = true;
     }
 
     void FileDropped(object sender, DragEventArgs e)
     {
-        if (!busy && e.Data.GetData(DataFormats.FileDrop) is string[] { Length: 1 } paths) _ = Configure(paths[0]);
+        if (busy || playing || !e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+        e.Handled = true;
+        if (e.Data.GetData(DataFormats.FileDrop) is string[] { Length: 1 } paths) _ = Configure(paths[0]);
+        else Status.Text = "Drop one Anomaly ZIP, folder or executable at a time.";
     }
 
     async Task Configure(string path)
@@ -247,83 +256,49 @@ public partial class MainWindow : Window
             settings = settings with { Game = RayLink.Client(game) };
             settings.Save(Root);
             ShowGame();
+            if (settings.Saved.Count == 0 && Address.Text.Length == 0) BrowsePublic();
         }
         catch (Exception error) { Status.Text = error.Message; }
         finally { IsEnabled = true; busy = false; }
-    }
-
-    async void ServerLayout(object sender, RoutedEventArgs e)
-    {
-        if (busy || Sets.SelectedItem is not string set) return;
-        if (set == Modules.Stock) return;
-        var picker = new OpenFileDialog { Filter = "Original RayLink filesystem|fsgame*.ltx" };
-        if (picker.ShowDialog(this) != true) return;
-        var path = picker.FileName;
-        try
-        {
-            busy = true;
-            IsEnabled = false;
-            Status.Text = "Preparing the server layout…";
-            var layout = await Task.Run(() => Modules.Server(ModuleRoot, set, path));
-            var flag = "-fsltx " + layout.File;
-            Status.Text = $"Use {flag} for this server.";
-            MessageBox.Show(this, $"Replace the server's original -fsltx option with\n\n{flag}\n\n" +
-                $"ZoneM Freeplay · {layout.Packages.Length} extra modules\n\nThe server has not been started.", "Module layout ready");
-        }
-        catch (Exception error) { Status.Text = error.Message; }
-        finally { IsEnabled = true; busy = false; }
-    }
-
-    async void ExportMods(object sender, RoutedEventArgs e)
-    {
-        if (busy || Sets.SelectedItem is not string set) return;
-        var picker = new OpenFolderDialog { Title = "Choose where to export the server's HTTPS files" };
-        if (picker.ShowDialog(this) != true) return;
-        try
-        {
-            var folder = picker.FolderName;
-            var original = Path.Combine(RayLink.Client(settings.Game), "fsgame.ltx");
-            busy = true;
-            IsEnabled = false;
-            Status.Text = "Checking and exporting the selected modules…";
-            var result = await Task.Run(() => ServerPacks.Export(ModuleRoot, set, original, folder));
-            Status.Text = "Exported " + result.Directory;
-            MessageBox.Show(this, "Upload this folder's contents to your HTTPS host. Upload manifest.json last. " +
-                "Pass its URL to Advertise.ps1 with -Mods or share it with players.\n\n" +
-                result.Directory + "\n\nFor this installation use -fsltx " + result.Layout.File, "Server mods exported");
-        }
-        catch (Exception error) { Status.Text = error.Message; }
-        finally { busy = false; IsEnabled = true; }
     }
 
     async void Connect(object sender, RoutedEventArgs e)
     {
-        if (busy) return;
+        if (busy || playing) return;
+        if (string.IsNullOrWhiteSpace(Address.Text))
+        {
+            Status.Text = "Select a server or enter an address in Direct connect.";
+            return;
+        }
         try
         {
             var server = Current();
             var command = RayLink.Command(settings.Game, Nick.Text.Trim(), server);
-            var set = (string)Sets.SelectedItem;
             if (server.Mods != null) RayLink.ApplyLayout(command, await Sync(server));
-            else if (set != Modules.Stock)
+            else if (!server.Stock)
             {
                 busy = true;
                 IsEnabled = false;
-                Status.Text = "Verifying local modules…";
-                await Task.Run(() => RayLink.UseModules(command, ModuleRoot, set));
+                Status.Text = "Preparing ZoneM Freeplay…";
+                await Task.Run(() => RayLink.UseModules(command, ModuleRoot, Modules.Zone));
                 busy = false;
                 IsEnabled = true;
+            }
+            if (server.Stock && !settings.Saved.Contains(server))
+            {
+                settings.Saved.RemoveAll(s => s.Address == server.Address);
+                settings.Saved.Insert(0, server);
             }
             Save();
             using var game = RayLink.Launch(command);
             playing = true;
-            Join.IsEnabled = false;
+            MainArea.IsEnabled = Nick.IsEnabled = Join.IsEnabled = false;
             Status.Text = $"Started RayLink for {server.Address}. Connection status appears in the game.";
             await game.WaitForExitAsync();
             Status.Text = game.ExitCode == 0 ? "RayLink closed." : $"RayLink exited with code {game.ExitCode}.";
         }
         catch (OperationCanceledException) { Status.Text = "Mod preparation canceled or timed out. The game was not started."; }
         catch (Exception error) { Status.Text = error.Message; }
-        finally { playing = busy = false; IsEnabled = true; Join.IsEnabled = true; }
+        finally { playing = busy = false; IsEnabled = MainArea.IsEnabled = Nick.IsEnabled = Join.IsEnabled = true; }
     }
 }

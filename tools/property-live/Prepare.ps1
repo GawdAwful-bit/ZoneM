@@ -4,10 +4,13 @@ param([Parameter(Mandatory)][string]$Layout)
 $ErrorActionPreference='Stop'
 $root=Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $file=Get-Item -LiteralPath $Layout
-$g=$file.Directory.FullName
 $layout=Get-Content -LiteralPath $file.FullName -Raw
-if($layout -notmatch '(?m)^\$game_data\$\s*=[^\r\n]*\|\s*(zm_[0-9a-f]{20})\\\s*$'){throw 'Choose a prepared community layout'}
-$source=Join-Path $g $Matches[1]
+if($file.Name -notmatch '^(zm_[0-9a-f]{20})_[0-9a-f]{12}\.ltx$'){throw 'Choose a prepared community layout'}
+$pack=$Matches[1]
+if($layout -notmatch '(?m)^\$game_data\$\s*=[^\r\n]*\|\s*gamedata\\\s*$'){throw 'Prepare a new server layout with ZoneM'}
+$g=$file.Directory.Parent.FullName
+$source=Join-Path $g $pack
+if((Get-Item -LiteralPath "$($file.Directory.FullName)/gamedata").LinkTarget -ne $source){throw 'Unexpected runtime mount'}
 $m=Get-Content -LiteralPath "$root/modules/hosted/community/manifest.json" -Raw|ConvertFrom-Json
 if((Split-Path $source -Leaf) -ne ('zm_'+$m.layout.Substring(0,20))){throw 'Wrong community pack'}
 foreach($f in $m.files){

@@ -12,7 +12,7 @@
 
 See the [location and price guide](SITES.md) for door and counter coordinates. Housing and businesses include [shared server settings](packages/zm_estate/README.md) for property taxes and NPC commission. All charges default to zero.
 
-For an unmodified copy of this release's **community** set on b102, select the set, click **Prepare server layout…** and use the resulting filesystem argument on the dedicated server. Use a disposable world while testing. Give players the address and the link below. The public listing can carry the same link. The main branch URL tracks the latest set, so pin the matching Git commit in place of `main` when keeping an older server build. Modified sets need their own export.
+For an unmodified copy of this release's **community** set on b102, open **Settings → Hosting tools**, select the set, click **Prepare server…** and use the displayed working directory and filesystem argument on the dedicated server. Use a disposable world while testing. Include the link below in the private invite. The public listing can carry the same link. The main branch URL tracks the latest set, so pin the matching Git commit in place of `main` when keeping an older server build. Modified sets need their own export.
 
 ```text
 https://raw.githubusercontent.com/GawdAwful-bit/ZoneM/main/modules/hosted/community/manifest.json
@@ -20,18 +20,18 @@ https://raw.githubusercontent.com/GawdAwful-bit/ZoneM/main/modules/hosted/commun
 
 ## Join a modded server
 
-Select a **Public** or **Saved** listing marked **Server mods**. For an unlisted server, enter its address and paste the operator's HTTPS manifest URL into **Server mod link**. Use **Save address** to keep both. Selecting a linked server fetches the manifest and contacts its file host, which can see your IP address.
+Select a **Public** or **Saved** listing marked **Server mods** and click **Join server**. For an unlisted server, paste a complete invite under **Direct connect** and use **Save address**. Joining contacts the mod host, which can see your IP address.
 
 Check the source URL, package versions, script count and size. Only click **Trust and install** for a publisher you trust. ZoneM remembers approval for that exact server, URL and manifest. A new manifest requires approval, even if the version labels are unchanged. Mods can run code inside the game. Hashes check integrity against the manifest. They cannot establish who authored it or whether its contents are safe.
 
-ZoneM downloads missing files, checks the finished layout and leaves **Join server** to you. Join checks again for updates. Cancel, a bad download or a different base blocks that launch. Retry on the same listing. If a generated layout was modified, close the game and move only that layout aside before retrying. Switching to a listing without a link restores the local module picker.
+ZoneM downloads missing files, checks the finished layout and opens the game. Each join checks for updates. Cancel, a bad download or a different base blocks that launch. Retry on the same listing. If a generated layout was modified, close the game and move only that layout aside before retrying. A ZoneM listing without a mod link uses Freeplay.
 
 ## Publish a set
 
-1. Start with the same b102 build as your players. Choose **New set…** to pick local packages, or select the bundled **example**. Leave the server mod link blank. See [Freeplay setup](../server/README.md) for the dedicated server.
-2. Select **Export server mods…** and choose an empty destination outside the game and Modules directories. Use the displayed `-fsltx` flag on the matching dedicated installation. For an existing custom server filesystem, use **Prepare server layout…** with the original LTX and the same set on that server. Back up the world before changing stateful modules.
+1. Start with the same b102 build as your players. In **Settings → Hosting tools**, choose **New set…** to pick local packages, or select the bundled **example**. See [Freeplay setup](../server/README.md) for the dedicated server.
+2. Select **Export mods…** and choose an empty destination outside the game and Modules directories. Use **Prepare server…** with the original LTX and the same set on the server. Back up the world before changing stateful modules.
 3. Upload **only the contents of the export folder** to a static HTTPS directory. Upload the hash-named `.bin` files first, then `manifest.json`. Serve the exact bytes with HTTP 200, without redirects, login, compression or query strings. Use a public DNS name that resolves to public IPv4 on port 443. Keep the URL under 321 characters. Use a stable URL and configure the host to revalidate the manifest.
-4. Share the address and URL directly for private play. For a public listing, run the companion next to the running dedicated instance.
+4. For private play, send one invite in this format `zonem://play.example.org:27960?mods=https://mods.example.com/freeplay/manifest.json`. For a public listing, run the companion next to the running dedicated instance.
 
 ```powershell
 ./Advertise.ps1 -Name "My server" -Mods "https://mods.example.com/freeplay/manifest.json"

@@ -12,7 +12,7 @@ public static class Modules
 {
     public const string Stock = "Stock RayLink";
     public const string Zone = "ZoneM Freeplay";
-    public sealed record Layout(string File, string Fingerprint, string[] Packages);
+    public sealed record Layout(string Root, string File, string Fingerprint, string[] Packages, string AppData);
     public sealed record Choice(string Id, string Version, string Dependencies);
     sealed record Package(string Id, string Version, Dictionary<string,string>? Requires);
     static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
@@ -119,7 +119,7 @@ public static class Modules
     }
 
     public static Layout Build(string root, string set, string baseLayout) => Build(root, set, baseLayout, null);
-    public static Layout Server(string root, string set, string baseLayout) => Build(root, set, baseLayout, null, true);
+    public static Layout Server(string root, string set, string baseLayout) => GameMount.Prepare(Build(root, set, baseLayout, null, true));
 
     internal static Layout Collect(string root, string set, string baseLayout, Dictionary<string,string> assets) =>
         Build(root, set, baseLayout, null, true, export:assets);
@@ -183,13 +183,14 @@ public static class Modules
         }
 
         var text = File.ReadAllText(baseLayout, Encoding.Latin1);
-        if (server)
+        string appData;
         {
             // The normal client filesystem must never put the server's ghost and world in player appdata.
             var app = new Regex(@"(?im)^([ \t]*\$app_data_root\$[ \t]*=[^;\r\n]*\|[ \t]*\$fs_root\$[ \t]*\|[ \t]*)([\w-]+)[\\/](?=[ \t]*(?:;|\r?$))");
             if (app.Matches(text).Count != 1) throw new InvalidDataException("Choose a game-local server filesystem.");
-            if (app.Match(text).Groups[2].Value.Equals("appdata", StringComparison.OrdinalIgnoreCase))
+            if (server && app.Match(text).Groups[2].Value.Equals("appdata", StringComparison.OrdinalIgnoreCase))
                 text = app.Replace(text, m => m.Groups[1].Value + "appdata_zonem_server\\");
+            appData = app.Match(text).Groups[2].Value;
         }
         var data = new Regex(@"(?im)^(\s*\$game_data\$\s*=[^;\r\n]*\|\s*\$fs_root\$\s*\|\s*)gamedata[\\/](?=[ \t]*(?:;|\r?$))");
         if (data.Matches(text).Count != 1) throw new InvalidDataException("Choose the original RayLink filesystem layout.");
@@ -269,9 +270,13 @@ public static class Modules
             if (remaining.Count > 0) throw new IOException("Module layout is incomplete.");
         }
 
-        var bytes = Encoding.Latin1.GetBytes(data.Replace(text, m => m.Groups[1].Value + directory + "\\"));
+        var bytes = Encoding.Latin1.GetBytes(text);
         var nameOfLayout = directory + "_" + Convert.ToHexString(SHA256.HashData(bytes))[..12].ToLowerInvariant() + ".ltx";
-        var target = Path.Combine(game, nameOfLayout);
+        var location = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(game.ToUpperInvariant())))[..10];
+        var run = Path.Combine(game, "run_" + nameOfLayout[..^4] + "_" + location);
+        Directory.CreateDirectory(run);
+        Physical(run);
+        var target = Path.Combine(run, nameOfLayout);
         if (File.Exists(target))
         {
             Physical(target);
@@ -282,6 +287,6 @@ public static class Modules
             using var stream = new FileStream(target, FileMode.CreateNew, FileAccess.Write);
             stream.Write(bytes);
         }
-        return new(nameOfLayout, fingerprint, packages);
+        return new(run, nameOfLayout, fingerprint, packages, appData);
     }
 }
