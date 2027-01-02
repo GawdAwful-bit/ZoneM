@@ -124,6 +124,7 @@ public static class RayLink
         command.FileName = Path.Combine(layout.Root, "bin", Image);
         command.ArgumentList.Insert(0, "-fsltx");
         command.ArgumentList.Insert(1, layout.File);
+        command.ArgumentList.Add("-zonem_launcher");
     }
 
     public static Process Launch(ProcessStartInfo command) =>

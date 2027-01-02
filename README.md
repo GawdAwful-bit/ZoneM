@@ -12,7 +12,7 @@ For a private server, open **Direct connect**, paste the host’s ZoneM invite a
 
 For a new ZoneM profile the launcher seeds `g_always_active on` so the client can keep receiving the first character offer if it loses focus. This keeps the game active in the background. Existing preferences and ordinary Stock RayLink launches are left alone.
 
-New ZoneM layouts show a connecting screen during direct join. Press **Esc** to cancel. New players still receive the server's character offer. Rebuild the host layout and use the matching export when updating. Stock RayLink keeps its own title menu.
+For ZoneM servers the launcher hides during play. Press **Esc** to cancel a direct connection, select **Leave** at character creation, or confirm **Return to ZoneM** from the pause menu. When the game closes, the launcher reopens with the same server selected. Connection errors remain visible for diagnosis. The client keeps the shared menu files for character creation, pause controls and confirmation dialogs. Stock RayLink keeps its normal menus.
 
 **Save address** keeps a local list in ZoneM.json. RayLink uses the selected game's own appdata and player key. Keep that installation to keep the identity. The launcher does not transfer characters from the retired server or send its account tokens. Selecting someone else's server shares your connection information with its operator.
 
@@ -39,5 +39,7 @@ Run `git submodule update --init` to obtain the pinned server scripts before run
 Windows, .NET 8 SDK, PowerShell 7 and Node 22+ for directory checks. Run `dotnet run --project launcher/checks`, `./launcher/checks/Advertise.Tests.ps1`, `node --test launcher/directory/worker.test.mjs` and `./launcher/build.ps1`. The capture executable checks the ZoneM handoff without running Anomaly. For a private full install check use `dotnet run --project launcher/checks -- --install ANOMALY_SOURCE NEW_DIRECTORY ZIP_PATH`. Use a dash for ZIP_PATH to download it. The ZIP and game files are never bundled.
 
 Run `dotnet run --project launcher/checks -c Release` before the PowerShell harness. `./launcher/checks/New-StockZip.ps1 -Game PATH -OutFile ARCHIVE.zip` creates a private nested ZIP fixture. `./launcher/checks/ZipJoin.Tests.ps1 -Archive ARCHIVE.zip` tests the WPF drop and install in a new local folder. Add `-LivePort PORT -BackgroundClient` only for an authorized, running loopback server with the matching community manifest. The background option uses a disposable windowed profile so an unfocused unattended game can update. The harness closes its own client and retains the disposable folder for inspection.
+
+Run `node server/checks/zm_return.mjs` for offline menu checks. With an authorized community server already running on loopback, `pwsh -STA -File launcher/checks/Return.Tests.ps1 -Game PATH -Port PORT` uses a disposable client, chooses **Leave** at the character offer, checks for a clean exit and removes the test folder. Use a clean b102 client for PATH.
 
 See [roadmap](ROADMAP.md) and [contributor rules](AGENTS.md).

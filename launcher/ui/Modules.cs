@@ -24,10 +24,28 @@ public static class Modules
     static bool LocalOptions(string rel) =>
         string.Equals(rel, "configs/axr_options.ltx", StringComparison.OrdinalIgnoreCase);
 
+    // RayLink allows a declared, client-only UI script. Verify it against
+    // the launcher itself, independently from the shared server manifest.
+    static readonly Dictionary<string,byte[]> ClientUi = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["scripts/modxml_zm_return.script"] = Embedded("modxml_zm_return.script"),
+        ["configs/coop_content_zm_return.ltx"] = Embedded("coop_content_zm_return.ltx")
+    };
+
+    static byte[] Embedded(string name)
+    {
+        using var source = typeof(Modules).Assembly.GetManifestResourceStream(name)
+            ?? throw new InvalidDataException("Missing ZoneM resource " + name);
+        using var buffer = new MemoryStream();
+        source.CopyTo(buffer);
+        return buffer.ToArray();
+    }
+
     internal static void CheckAsset(string rel)
     {
         if (LocalOptions(rel)) throw new InvalidDataException("Modules cannot supply Anomaly's local settings.");
         if (rel is not { Length: > 0 and <= 180 }) throw new InvalidDataException("Invalid asset path length.");
+        if (ClientUi.ContainsKey(rel)) throw new InvalidDataException("Reserved ZoneM client file " + rel);
         var parts = rel.Split('/');
         if (parts.Length is < 2 or > 15 || parts.Any(p => Reserved(p) ||
             !Regex.IsMatch(p, @"\A[a-zA-Z0-9_@#-][a-zA-Z0-9_@#.+ -]*\z") || p.EndsWith('.') || p.EndsWith(' ')))
@@ -161,6 +179,7 @@ public static class Modules
                 string rel = Path.GetRelativePath(folder, file).Replace('\\', '/');
                 if (addon) CheckAsset(rel);
                 else if (LocalOptions(rel)) continue;
+                else if (ClientUi.ContainsKey(rel)) throw new InvalidDataException("Remove ZoneM UI files from the base game.");
                 if (!files.TryAdd(rel, file)) throw new InvalidDataException("File conflict at " + rel);
                 if (addon) export?.Add(rel, file);
                 count++;
@@ -209,12 +228,8 @@ public static class Modules
         {
             const string scriptName = "modxml_zm_join.script";
             const string name = "scripts/" + scriptName;
-            using var source = typeof(Modules).Assembly.GetManifestResourceStream(scriptName)
-                ?? throw new InvalidDataException("Missing ZoneM connection screen.");
-            using var bytesOut = new MemoryStream();
-            source.CopyTo(bytesOut);
             if (!files.TryAdd(name, string.Empty)) throw new InvalidDataException("ZoneM connection screen conflict.");
-            fork.Add(name, bytesOut.ToArray());
+            fork.Add(name, Embedded(scriptName));
             if (selected.Count != 0) export?.Add(name, string.Empty);
         }
         foreach (var spec in selected.OrderBy(x => x.Key, StringComparer.Ordinal)) Resolve(spec.Key, spec.Value);
@@ -267,15 +282,37 @@ public static class Modules
         void Validate(string folder)
         {
             var remaining = new Dictionary<string,byte[]>(digests, StringComparer.OrdinalIgnoreCase);
+            var missingUi = new Dictionary<string,byte[]>(ClientUi, StringComparer.OrdinalIgnoreCase);
             foreach (var file in Files(folder))
             {
                 cancel.ThrowIfCancellationRequested();
                 var name = Path.GetRelativePath(folder, file).Replace('\\','/');
                 if (LocalOptions(name)) continue;
+                if (missingUi.Remove(name, out var local))
+                {
+                    if (new FileInfo(file).Length != local.Length || !File.ReadAllBytes(file).SequenceEqual(local))
+                        throw new IOException("Modified ZoneM client file " + name);
+                    continue;
+                }
                 if (!remaining.Remove(name, out var expected) || !Digest(file).SequenceEqual(expected))
                     throw new IOException("Module layout changed. Unexpected or modified file " + name);
             }
             if (remaining.Count > 0) throw new IOException("Module layout is incomplete.");
+            if (server) return;
+            // Existing verified layouts gain the UI without replacing user options.
+            foreach (var (name, bytes) in missingUi)
+            {
+                cancel.ThrowIfCancellationRequested();
+                var target = Path.Combine(folder, name);
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                var temp = Path.Combine(game, ".zonem-ui-" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    File.WriteAllBytes(temp, bytes);
+                    File.Move(temp, target);
+                }
+                finally { File.Delete(temp); }
+            }
         }
 
         var bytes = Encoding.Latin1.GetBytes(text);

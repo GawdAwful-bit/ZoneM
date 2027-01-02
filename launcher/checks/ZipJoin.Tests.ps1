@@ -64,8 +64,8 @@ try {
  }
  $window.FindName('Servers').SelectedIndex=0
  $join.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
- Wait-Launcher {$status.Text -like 'Started RayLink*' -or ($join.IsEnabled -and $join.Visibility -eq 'Visible')} 180
- if($status.Text -notlike 'Started RayLink*'){throw $status.Text}
+ Wait-Launcher {$status.Text -like 'Joining *' -or ($join.IsEnabled -and $join.Visibility -eq 'Visible')} 180
+ if($status.Text -notlike 'Joining *'){throw $status.Text}
  $run=Get-ChildItem -LiteralPath $game -Directory -Filter ("run_zm_"+$index.layout.Substring(0,20)+"_*")|Select-Object -ExpandProperty FullName -First 1
  if(!$run){throw 'Missing isolated game'}
  foreach($file in $index.files){

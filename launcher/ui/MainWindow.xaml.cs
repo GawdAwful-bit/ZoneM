@@ -293,9 +293,20 @@ public partial class MainWindow : Window
             using var game = RayLink.Launch(command);
             playing = true;
             MainArea.IsEnabled = Nick.IsEnabled = Join.IsEnabled = false;
-            Status.Text = $"Started RayLink for {server.Address}. Connection status appears in the game.";
-            await game.WaitForExitAsync();
-            Status.Text = game.ExitCode == 0 ? "RayLink closed." : $"RayLink exited with code {game.ExitCode}.";
+            Status.Text = $"Joining {server.Name}…";
+            var hideDuringPlay = IsVisible && !server.Stock;
+            if (hideDuringPlay) Hide();
+            try { await game.WaitForExitAsync(); }
+            finally
+            {
+                if (hideDuringPlay)
+                {
+                    if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+                    Show();
+                    Activate();
+                }
+            }
+            Status.Text = game.ExitCode == 0 ? "Game closed." : $"Game exited with code {game.ExitCode}.";
         }
         catch (OperationCanceledException) { Status.Text = "Mod preparation canceled or timed out. The game was not started."; }
         catch (Exception error) { Status.Text = error.Message; }

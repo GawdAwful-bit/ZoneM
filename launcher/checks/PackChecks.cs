@@ -115,6 +115,16 @@ static class PackChecks
         Put(reserved,"server");
         await Fails(()=>Task.FromResult(Modules.Build(mods,"city",hostLayout)));
         File.Delete(Path.Combine(mods,reserved));
+        var returnScript = Path.Combine(root, "zm_"+original.Fingerprint[..20], "scripts/modxml_zm_return.script");
+        var launcherBytes = File.ReadAllBytes(returnScript);
+        File.Delete(returnScript);
+        await Sync();
+        Check(File.ReadAllBytes(returnScript).SequenceEqual(launcherBytes), "legacy layout missing launcher UI");
+        File.AppendAllText(returnScript, "--modified");
+        await Fails(()=>Sync());
+        File.WriteAllBytes(returnScript, launcherBytes);
+        Check(!manifest.Contains("zm_return"), "local launcher UI leaked into server export");
+        Console.WriteLine("PASS existing layouts gain verified launcher UI without changing the hosted pack");
         Console.WriteLine("PASS per-layout options survive rejoin, other unexpected files and options overrides rejected");
         foreach (var file in paths)
         {
@@ -132,7 +142,8 @@ static class PackChecks
         await Fails(()=>Sync(_=>false,dest:other));
         await Sync(dest:other);
         Check(fake.Requests == requests+1,"same verified blobs were not reused");
-        foreach (var unsafePath in new[]{"configs/AXR_Options.ltx","../bad","scripts/../a.script","scripts/x.dll","configs/x.json","scripts/a.script:evil",
+        foreach (var unsafePath in new[]{"scripts/modxml_zm_return.script","configs/coop_content_zm_return.ltx",
+                     "configs/AXR_Options.ltx","../bad","scripts/../a.script","scripts/x.dll","configs/x.json","scripts/a.script:evil",
                      "configs/NUL.ltx","configs/escape. /file.xml","textures/city/../../x.dds","sounds/\\\\bad.ogg","C:/outside.xml"})
         {
             var json = JsonNode.Parse(manifest)!;
@@ -199,7 +210,7 @@ static class PackChecks
                 Check(!File.Exists(Path.Combine(original.Root,"capture.json")),"failed manifest launched the game");
                 fake.Index=null;
                 button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Wait(()=>status.Text=="RayLink closed.");
+                Wait(()=>status.Text=="Game closed.");
                 Check(File.ReadAllText(Path.Combine(original.Root,"capture.json")).Contains(original.File),"wrong launch layout");
                 window.Close();
             }

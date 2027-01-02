@@ -153,7 +153,7 @@ try
             timer.Start();
             Dispatcher.PushFrame(frame);
             timer.Stop();
-            if (status.Text != "RayLink closed.") throw new Exception(status.Text);
+            if (status.Text != "Game closed.") throw new Exception(status.Text);
             window.Close();
         }
         catch (Exception ex) { uiError = ex; }
@@ -164,7 +164,7 @@ try
     thread.Join();
     if (uiError != null) throw uiError;
     Check(File.ReadAllText(Path.Combine(freeplay.Root, "capture.json")) ==
-        JsonSerializer.Serialize(new[] { "-fsltx", freeplay.File, "-coop_nick", "Scout", "-coop_connect", "host.example:49379" }),
+        JsonSerializer.Serialize(new[] { "-fsltx", freeplay.File, "-coop_nick", "Scout", "-coop_connect", "host.example:49379", "-zonem_launcher" }),
         "WPF Join button, client process, working directory and arguments");
     var profile = Path.Combine(freeplay.Root, freeplay.AppData, "user.ltx");
     Check(File.ReadAllText(profile).Trim() == "g_always_active on", "first join keeps receiving offers without focus");
@@ -234,7 +234,9 @@ try
     Invalid("unrecognized server source refused");
     var clean = RayLink.Command(root, "Scout", server);
     RayLink.UseModules(clean, mods, Modules.Stock);
-    Check(!clean.ArgumentList.Contains("-fsltx") && !File.Exists(Path.Combine(root,"gamedata/scripts/base.script")),
+    Check(!clean.ArgumentList.Contains("-fsltx") && !clean.ArgumentList.Contains("-zonem_launcher") &&
+        !File.Exists(Path.Combine(root,"gamedata/scripts/modxml_zm_return.script")) &&
+        !File.Exists(Path.Combine(root,"gamedata/scripts/base.script")),
         "stock mode restored without modifying game files");
 }
 finally

@@ -1,0 +1,65 @@
+-- Local UI policy for a launcher-owned client. The native character and
+-- pause dialogs retain their own Back, confirmation and disconnect handlers.
+local installed, returning = false, false
+
+local function install()
+    if installed then return end
+    local class = ui_main_menu.main_menu
+    local update = class.Update
+    class.Update = function(menu)
+        -- The engine records the player's decision after the native goodbye.
+        -- A refusal, timeout, map transfer or opening the pause menu isn't Leave.
+        if not returning and not coop.is_active() then
+            local info = coop.session_info()
+            if info and info.last_by_user then
+                returning = true
+                printf("[ZoneM] returning to launcher")
+                return menu:OnMessageQuitWin()
+            end
+        end
+        return update(menu)
+    end
+    installed = true
+    printf("[ZoneM] launcher return enabled")
+end
+
+local function label_leave(view)
+    for i, item in ipairs(view.items) do
+        if item.name == "btn_quit_to_mm" and view.rows[i] then
+            item.caption, item.sub = "Return to ZoneM", "Leave the server and close the game."
+            local row = view.rows[i]
+            row.title:SetText(item.caption)
+            row.sub:SetText(item.sub)
+            row.has_sub = true
+        end
+    end
+end
+
+local registered = false
+function on_xml_read()
+    if registered or not rawget(_G, "coop") then return end
+    local module = coop_main_menu
+    local attach = module.attach
+    module.attach = function(menu)
+        local active = attach(menu)
+        local ok, args = pcall(command_line)
+        if not ok or type(args) ~= "string" then return active end
+        args = " " .. args .. " "
+        if args:find("%s%-zonem_launcher%s") and args:find("%s%-coop_connect%s") then
+            install()
+            -- RayLink's native quit callback disconnects first, after confirmation.
+            menu:AddCallback("msg_box", ui_events.MESSAGE_BOX_QUIT_GAME_CLICKED, coop_menu.on_quit_win, menu)
+            local view = menu.coop_view
+            if view and view.in_level and view.items and view.rows then
+                label_leave(view)
+                local bind = view.bind_list
+                view.bind_list = function(self, now)
+                    bind(self, now)
+                    label_leave(self)
+                end
+            end
+        end
+        return active
+    end
+    registered = true
+end

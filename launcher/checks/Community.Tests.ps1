@@ -57,6 +57,13 @@ try {
     [Func[ZoneM.PackReview,bool]]$trust={param($r) $r.Source.AbsoluteUri -eq $hostUrl -and $r.Files -eq $expected.files.Count -and $r.Digest -eq $expectedHash}
     $window=[ZoneM.MainWindow]::new($folder,$null,$trust)
     [Threading.SynchronizationContext]::SetSynchronizationContext([Windows.Threading.DispatcherSynchronizationContext]::new())
+    $window.WindowStartupLocation='Manual'
+    $window.Left=-16000
+    $window.ShowActivated=$false
+    $window.ShowInTaskbar=$false
+    $window.Show()
+    $returnState=@{hidden=$false}
+    $window.Add_IsVisibleChanged({param($sender,$event) if(!$event.NewValue){$returnState.hidden=$true}})
     $button=$window.FindName('Join')
     $status=$window.FindName('Status')
     function Wait-ZoneWindow([scriptblock]$condition) {
@@ -73,11 +80,15 @@ try {
     $window.FindName("Servers").SelectedIndex=0
     if ((Test-Path "$folder/ServerMods") -or !$button.IsEnabled){throw "unexpected selection side effect"}
     $button.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
-    Wait-ZoneWindow {$status.Text -eq 'RayLink closed.'}
+    Wait-ZoneWindow {$status.Text -eq 'Game closed.'}
+    if(!$returnState.hidden -or !$window.IsVisible -or !$button.IsEnabled -or $window.FindName('Servers').SelectedIndex -ne 0){
+        throw 'Launcher did not hide during play and restore the selected server on exit.'
+    }
+    'PASS launcher restored after game exit with server selected and Join enabled'
     $run=(Get-ChildItem -LiteralPath $g -Directory -Filter 'run_zm_*'|Select-Object -ExpandProperty FullName -First 1)
     if(!$run -or !(Test-Path "$run/db/configs/scripts.db0")){throw 'DB mount missing'}
     $result=Get-Content "$run/capture.json" -Raw|ConvertFrom-Json
-    if($result[0] -ne '-fsltx' -or !$result[1].StartsWith('zm_'+$expected.layout.Substring(0,20)) -or $result[5] -ne 'localhost:27960'){throw 'capture failed'}
+    if($result[0] -ne '-fsltx' -or !$result[1].StartsWith('zm_'+$expected.layout.Substring(0,20)) -or $result[5] -ne 'localhost:27960' -or $result[6] -ne '-zonem_launcher'){throw 'capture failed'}
     if((Get-Content -LiteralPath "$run/$($result[1])" -Raw) -notmatch '(?m)^\$game_data\$.*\|\s*gamedata\\'){throw 'wrong archive mount'}
     foreach($f in $expected.files){
        if((Get-FileHash -LiteralPath "$run/gamedata/$($f.path)").Hash -ne $f.hash -or (Test-Path "$g/gamedata/$($f.path)")){throw "unexpected asset $($f.path)"}
@@ -97,7 +108,7 @@ try {
     $status=$window.FindName('Status')
     $button.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
     Wait-ZoneWindow {$button.IsEnabled -and $button.Visibility -eq 'Visible'}
-    if($status.Text -ne 'RayLink closed.' -or !(Test-Path -LiteralPath "$run/capture.json")){throw $status.Text}
+    if($status.Text -ne 'Game closed.' -or !(Test-Path -LiteralPath "$run/capture.json")){throw $status.Text}
     if((Get-FileHash -LiteralPath $options).Hash -ne $optionsHash -or
         (Get-FileHash "$run/capture.json").Hash -ne (Get-FileHash "$run/first-join.json").Hash){throw 'Changed settings or rejoin command'}
     $window.Close()

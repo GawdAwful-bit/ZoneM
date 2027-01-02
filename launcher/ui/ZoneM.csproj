@@ -6,10 +6,14 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>ZoneM</AssemblyName>
-    <Version>0.15.1</Version>
+    <Version>0.15.2</Version>
     <DebugType>none</DebugType>
   </PropertyGroup>
   <ItemGroup><EmbeddedResource Include="stock153.txt" LogicalName="stock153.txt" /></ItemGroup>
   <ItemGroup><EmbeddedResource Include="../../server/freeplay.json" LogicalName="freeplay.json" /></ItemGroup>
   <ItemGroup><EmbeddedResource Include="modxml_zm_join.script" LogicalName="modxml_zm_join.script" /></ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="modxml_zm_return.script" LogicalName="modxml_zm_return.script" />
+    <EmbeddedResource Include="coop_content_zm_return.ltx" LogicalName="coop_content_zm_return.ltx" />
+  </ItemGroup>
 </Project>

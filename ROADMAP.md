@@ -9,6 +9,8 @@ ZoneM runs Freeplay on a narrow [RayLink server fork](server/README.md). RayLink
 
 ## 2. Launcher
 
+- [x] v0.15.2 returns players to the launcher on deliberate exit from a ZoneM session. Two [disposable client checks](launcher/checks/Return.Tests.ps1) reached character creation, chose Leave, disconnected and exited with code 0. The [Windows package harness](launcher/checks/Community.Tests.ps1) verified hiding, restoration, selected server, Join and rejoin with a capture client. [Offline menu checks](server/checks/zm_return.mjs) cover pause confirmation, refusal and stock isolation. The in-world pause action has only been exercised offline. Shared menu files remain installed. The local UI requires no server pack change.
+
 - [x] Select an existing stock RayLink client or prepare one from Anomaly 1.5.3 and the official RayLink Engine and Core.
 - [x] Save server addresses and a nickname locally, then pass the chosen endpoint directly to the stock client. Leave the player's RayLink key in place.
 - [x] [Capture the launcher handoff](launcher/checks/Program.cs) and verify through a private install that the DX11 AVX executable matches b102, without importing keys or saves. No game server was started.
