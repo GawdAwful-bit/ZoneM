@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>ZoneM</AssemblyName>
-    <Version>0.15.0</Version>
+    <Version>0.15.1</Version>
     <DebugType>none</DebugType>
   </PropertyGroup>
   <ItemGroup><EmbeddedResource Include="stock153.txt" LogicalName="stock153.txt" /></ItemGroup>

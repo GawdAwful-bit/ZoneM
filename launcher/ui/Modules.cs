@@ -19,8 +19,14 @@ public static class Modules
         { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
     static bool Valid(string? id) => id != null && Regex.IsMatch(id, @"\A[a-z][a-z0-9_-]{0,39}\z") && !Reserved(id);
     static bool Reserved(string part) => Regex.IsMatch(part, @"\A(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|\z)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    // Anomaly writes player and MCM preferences here during normal play.
+    // Keep them local to the layout and out of pack contents and hashes.
+    static bool LocalOptions(string rel) =>
+        string.Equals(rel, "configs/axr_options.ltx", StringComparison.OrdinalIgnoreCase);
+
     internal static void CheckAsset(string rel)
     {
+        if (LocalOptions(rel)) throw new InvalidDataException("Modules cannot supply Anomaly's local settings.");
         if (rel is not { Length: > 0 and <= 180 }) throw new InvalidDataException("Invalid asset path length.");
         var parts = rel.Split('/');
         if (parts.Length is < 2 or > 15 || parts.Any(p => Reserved(p) ||
@@ -154,6 +160,7 @@ public static class Modules
             {
                 string rel = Path.GetRelativePath(folder, file).Replace('\\', '/');
                 if (addon) CheckAsset(rel);
+                else if (LocalOptions(rel)) continue;
                 if (!files.TryAdd(rel, file)) throw new InvalidDataException("File conflict at " + rel);
                 if (addon) export?.Add(rel, file);
                 count++;
@@ -264,6 +271,7 @@ public static class Modules
             {
                 cancel.ThrowIfCancellationRequested();
                 var name = Path.GetRelativePath(folder, file).Replace('\\','/');
+                if (LocalOptions(name)) continue;
                 if (!remaining.Remove(name, out var expected) || !Digest(file).SequenceEqual(expected))
                     throw new IOException("Module layout changed. Unexpected or modified file " + name);
             }

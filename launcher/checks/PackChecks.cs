@@ -96,6 +96,26 @@ static class PackChecks
         Check(!Directory.EnumerateFiles(home,"*.part", SearchOption.AllDirectories).Any(),"partial download left behind");
         var original = await Sync(p=>p.Files==13 && p.Scripts==4 && p.Packages.Length==3);
         Check(original.Fingerprint == export.Layout.Fingerprint,"server/client content mismatch");
+        var localConfig = Path.Combine(root, "zm_"+original.Fingerprint[..20], "configs");
+        var localOptions = Path.Combine(localConfig, "AXR_OPTIONS.ltx");
+        var baseOptions = Path.Combine(root, "gamedata", "configs", "axr_options.ltx");
+        Directory.CreateDirectory(Path.GetDirectoryName(baseOptions)!);
+        File.WriteAllText(baseOptions, "[stock]");
+        File.WriteAllText(localOptions, "[player]");
+        Check((await Sync()).Fingerprint == original.Fingerprint && File.ReadAllText(localOptions) == "[player]",
+            "personal settings changed the pack or were overwritten");
+        File.WriteAllText(localOptions, "[changed]");
+        var unexpected = Path.Combine(localConfig, "axr_options_extra.ltx");
+        File.WriteAllText(unexpected, "unknown");
+        await Fails(()=>Sync());
+        File.Delete(unexpected);
+        Check((await Sync()).Root == original.Root && File.ReadAllText(localOptions) == "[changed]",
+            "updated personal settings blocked rejoin");
+        var reserved = "packages/city/gamedata/configs/axr_options.ltx";
+        Put(reserved,"server");
+        await Fails(()=>Task.FromResult(Modules.Build(mods,"city",hostLayout)));
+        File.Delete(Path.Combine(mods,reserved));
+        Console.WriteLine("PASS per-layout options survive rejoin, other unexpected files and options overrides rejected");
         foreach (var file in paths)
         {
             string relative = Path.Combine("zm_"+original.Fingerprint[..20],file);
@@ -112,7 +132,7 @@ static class PackChecks
         await Fails(()=>Sync(_=>false,dest:other));
         await Sync(dest:other);
         Check(fake.Requests == requests+1,"same verified blobs were not reused");
-        foreach (var unsafePath in new[]{"../bad","scripts/../a.script","scripts/x.dll","configs/x.json","scripts/a.script:evil",
+        foreach (var unsafePath in new[]{"configs/AXR_Options.ltx","../bad","scripts/../a.script","scripts/x.dll","configs/x.json","scripts/a.script:evil",
                      "configs/NUL.ltx","configs/escape. /file.xml","textures/city/../../x.dds","sounds/\\\\bad.ogg","C:/outside.xml"})
         {
             var json = JsonNode.Parse(manifest)!;

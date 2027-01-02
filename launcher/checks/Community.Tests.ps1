@@ -4,6 +4,7 @@
 param(
     [Parameter(Mandatory)][string]$Game,
     [Parameter(Mandatory)][string]$Zip,
+    [string]$RejoinOptions,
     [ValidatePattern('^[a-f0-9]{40}$')][string]$Revision
 )
 $ErrorActionPreference='Stop'
@@ -85,6 +86,23 @@ try {
     $window=$null
     "PASS combined HTTPS result through WPF Join to capture client"
     $result
+    # The game writes this file through the native gamedata mount on first run.
+    $options=Join-Path $run 'gamedata/configs/axr_options.ltx'
+    if($RejoinOptions){Copy-Item -LiteralPath $RejoinOptions -Destination $options}
+    else {[IO.File]::WriteAllText($options,"[options]"+[Environment]::NewLine)}
+    $optionsHash=(Get-FileHash -LiteralPath $options).Hash
+    Rename-Item -LiteralPath "$run/capture.json" -NewName 'first-join.json'
+    $window=[ZoneM.MainWindow]::new($folder,$null,[Func[ZoneM.PackReview,bool]]{param($r) $false})
+    $button=$window.FindName('Join')
+    $status=$window.FindName('Status')
+    $button.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+    Wait-ZoneWindow {$button.IsEnabled -and $button.Visibility -eq 'Visible'}
+    if($status.Text -ne 'RayLink closed.' -or !(Test-Path -LiteralPath "$run/capture.json")){throw $status.Text}
+    if((Get-FileHash -LiteralPath $options).Hash -ne $optionsHash -or
+        (Get-FileHash "$run/capture.json").Hash -ne (Get-FileHash "$run/first-join.json").Hash){throw 'Changed settings or rejoin command'}
+    $window.Close()
+    $window=$null
+    "PASS WPF rejoin after character chooser, same settings, command and approval"
     $layout=[ZoneM.Modules]::Server("$folder/Modules","community","$g/fsgame.ltx")
     if($layout.Fingerprint -ne $expected.layout -or $layout.File -eq $result[1]){throw 'server layout'}
     "PASS matching offline server preparation from ZIP, isolated server appdata"

@@ -78,7 +78,9 @@ ZoneM runs Freeplay on a narrow [RayLink server fork](server/README.md). RayLink
 - [x] New ZoneM layouts and exports show connection progress in place of the title menu. Preserve the native character offer, refusal dialogs and standard menus outside startup. Stock RayLink and previously exported manifests retain their original content.
 - [x] Verified returning profiles reached the world without automatic character selection and a new identity opened the native choice window. Captured the ZoneM connection screen on an unanswered join and exercised its cancellation handler. The community pack contains 38 files.
 
-## 9. Launcher 0.15.0
+## 9. Launcher 0.15
+
+- [x] **0.15.1** Fix rejoining after the first session. Anomaly writes `configs/axr_options.ltx` inside the mounted game files. Keep that exact file local, reject packs that supply it, and continue checking other files. The [packaged harness](launcher/checks/Community.Tests.ps1) reproduced the failure on 0.15.0 using a copy of the settings generated at the character chooser. With 0.15.1 a second WPF launch reached the capture client with the same arguments, approval and unchanged settings. [Pack checks](launcher/checks/PackChecks.cs) also reject an unexpected neighboring file.
 
 - [x] Separate setup, browsing and host tools. Saved entries and public listings carry their requirements. A single private invite carries an endpoint and a manifest. Direct addresses without that information use Freeplay, with Stock RayLink available for ordinary servers.
 - [x] [Check ZIP imports](launcher/checks/ArchiveChecks.cs) for wrapped directories, duplicates, ambiguous roots, unsafe entries, length and hash failures. Stream only the 76 stock files. A 7z archive needs extraction before the player drops the folder.
